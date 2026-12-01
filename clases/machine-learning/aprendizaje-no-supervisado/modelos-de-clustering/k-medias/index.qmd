@@ -1,0 +1,857 @@
+---
+title: "Clustering basado en centroides"
+subtitle: "De observaciones sin etiquetas a grupos definidos por distancias"
+section_href: "/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/"
+toc: true
+toc-depth: 4
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+---
+
+::: {.callout-warning}
+## Entrada en construcción
+
+La formulación del algoritmo de $k$-medias y el ejemplo de afinidad mineralógica ya están disponibles. Todavía estamos desarrollando las métricas de evaluación, la elección de $k$ y las variantes del algoritmo.
+:::
+
+::: {.callout-important}
+## Idea central
+
+El agrupamiento o *clustering* es una técnica de aprendizaje no supervisado que busca organizar un conjunto de observaciones en grupos, de manera que las observaciones dentro de un mismo grupo sean más similares entre sí que con las de otros grupos. En esta primera entrada dedicada a este tema, exploraremos técnicas de agrupamiento basadas en distancias y, en particular, el algoritmo de $k$-medias, que es el más elemental de los algoritmos de este tipo, junto con sus variantes especializadas.
+:::
+
+## Introducción
+
+Con *clustering* nos referimos a una técnica de análisis de datos cuyo objetivo es el particionamiento de un conjunto de observaciones en grupos tales que todas aquellas instancias que pertenecen a un grupo determinado (llamado **clúster**) exhiban mayor similitud entre sí (en algún sentido definido previamente) que con las instancias de otros grupos. Se trata de un paradigma de aprendizaje no supervisado que resulta fundamental en el análisis exploratorio de datos, y que es clave en tareas tales como el reconocimiento de patrones, análisis de imágenes, recuperación de información, bioinformática, compresión de datos y segmentación de características.
+
+En general, no hay una única definición de **clúster** que sirva para todos los problemas, lo que deriva en la existencia de una ingente cantidad de algoritmos de *clustering*, cada uno con su propia interpretación de lo que constituye un grupo y su propia estrategia para identificarlo en los datos. El común denominador entre ellos es, por supuesto, el agrupamiento de observaciones. La manera en la que se define la similitud entre instancias y se construyen los grupos es lo que distingue a un algoritmo de otro, existiendo varias familias de métodos:
+
+- ***Clustering* basado en centroides:** Agrupa las observaciones en torno a puntos representativos llamados **centroides**, de manera que cada observación se asigne al centroide más cercano. El algoritmo de $k$-medias es el ejemplo más conocido de esta familia.
+- ***Clustering* basado en densidad:** Identifica grupos como regiones densamente pobladas en el espacio de características, separadas por regiones de baja densidad. Algoritmos como DBSCAN y OPTICS pertenecen a esta categoría.
+- ***Clustering* jerárquico:** Construye una jerarquía de clústeres mediante un proceso de fusión o división iterativa de grupos. Este enfoque puede ser aglomerativo (de abajo hacia arriba) o divisivo (de arriba hacia abajo), y permite obtener una representación en forma de **dendrograma**, un diagrama en forma de árbol que muestra cómo se fusionan o dividen los grupos.
+- ***Clustering* basado en grafos:** Modela las observaciones como nodos de un grafo, donde las aristas representan similitudes entre instancias. Los clústeres se identifican como subgrafos densamente conectados. Algoritmos como *clustering* espectral pertenecen a esta categoría.
+- ***Clustering* basado en modelos:** Asume que los datos son generados por un modelo probabilístico subyacente, y busca inferir los parámetros de dicho modelo para identificar los clústeres. Un ejemplo típico es el *clustering* mediante mixturas (o mezclas) Gaussianas (GMM).
+
+Para la mayoría de los algoritmos de *clustering*, necesitamos definir de alguna manera la similitud o distancia entre las observaciones, ya que esta medida es fundamental para determinar qué instancias deben agruparse juntas. Si los datos de interés viven en algún espacio de entrada $\mathcal{X}$, a partir del cual disponemos de una *muestra* representada por una matriz de diseño $\mathbf{X}\in \mathbb{R}^{m\times n}$, solemos describir la similitud entre dos observaciones, digamos $\mathbf{x}_{i}$ y $\mathbf{x}_{j}$ ($i,j=1,\ldots,m$), mediante una métrica $d:\mathcal{X}\times \mathcal{X} \to \mathbb{R}_{\geq 0}$ que cumpla ciertas propiedades deseables. La elección de $d$ influye en qué observaciones se consideran cercanas. La familia del algoritmo depende de cómo se usa esa cercanía para construir los grupos.
+
+Naturalmente, también es importante definir cuántos *clusters* deseamos identificar en los datos, ya que muchos algoritmos de *clustering* requieren que se especifique este número de antemano. La elección del número adecuado de *clusters* puede basarse en criterios heurísticos, métricas de validación interna o conocimiento previo sobre la estructura de los datos. Sea cual sea el caso, esta decisión influirá directamente en los resultados del agrupamiento y en la interpretación de los *clusters* obtenidos, y muchas veces será casi un problema en sí mismo: Muchas veces sabremos cuántos *clusters* buscamos, pero en otras ocasiones, determinar este número será parte del desafío del análisis, lo que involucrará segmentaciones sucesivas y la evaluación de la calidad de los grupos obtenidos.
+
+Designemos formalmente por $\mathbf{X}\in \mathbb{R}^{m\times n}$ a la matriz de diseño que contiene nuestra *muestra* de datos, donde $m$ es el número de observaciones y $n$ el número de variables. Estas variables no tienen por qué ser estadísticamente independientes. La fila $i$ de $\mathbf{X}$ es $\mathbf{x}_{i}^{\top}$, donde $\mathbf{x}_{i}\in\mathbb{R}^{n}$ representa una observación individual en el espacio de entrada $\mathcal{X}$. Un **algoritmo de clustering** intenta asignar cada $\mathbf{x}_{i}\in \mathbb{R}^n$ a un determinado **clúster** o **grupo**, donde $k$ es el número total de clústeres que deseamos identificar en los datos, con $1\leq k\leq m$. Nuestro interés es determinar la mejor asignación para cada observación, de manera que se optimice algún criterio de calidad del agrupamiento. Podemos representar estas asignaciones por medio de un **vector de responsabilidad** $\mathbf{r}_i \in \{0,1\}^k$ para cada observación $\mathbf{x}_i$, donde $r_{ij} = 1$ si la observación $i$ pertenece al clúster $j$, y $r_{ij} = 0$ en caso contrario. De esta manera, el conjunto de todas las asignaciones puede representarse mediante una **matriz de responsabilidades** $\mathbf{R} \in \{0,1\}^{m\times k}$, donde cada fila corresponde a una observación y cada columna a un clúster. Notemos que este es un ejemplo de codificación de tipo *one-hot*, en la cual un entero entre $1$ y $k$ se codifica por medio de un vector de longitud $k$ cuyas componentes son todas nulas con excepción de aquella que indica el clúster al que pertenece la observación. Como la asignación es exclusiva, cada fila de $\mathbf{R}$ contiene un solo $1$: $\sum_{j=1}^{k}r_{ij}=1$ para todo $i=1,\ldots,m$.
+
+## Algoritmo de k-medias
+
+Dado el número $k$ de clusters que deseamos identificar, denotamos por $\boldsymbol{\mu}_j \in \mathbb{R}^n$ al centroide del clúster $j$ ($j=1,\ldots,k$). Cada centroide representa a su clúster en el espacio de características. Al actualizarlo, el algoritmo de $k$-medias toma la media aritmética de las observaciones asignadas a ese clúster, siempre que tenga al menos una. El conjunto de todos los centroides puede representarse mediante una **matriz de centroides** $\mathbf{C} \in \mathbb{R}^{k\times n}$, cuya fila $j$ es $\boldsymbol{\mu}_{j}^{\top}$. Idealmente, deseamos que las observaciones asignadas a un mismo clúster estén lo más cerca posible de su centroide correspondiente, minimizando así la dispersión dentro de cada grupo. Tiene sentido pues la siguiente definición.
+
+<strong><font color="blue">Definición 1.1 – Función de distorsión:</font></strong> Sea $\mathbf{X}\in \mathbb{R}^{m\times n}$ una matriz de diseño que contiene una muestra de datos de interés que proveen de un espacio de entrada $\mathcal{X}$ (que, en general, desconocemos). Sea $\mathbf{R} \in \{0,1\}^{m\times k}$ una matriz de responsabilidades que indica la asignación de cada observación a un total de $k$ clusters, y sea $\mathbf{C} \in \mathbb{R}^{k\times n}$ la matriz de centroides correspondiente. Definimos la **función de distorsión** que describe la calidad del agrupamiento como
+
+::: {.eq-scroll}
+$$
+J\left(\mathbf{X};\mathbf{R},\mathbf{C}\right) =\sum_{i=1}^{m} \sum_{j=1}^{k} r_{ij}\left\Vert \mathbf{x}_{i} -\boldsymbol{\mu}_{j} \right\Vert_{2}^{2}
+\tag{1.1}
+$$
+:::
+
+Para pasar a la forma matricial de la ecuación (1.1), observemos que el producto $\mathbf{R}\mathbf{C}\in\mathbb{R}^{m\times n}$ reúne los centroides asignados en el mismo orden que las observaciones. Su fila $i$ se obtiene como $\sum_{j=1}^{k}r_{ij}\boldsymbol{\mu}_{j}^{\top}$. Como sólo un coeficiente $r_{ij}$ vale $1$, esa fila es exactamente el centroide que le corresponde a $\mathbf{x}_{i}$. Por tanto, la fila $i$ de $\mathbf{X}-\mathbf{R}\mathbf{C}$ contiene la diferencia entre la observación $i$ y su centroide asignado.
+
+La [norma de Frobenius](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/#encaje-lineal) al cuadrado suma los cuadrados de todos los elementos de una matriz. Al aplicarla a $\mathbf{X}-\mathbf{R}\mathbf{C}$, recuperamos la suma de las $m$ distancias Euclidianas al cuadrado de la ecuación (1.1):
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+J\left(\mathbf{X};\mathbf{R},\mathbf{C}\right)
+&=\left\Vert\mathbf{X}-\mathbf{R}\mathbf{C}\right\Vert_{F}^{2}\\
+&=\operatorname{tr}\left[\left(\mathbf{X}-\mathbf{R}\mathbf{C}\right)^{\top}
+                         \left(\mathbf{X}-\mathbf{R}\mathbf{C}\right)\right]
+\end{aligned}
+\tag{1.2}
+$$
+:::
+
+### Problema clásico de agrupamiento
+
+El **problema clásico de agrupamiento Euclidiano** consiste en encontrar las matrices $\mathbf{R}$ y $\mathbf{C}$ que minimicen la función de distorsión descrita por la ecuación (1.2), dados $\mathbf{X}$ y el número de grupos $k$. Podemos elegir libremente las coordenadas de los centroides en $\mathbb{R}^{n}$, pero la asignación sí está restringida: Cada entrada de $\mathbf{R}$ debe ser binaria y cada fila debe sumar $1$. Si denotamos por $\mathbf{1}_{k}$ y $\mathbf{1}_{m}$ los vectores de 1s de longitudes $k$ y $m$, respectivamente, el problema se escribe como
+
+::: {.eq-scroll}
+$$
+\begin{array}{ll}\displaystyle \min_{\mathbf{R} ,\mathbf{C}}&\left\Vert \mathbf{X} -\mathbf{R} \mathbf{C} \right\Vert_{F}^{2}\\ \text{s.a.} :&\mathbf{R} \mathbf{1}_{k} =\mathbf{1}_{m}\\ &\mathbf{R} \in \left\{ 0,1 \right\}^{m\times k} \wedge \mathbf{C} \in \mathbb{R}^{k\times n}\end{array}
+\tag{1.3}
+$$
+:::
+
+Queremos, entonces, encontrar las asignaciones y los centroides que minimicen la suma de las distancias Euclidianas al cuadrado. Notemos qué exige la restricción sobre las filas de $\mathbf{R}$ y qué no exige: Cada observación queda en un solo clúster, pero nada impide que una columna quede en cero. En ese caso, el centroide correspondiente no tiene observaciones asignadas. Si el problema exigiera exactamente $k$ grupos no vacíos, tendríamos que agregar una restricción como $\sum_{i=1}^{m}r_{ij}\geq 1$ para todo $j$. En lo que sigue trabajaremos con la ecuación (1.3), sin esa condición adicional.
+
+La dificultad está en que no conocemos de antemano ninguna de las dos matrices: Para decidir qué centroide le corresponde a cada observación necesitamos conocer los centroides, pero para calcular los centroides necesitamos saber qué observaciones están en cada grupo. Podemos salir de ese círculo si empezamos con $k$ centros provisionales. Sin moverlos, asignamos cada observación al más cercano. Luego mantenemos fijas esas asignaciones y actualizamos el centro de cada grupo no vacío con la media de sus observaciones. Como los centroides pueden haber cambiado, volvemos a comprobar qué observaciones quedan más cerca de cada uno y repetimos el proceso.
+
+Ese procedimiento iterativo se conoce como **algoritmo de Lloyd**. Conviene distinguirlo del problema que acabamos de formular: La ecuación (1.3) dice qué queremos minimizar; el algoritmo de Lloyd indica cómo buscar una solución alternando la actualización de $\mathbf{R}$ y de $\mathbf{C}$. En cada paso minimizamos la distorsión con respecto a una matriz mientras dejamos fija la otra. Eso permite avanzar sin tener que resolver el problema completo de una sola vez, aunque, por supuesto, no garantiza encontrar su mínimo global.
+
+### Algoritmo ingenuo
+
+Llamaremos **algoritmo ingenuo de $k$-medias** a la versión que elige los centros iniciales al azar y usa todas las observaciones en cada ronda. Usaremos el superíndice $(t)$ para indicar el valor de una cantidad en la iteración $t$. Veamos cómo se ejecuta cada paso:
+
+1. **Inicializar los centroides:** Fijamos $k$ y escogemos al azar, sin reemplazo, $k$ filas de $\mathbf{X}$. Las usamos como filas de $\mathbf{C}^{(0)}$. No hemos formado todavía ningún grupo: Sólo elegimos los puntos respecto de los cuales haremos la primera comparación. Si hay filas repetidas, muestrear sin reemplazo evita repetir índices, pero no garantiza coordenadas distintas.
+
+2. **Asignar cada observación al centroide más cercano:** Dada $\mathbf{C}^{(t)}$, calculamos la distancia Euclidiana al cuadrado de $\mathbf{x}_{i}$ a cada uno de los $k$ centroides. Denotamos por $a_{i}^{(t)}$ el índice del centroide elegido para la observación $i$. En caso de empate, tomamos el menor índice, de modo que la regla sea siempre la misma:
+
+   ::: {.eq-scroll}
+   $$
+   a_{i}^{(t)}=\min\left(
+       \underset{j\in\{1,\ldots,k\}}{\operatorname{arg\,min}}\,
+       \left\Vert\mathbf{x}_{i}-\boldsymbol{\mu}_{j}^{(t)}\right\Vert_{2}^{2}
+   \right)
+   \tag{1.4}
+   $$
+   :::
+
+   En la fila $i$ de $\mathbf{R}^{(t)}$ ponemos $r_{i,a_{i}^{(t)}}^{(t)}=1$ y dejamos las demás entradas en cero. Este paso minimiza $J$ con los centroides fijos, pues cada fila de $\mathbf{R}$ aporta a la ecuación (1.1) sólo la distancia al centroide elegido y la restricción de una fila no depende de las demás. Usar la distancia o su cuadrado da la misma asignación: Elevar al cuadrado conserva el orden de las distancias no negativas.
+
+3. **Actualizar los centroides sin cambiar las asignaciones:** Sea $N_{j}^{(t)}=\sum_{i=1}^{m}r_{ij}^{(t)}$ el número de observaciones asignadas al clúster $j$. Si $N_{j}^{(t)}>0$, su nuevo centroide es la media aritmética de esas observaciones, calculada variable por variable. Si el grupo queda vacío, en esta versión conservamos su centroide anterior: Promediar un grupo vacío no está definido, y la posición de su centroide no afecta la distorsión mientras no tenga observaciones asignadas.
+
+   ::: {.eq-scroll}
+   $$
+   \boldsymbol{\mu}_{j}^{(t+1)}=
+   \begin{cases}
+     \dfrac{1}{N_{j}^{(t)}}\displaystyle\sum_{i=1}^{m}r_{ij}^{(t)}\mathbf{x}_{i},
+         & \text{si } N_{j}^{(t)}>0\\[6pt]
+     \boldsymbol{\mu}_{j}^{(t)}, & \text{si } N_{j}^{(t)}=0
+   \end{cases}
+   \tag{1.5}
+   $$
+   :::
+
+   ¿Por qué la media y no cualquier otro punto representativo? Para un clúster no vacío, llamemos $\overline{\mathbf{x}}_{j}^{(t)}$ a la media del primer caso de la ecuación (1.5) y $\mathbf{u}\in\mathbb{R}^{n}$ a un centro candidato. Si escribimos $\mathbf{x}_{i}-\mathbf{u}=(\mathbf{x}_{i}-\overline{\mathbf{x}}_{j}^{(t)})+(\overline{\mathbf{x}}_{j}^{(t)}-\mathbf{u})$ y expandimos los cuadrados, el término cruzado se anula: Las desviaciones respecto de la media suman cero dentro del grupo. Nos queda
+
+   ::: {.eq-scroll}
+   $$
+    \sum_{i=1}^{m} r_{ij}^{\left( t \right)}\left\Vert \mathbf{x}_{i} -\mathbf{u} \right\Vert_{2}^{2} =\sum_{i=1}^{m} r_{ij}^{\left( t \right)}\left\Vert \mathbf{x}_{i} -\overline{\mathbf{x}}_{j}^{\left( t \right)} \right\Vert_{2}^{2} +N_{j}^{\left( t \right)}\left\Vert \overline{\mathbf{x}}_{j}^{\left( t \right)} -\mathbf{u} \right\Vert_{2}^{2}
+   \tag{1.6}
+   $$
+   :::
+
+   El primer término mide la dispersión propia del clúster y no depende de $\mathbf{u}$. El segundo es el costo adicional de ubicar el centro en otro lugar. Su mínimo, igual a cero, se alcanza únicamente cuando $\mathbf{u}=\overline{\mathbf{x}}_{j}^{(t)}$. Así se entiende por qué aparece la media precisamente al minimizar **distancias al cuadrado**.
+
+4. **Comprobar si los centroides cambiaron:** Si $\mathbf{C}^{(t+1)}=\mathbf{C}^{(t)}$, la ronda no movió ningún centroide. Como la regla de desempate es fija, volver a asignar con esos mismos centros tampoco cambiaría $\mathbf{R}^{(t)}$. Devolvemos entonces $\mathbf{R}^{(t)}$ y $\mathbf{C}^{(t+1)}$. Si algún centroide cambió, comenzamos otra ronda con $\mathbf{C}^{(t+1)}$. Si en una implementación se decide parar antes, por tolerancia numérica o por un límite de iteraciones, conviene recalcular las asignaciones con los centroides que efectivamente se devuelven.
+
+#### *Convergencia* del algoritmo
+
+El paso de actualización no aumenta la distorsión con las asignaciones fijas. El paso de asignación de la ronda siguiente tampoco la aumenta con los centroides fijos:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+J(\mathbf{X};\mathbf{R}^{(t+1)},\mathbf{C}^{(t+1)})
+&\leq J(\mathbf{X};\mathbf{R}^{(t)},\mathbf{C}^{(t+1)})\\
+&\leq J(\mathbf{X};\mathbf{R}^{(t)},\mathbf{C}^{(t)})
+\end{aligned}
+\tag{1.7}
+$$
+:::
+
+La segunda desigualdad es estricta si cambia algún centroide: Por la ecuación (1.6), mover un centro de un grupo no vacío a su media disminuye su contribución a la distorsión, y los centros de los grupos vacíos no se mueven. Ahora bien, **que la distorsión baje no basta para demostrar que terminamos**: Podría bajar por cantidades cada vez menores sin detenerse nunca. Lo que falta notar es que, en aritmética exacta, cada centroide sólo puede tomar uno de un número finito de valores, pues es un centro inicial o la media de algún subconjunto no vacío de la muestra. También hay un número finito de matrices de asignación. Por tanto, no podemos obtener una distorsión estrictamente menor en cada ronda de manera indefinida.
+
+Al terminar tenemos un **punto fijo**: Cada observación está asignada al centro más cercano y cada centro no vacío es la media de su grupo. Esto no garantiza encontrar el mínimo global del problema (1.3), ni garantiza que todos los grupos tengan observaciones. Dos inicializaciones pueden llevar a agrupamientos distintos y con distinta distorsión. Ésa es la razón para comparar varias inicializaciones cuando ajustamos el algoritmo en la práctica.
+
+#### Teselación de Voronoi
+
+Hasta ahora sólo asignamos las observaciones de la muestra. Pero la regla de cercanía también puede aplicarse a **cualquier** punto $\mathbf{x}\in\mathbb{R}^{n}$, aunque nunca lo hayamos observado. Fijemos una matriz de centroides $\mathbf{C}$ e imaginemos que nos movemos por el espacio de características. Los puntos para los cuales el centroide $j$ es uno de los más cercanos forman su **celda de Voronoi**:
+
+::: {.eq-scroll}
+$$
+V_{j}(\mathbf{C})=
+\left\{
+  \mathbf{x}\in\mathbb{R}^{n}:
+  \left\Vert\mathbf{x}-\boldsymbol{\mu}_{j}\right\Vert_{2}^{2}
+  \leq
+  \left\Vert\mathbf{x}-\boldsymbol{\mu}_{\ell}\right\Vert_{2}^{2}
+  ;\forall \ell\in\{1,\ldots,k\}
+\right\}
+\tag{1.8}
+$$
+:::
+
+En una dimensión, si los centros están en $0$ y $4$, la frontera entre ellos está en $2$. A la izquierda gana el primero y a la derecha gana el segundo. Las dos celdas cerradas comparten el punto $2$, donde el desempate decide la asignación. En dos dimensiones, la frontera entre dos centroides vecinos es parte de la recta perpendicular al segmento que los une y que pasa por su punto medio. Esta misma idea aparece en el [diagrama de Voronoi de los centroides de pilares](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/#fig-pillar-centroids-nearest-voronoi).
+
+En dimensión $n$, al expandir ambos cuadrados de la ecuación (1.8), el término $\mathbf{x}^{\top}\mathbf{x}$ se cancela. Para cada $\ell\neq j$, la condición se reduce a
+
+::: {.eq-scroll}
+$$
+2(\boldsymbol{\mu}_{\ell}-\boldsymbol{\mu}_{j})^{\top}\mathbf{x}
+\leq \left\Vert\boldsymbol{\mu}_{\ell}\right\Vert_{2}^{2}
+    - \left\Vert\boldsymbol{\mu}_{j}\right\Vert_{2}^{2}
+\tag{1.9}
+$$
+:::
+
+Si los centroides son distintos, esta desigualdad describe un **semiespacio**: Uno de los dos lados de un hiperplano, incluida la frontera. Cada celda es la intersección de los semiespacios que le corresponden y por ello es convexa. Además, como cualquier punto tiene al menos un centroide más cercano entre los $k$ candidatos, la unión de las celdas es todo $\mathbb{R}^{n}$. Sus interiores no se superponen, aunque las celdas cerradas puedan compartir fronteras. El conjunto constituye una **teselación de Voronoi**. Si coinciden las coordenadas de dos centroides, representan un mismo sitio geométrico y no generan dos celdas distintas.
+
+La teselación existe desde la primera asignación, no aparece recién al converger. Lo que hace el algoritmo de Lloyd es **mover los centroides y, con ellos, las fronteras** hasta que los centroides dejan de cambiar. En ese punto, cada clúster de la muestra reúne las observaciones de su celda, con los empates resueltos, y cada centroide no vacío coincide con la media de esas observaciones. La celda, en cambio, cubre también zonas donde nunca tomamos datos. Si en molienda un lote futuro cae dentro de una de ellas, sabemos a qué perfil queda más cerca según nuestras variables, no que ese lote sea típico de la operación.
+
+El [algoritmo (1.1)](#alg-k-medias-lloyd) reúne los pasos anteriores. Usaremos $\mathbf{C}$ para los centroides al comienzo de una ronda y $\mathbf{C}_{\mathrm{new}}$ para los que obtenemos al terminarla.
+
+::: {#alg-k-medias-lloyd}
+::: {.algo-box}
+
+::: {.algo-line}
+[def]{.algo-key} [LloydKMeans]{.algo-name} $(\mathbf{X}, k)$
+:::
+
+::: {.algo-indent .algo-indent-1}
+
+::: {.algo-line}
+Inicializar $\mathbf{C}$ con $k$ filas de $\mathbf{X}$ escogidas al azar sin reemplazo.
+:::
+
+::: {.algo-line}
+[while]{.algo-key} `True`:
+:::
+
+::: {.algo-indent .algo-indent-2}
+
+::: {.algo-line}
+$\mathbf{R}\longleftarrow\mathbf{0}_{m\times k}$.
+:::
+
+::: {.algo-line}
+[for]{.algo-key} $i=1,\ldots,m$:
+:::
+
+::: {.algo-indent .algo-indent-3}
+
+::: {.algo-line}
+Elegir el centroide más cercano a $\mathbf{x}_{i}$ según la ecuación (1.4), con desempate por menor índice.
+:::
+
+::: {.algo-line}
+$r_{i,a_{i}}\longleftarrow 1$.
+:::
+
+:::
+
+::: {.algo-line}
+[for]{.algo-key} $j=1,\ldots,k$:
+:::
+
+::: {.algo-indent .algo-indent-3}
+
+::: {.algo-line}
+Calcular $\boldsymbol{\mu}_{j}^{\mathrm{nueva}}$ mediante la ecuación (1.5), conservando el centro anterior si el clúster está vacío.
+:::
+
+:::
+
+::: {.algo-line}
+Formar $\mathbf{C}_{\mathrm{new}}$ con las filas $(\boldsymbol{\mu}_{j}^{\mathrm{nueva}})^{\top}$.
+:::
+
+::: {.algo-line}
+[if]{.algo-key} $\mathbf{C}_{\mathrm{new}}=\mathbf{C}$:
+:::
+
+::: {.algo-indent .algo-indent-3}
+
+::: {.algo-line}
+[return]{.algo-key} $(\mathbf{R},\mathbf{C}_{\mathrm{new}})$.
+:::
+
+:::
+
+::: {.algo-line}
+$\mathbf{C}\longleftarrow\mathbf{C}_{\mathrm{new}}$.
+:::
+
+:::
+:::
+:::
+
+Algoritmo ingenuo de $k$-medias o algoritmo de Lloyd
+:::
+
+#### Un paréntesis sobre complejidad computacional
+
+Acabamos de demostrar que el algoritmo de Lloyd finaliza en algún momento. Pero terminar no es lo mismo que terminar *pronto*, y terminar *pronto* tampoco significa encontrar el mejor agrupamiento posible. Para distinguir estas preguntas, conviene empezar por algo más concreto: ¿Cuánto trabajo requiere una sola ronda del algoritmo?
+
+::: {.callout-note}
+## La notación de Landau
+
+La notación de Landau, también conocida como notación $O$, nos permite describir el crecimiento del costo de un algoritmo en función del tamaño de la entrada. Por ejemplo, si un algoritmo realiza a lo sumo $f(n)$ operaciones para una entrada de tamaño $n$, decimos que su complejidad es $O(f(n))$. Esta notación nos ayuda a abstraernos de detalles específicos de implementación y hardware, enfocándonos en el comportamiento asintótico del algoritmo.
+
+En general, la notación de Laundau no es exclusiva de la teoría de complejidad computacional. Formalmente, decimos que una función $g(n)$ es $O(f(n))$ si existen constantes positivas $C$ y $n_0$ tales que $|g(n)|\leq C|f(n)|$ para todo $n\geq n_0$. Esta definición captura la idea de que, a partir de cierto tamaño de entrada, el crecimiento de $g(n)$ está acotado por un múltiplo constante de $f(n)$. La notación de Landau pertenece al dominio del análisis matemático y es una herramienta fundamental para estudiar el comportamiento asintótico de funciones y algoritmos.
+:::
+
+La complejidad computacional describe cómo crece el trabajo de un algoritmo al aumentar el tamaño de su entrada. En vez de medir segundos, que dependen del equipo y de la implementación, podemos contar operaciones. Escribimos $O(f)$ para indicar una **cota superior** del crecimiento: El costo, a partir de un tamaño suficientemente grande, no supera un múltiplo constante de $f$. Por ejemplo, si recorremos una tabla de $m$ filas y $n$ columnas una sola vez, el trabajo es $O(mn)$, porque realizamos $mn$ operaciones.
+
+En el [algoritmo (1.1)](#alg-k-medias-lloyd), la asignación compara cada una de las $m$ observaciones con los $k$ centroides. Cada distancia requiere recorrer $n$ coordenadas, por lo que cuesta $O(n)$ operaciones aritméticas. La asignación completa cuesta entonces $O(mkn)$. Para el paso de actualización podemos recorrer las observaciones una sola vez, acumulando sus coordenadas y un contador en el grupo asignado. El recorrido cuesta $O(mn)$ y obtener las $k$ medias cuesta a lo más $O(kn)$. Incluso si materializamos la matriz de responsabilidades $\mathbf{R}$ y la inicializamos con ceros en cada ronda, el costo adicional $O(mk)$ queda cubierto por la cota $O(mkn)$.
+
+Si un ajuste del algoritmo de Lloyd toma $T$ rondas, su costo aritmético es $O(Tmkn)$. Esta expresión deja deliberadamente a $T$ visible: La demostración de convergencia nos dice que es finito con las reglas que fijamos, pero no que esté acotado por un polinomio en el tamaño de la entrada. Y aun si un ajuste termina en pocas rondas, eso no garantiza que haya alcanzado el óptimo global de la ecuación (1.3).
+
+Para clasificar la dificultad matemática del problema de agrupamiento Euclidiano, necesitamos formular una pregunta de **decisión**; es decir, una cuya respuesta sea sí o no. Supongamos que las coordenadas de $\mathbf{X}$ y un umbral $B\geq 0$ son números racionales representados con un número finito de bits. Dados $\mathbf{X}$, $k$ y $B$, preguntamos: *¿Existe una asignación admisible cuyos centroides permitan que la distorsión sea a lo más $B$?* Con las mismas restricciones de la ecuación (1.3), esto equivale a preguntar si
+
+::: {.eq-scroll}
+$$
+\min_{\substack{
+  \mathbf{R}\in\{0,1\}^{m\times k},\ \mathbf{R}\mathbf{1}_{k}=\mathbf{1}_{m}\,
+  \mathbf{C}\in\mathbb{R}^{k\times n}
+}}
+\left\Vert\mathbf{X}-\mathbf{R}\mathbf{C}\right\Vert_{F}^{2}\leq B
+\tag{1.10}
+$$
+:::
+
+Por **tiempo polinómico** entendemos una cota del tipo $O(L^{p})$, donde $L$ es el número de bits de la entrada y $p$ es una constante. Un problema de decisión pertenece a **P** si podemos encontrar la respuesta, sea «sí» o «no», en tiempo polinómico. Pertenece a **NP** si cada respuesta «sí» puede justificarse con una especie de **certificado** que se verifica en tiempo polinómico respecto del tamaño de la entrada original. Si la respuesta es «no», ningún certificado pasa la verificación.
+
+Para comparar dos problemas usamos una **reducción polinómica**: Una *traducción* que convierte una instancia del primero en una del segundo, preservando la respuesta «sí» o «no». La traducción se hace en tiempo polinómico. La dirección importa: Un método para resolver el segundo problema también nos permite resolver el primero, no necesariamente al revés.
+
+- **NP-difícil** (del inglés *NP-hard*): Todo problema de NP puede reducirse a él en tiempo polinómico. Eso no exige que el propio problema pertenezca a NP.
+- **NP-completo**: Es un problema de decisión que cumple ambas condiciones: Pertenece a NP y es NP-difícil.
+
+::: {.callout-note}
+## Un poco de cultura (muy) *ñoña*, ya que estamos...
+
+Si sabemos resolver un problema en tiempo polinómico, también podemos verificar una respuesta afirmativa en ese tiempo: Basta resolverlo de nuevo, sin mirar el certificado. Por eso $\mathrm{P}\subseteq\mathrm{NP}$. La pregunta clave es si vale la inclusión contraria: ¿Todo problema cuyas respuestas afirmativas podemos verificar en tiempo polinómico admite también un algoritmo que encuentre la respuesta en tiempo polinómico? Es uno de los siete [Problemas del Milenio](https://www.claymath.org/millennium-problems/) que el Instituto Clay seleccionó y anunció en el año 2000. Algunos de estos problemas ya llevaban décadas dando vueltas, incluso desde hace más de un siglo. A continuación los contamos en palabras sencillas, con un enlace al enunciado oficial de cada uno:
+
+- La [**conjetura de Poincaré**](https://www.claymath.org/millennium/poincare-conjecture/), formulada en 1904, pertenece a la **topología**. Grigori Perelman presentó la demostración en una serie de pre-prints en 2002 y 2003:
+
+   > Toda variedad tridimensional cerrada y simplemente conexa es homeomorfa a la esfera tridimensional.
+
+   Una variedad tridimensional es un espacio que, visto de cerca en cualquier punto, se parece al espacio tridimensional habitual $\mathbb{R}^{3}$. En palabras simples: Si ese espacio es compacto y sin un borde, y cualquier lazo que dibujamos en él puede encogerse hasta un punto sin salir del espacio, entonces ese espacio tiene la misma forma topológica que una esfera tridimensional. Ojo con el nombre: La superficie de una *pelota* corriente es bidimensional. Aquí hablamos de su análoga de dimensión igual a 3, la esfera de radio 1 en $\mathbb{R}^{4}$. Eso ya es un problema enorme en la práctica: No podemos "visualizarla" directamente, solo podemos razonar sobre sus propiedades topológicas.
+
+- El [problema de **existencia y regularidad de las ecuaciones de Navier–Stokes**](https://www.claymath.org/wp-content/uploads/2022/06/navierstokes.pdf) pertenece al **análisis matemático** y se refiere al movimiento de un fluido incompresible en tres dimensiones:
+
+   > Si el flujo empieza de manera suave, ¿puede seguir siendo suave para todo tiempo bajo las condiciones del problema o hay un momento en el cual deja de serlo?
+
+   Las ecuaciones de Navier-Stokes son fundamentales en la **mecánica de fluidos**. La dificultad de este problema radica en que la *suavidad* inicial del flujo de un fluido no garantiza por sí sola que el modelo siga dando una solución regular más adelante. Una forma de perderla es que la velocidad crezca sin cota al acercarse a un tiempo finito, lo que se conoce como *blow-up*. Es una afirmación sobre la solución matemática, no sobre un fluido real que alcanza velocidad infinita. En septiembre de 2026, [OpenAI anunció un contraejemplo con una fuerza externa regular](https://openai.com/index/navier-stokes-solution/), una de las variantes admitidas por el enunciado. El [Instituto Clay se pronunció sobre el anuncio](https://www.claymath.org/news/navier-stokes-announcement/) sin dar por concluido el proceso de evaluación del premio.
+
+- La [**hipótesis de Riemann**](https://www.claymath.org/millennium/riemann-hypothesis/), formulada en 1859, pertenece a la **teoría de números** y tiene consecuencias para entender cómo se distribuyen los números primos:
+
+   > Todos los ceros no triviales de la función zeta de Riemann tienen parte real igual a $\frac{1}{2}$.
+
+   Un cero es un valor complejo de $s$ para el cual $\zeta(s)=0$. Los ceros triviales son los enteros negativos pares, $-2,-4,-6,\ldots$. La hipótesis se refiere a todos los demás: Afirma que caen sobre la recta vertical $\operatorname{Re}(s)=\frac{1}{2}$, llamada **línea crítica**, no que cada punto de esa recta sea un cero. En noviembre de 2026, [Levent Alpöge presentó una demostración desarrollada con ayuda de Claude](https://alpo.ge/remark.pdf), cuyo enunciado y prueba formal fueron [verificados por los equipos de Lean y Mathlib](https://leanprover-community.github.io/blog/posts/riemann-hypothesis/). La publicación original fue una formalización para que un sistema pudiera comprobar la prueba; ya hay [guías para seguir el argumento](https://rh-lean-roadmap.github.io/rh-lean-roadmap/paper/roadmap.pdf). La verificación formal y el reconocimiento oficial del premio son pasos distintos, y probablemente tarden varios años en ver la luz.
+
+- [**P frente a NP**](https://www.claymath.org/millennium/p-vs-np/), del dominio de la **complejidad computacional**, motiva este (no tan) pequeño paréntesis *ñoño*:
+
+   > ¿Puede resolverse en tiempo polinómico todo problema de decisión cuyas respuestas afirmativas se pueden verificar en tiempo polinómico?
+
+   Si $\mathrm{P}=\mathrm{NP}$, la pregunta de decisión de la ecuación (1.10) admitiría un algoritmo polinómico para el caso general, al igual que las versiones de decisión de muchos problemas de rutas u horarios. Eso sería un cambio de fondo, pero no significa que todos se vuelvan fáciles en la práctica: Un polinomio de grado muy alto puede seguir siendo impracticable. Si $\mathrm{P}\neq\mathrm{NP}$, ningún algoritmo exacto resuelve en tiempo polinómico todas las instancias de un problema NP-completo. Eso no impide resolver casos particulares con rapidez ni obtener soluciones útiles mediante aproximaciones. [La expectativa habitual es que $\mathrm{P}\neq\mathrm{NP}$](https://www.claymath.org/wp-content/uploads/2022/06/pvsnp.pdf), pero ninguna de las dos posibilidades está demostrada.
+
+- La [**conjetura de Hodge**](https://www.claymath.org/wp-content/uploads/2022/06/hodge.pdf) pertenece a la **geometría algebraica**:
+
+   > En una variedad proyectiva compleja y lisa, toda clase de Hodge es una combinación lineal, con coeficientes racionales, de clases de ciclos algebraicos.
+
+   Las clases de Hodge son un tipo especial de clase de cohomología. Sólo la palabra «cohomología» ya nos saca del programa típico de ingeniería. Por hoy, basta pensar en las clases de Hodge como información sobre la forma del espacio, y en los ciclos algebraicos como combinaciones de piezas geométricas definidas ellas mismas por ecuaciones polinómicas. La pregunta es si esas piezas bastan para explicar toda esa información. No se habla de subconjuntos cualesquiera ni de todas las propiedades topológicas de la variedad.
+
+- La [**conjetura de Birch y Swinnerton-Dyer**](https://www.claymath.org/wp-content/uploads/2022/05/birchswin.pdf) conecta la **teoría de números** con el **análisis complejo**:
+
+   > El rango del grupo de puntos racionales de una curva elíptica sobre los racionales coincide con el orden de anulación de su función $L$ en $s=1$.
+
+   Una curva elíptica sobre los racionales se puede escribir, en coordenadas adecuadas, como $y^{2}=x^{3}+ax+b$, con coeficientes racionales y sin singularidades. Sus puntos racionales se pueden sumar según una regla propia de la curva. El **rango** cuenta cuántos generadores independientes hacen falta, aparte de una parte finita del grupo. Por el lado de la función $L$, el **orden de anulación** indica la primera potencia de $(s-1)$ que aparece con coeficiente no nulo al expandirla cerca de $s=1$. Una consecuencia que sí podemos contar sin tanta maquinaria: Si $L(1)=0$, la conjetura predice infinitos puntos racionales; si $L(1)\neq0$, predice un número finito.
+
+- El [problema de **existencia y brecha de masa de Yang–Mills**](https://www.claymath.org/wp-content/uploads/2022/06/yangmills.pdf) pertenece a la **física matemática**:
+
+   > Para cada grupo de simetrías de la clase que fija el enunciado, construir rigurosamente una teoría cuántica de Yang–Mills no trivial en cuatro dimensiones y demostrar que tiene una brecha de masa positiva.
+
+   Las teorías de Yang–Mills son modelos que describen interacciones fundamentales en la física de partículas. Se caracterizan por tener un grupo de simetría que actúa localmente en el espacio-tiempo y por incluir campos de gauge que median las fuerzas entre partículas.
+
+   El problema en sì equivale a dos desafíos: Dar una base matemática a la teoría y demostrar una propiedad de sus energías. El **vacío** es el estado de menor energía. La **brecha de masa** (*mass gap*) significa que por encima de él hay un intervalo de energías en el que no hay excitaciones: No podemos acercarnos arbitrariamente al nivel del vacío con energías positivas. Esa idea es importante para entender la teoría cuántica de las interacciones fuertes, pero no equivale a afirmar que los gluones (que son partículas mediadoras de la interacción fuerte) individuales tengan masa.
+
+El Instituto Clay destinó un millón de dólares al premio de cada problema, sujeto a [sus reglas de publicación y reconocimiento](https://www.claymath.org/millennium-problems/rules/). El de [Poincaré ya fue adjudicado en 2010](https://www.claymath.org/millennium/poincare-conjecture/) por Grigori Perelman, quien literalmente despreció el premio (y la medalla Fields, el honor más prestigioso en matemáticas), debido a que rechazaba la cultura académica y medática. **Un crack absoluto**.
+
+P.S.: En lo personal, siento que estoy a años luz de poder resolver cualquiera de estos problemas, pero siempre es divertido soñar con ello.
+:::
+
+Y bueno... prosigamos con nuestra discusión sobre la complejidad computacional inherente al algoritmo de Lloyd: **¿Por qué nuestra pregunta de decisión está en NP?** El certificado son las $m$ etiquetas de grupo. A partir de ellas, recalculamos la media de cada grupo no vacío y evaluamos su distorsión. Por la ecuación (1.6), ninguna otra elección de centroides mejora el costo para esas etiquetas. Como sólo hacemos sumas, productos, divisiones y comparaciones de racionales, podemos efectuar esta comprobación de manera exacta: Los numeradores y denominadores intermedios tienen una longitud en bits acotada por un polinomio en $L$.
+
+Para probar que la decisión también es NP-difícil basta una reducción desde un problema ya conocido como NP-completo. La razón es que podemos encadenar traducciones: Cualquier problema de NP se reduce al problema de partida, y éste se reduce al agrupamiento Euclidiano.
+
+::: {.callout-note}
+## Fuentes para profundizar
+
+La reducción de esta subsección parte del [resultado de Garey, Johnson y Stockmeyer sobre coloreabilidad con tres colores](https://doi.org/10.1016/0304-3975(76)90059-1). La identidad de distancias por pares que usaremos aparece también en [el informe de Dasgupta sobre la dificultad de $k$-medias](https://escholarship.org/uc/item/2qm3k10c), donde se demuestra, por otra vía, que el problema de optimización es NP-difícil incluso para $k=2$ si la dimensión forma parte de la entrada.
+:::
+
+**Ejemplo 1.1 – Cómo convertir un problema de coloreo en uno de agrupamiento:** Imaginemos un conjunto de vértices unidos por aristas. Queremos asignarles a lo más tres colores de modo que dos vértices unidos por una arista nunca tengan el mismo color. No importa qué nombres demos a los colores: Lo que importa es si podemos repartir los vértices en tres grupos sin que una arista quede dentro de un grupo. Este problema, llamado **coloreabilidad con tres colores**, es NP-completo. La idea de la reducción es traducir cada vértice a un punto y hacer que agrupar juntos dos vértices unidos por una arista tenga un costo adicional.
+
+Antes de construir los puntos, necesitamos una forma de leer la distorsión a partir de sus distancias mutuas. Sea $S$ un conjunto no vacío de índices de observaciones, $s=|S|$ su tamaño y $\overline{\mathbf{x}}_{S}$ su centroide. Si expandimos los cuadrados de las distancias entre pares, su suma es $s\sum_{i\in S}\Vert\mathbf{x}_{i}\Vert_{2}^{2}-\Vert\sum_{i\in S}\mathbf{x}_{i}\Vert_{2}^{2}$. Al dividir por $s$ obtenemos la suma de las distancias al cuadrado respecto de la media:
+
+::: {.eq-scroll}
+$$
+\sum_{i\in S}\left\Vert\mathbf{x}_{i}-\overline{\mathbf{x}}_{S}\right\Vert_{2}^{2}
+=\frac{1}{s}\sum_{\substack{i,j\in S\\i<j}}
+\left\Vert\mathbf{x}_{i}-\mathbf{x}_{j}\right\Vert_{2}^{2}
+\tag{1.11}
+$$
+:::
+
+Notemos que $i<j$ permite contar cada par sólo una vez. Ahora sí podemos diseñar las distancias entre vértices de modo que la ecuación (1.11) traduzca los conflictos de coloreo en distorsión.
+
+Tomemos un grafo simple $G=(V,E)$, con $m\geq 3$ vértices numerados de $1$ a $m$ y conjunto de aristas $E$. Construimos una observación $\mathbf{x}_{i}$ por cada vértice $i$. Todas las coordenadas comienzan en cero. Para cada par no ordenado $\{i,j\}$, reservamos coordenadas que sólo pueden usar $\mathbf{x}_{i}$ y $\mathbf{x}_{j}$:
+
+- **Si no hay arista entre $i$ y $j$**, reservamos una coordenada. Ambos puntos ponen un $1$ en ella.
+- **Si hay una arista entre $i$ y $j$**, reservamos dos coordenadas. Un punto pone un $1$ en la primera y el otro pone un $1$ en la segunda.
+
+Cada punto tiene exactamente $m-1$ unos, uno por cada par en el que participa. Dos puntos distintos comparten un $1$ sólo si sus vértices no son adyacentes. Por tanto, sus productos interiores son $1$ para un par sin arista y $0$ para un par con arista. Como todos los puntos tienen norma al cuadrado $m-1$, encontramos que
+
+::: {.eq-scroll}
+$$
+\left\Vert\mathbf{x}_{i}-\mathbf{x}_{j}\right\Vert_{2}^{2}
+=
+\begin{cases}
+2(m-2), & \text{si } \{i,j\}\notin E\\
+2(m-2)+2, & \text{si } \{i,j\}\in E
+\end{cases}
+\quad (i\neq j)
+\tag{1.12}
+$$
+:::
+
+Así construimos **puntos Euclidianos de verdad**, con coordenadas binarias. No supusimos que cualquier tabla de distancias pudiera representarse en un espacio Euclidiano. Usamos a lo más dos coordenadas por par, es decir, $n\leq 2\binom{m}{2}$. La matriz resultante contiene $O(m^{3})$ entradas y se puede construir en tiempo polinómico.
+
+Nos queda pasar de la distancia entre dos puntos al costo de todo un agrupamiento. Llamemos $e(S)$ al número de aristas cuyos dos vértices quedaron en el grupo $S$. Como hay $s(s-1)/2$ pares en el grupo y cada arista añade $2$ a la distancia al cuadrado de su par, la ecuación (1.11) nos da el costo mínimo de ese grupo:
+
+::: {.eq-scroll}
+$$
+\sum_{i\in S}\left\Vert\mathbf{x}_{i}-\overline{\mathbf{x}}_{S}\right\Vert_{2}^{2}
+=(m-2)(s-1)+\frac{2e(S)}{s}
+\tag{1.13}
+$$
+:::
+
+El primer término es el costo de base; el segundo es el recargo por poner juntos vértices que debían tener colores distintos. Si fijamos $k=3$ y la partición usa $q\leq 3$ grupos no vacíos, al sumar la ecuación (1.13) sobre esos grupos obtenemos la distorsión mínima para esa partición:
+
+::: {.eq-scroll}
+$$
+(m-2)(m-q)+\sum_{S}\frac{2e(S)}{|S|}
+\tag{1.14}
+$$
+:::
+
+Terminemos fijando el umbral $B=(m-2)(m-3)$. **Si el grafo admite un coloreo válido**, podemos usar tres grupos no vacíos sin aristas internas. Si el coloreo ocupa menos de tres colores, basta subdividir algún grupo hasta tener tres, pues $m\geq 3$ y subdividir no crea aristas internas. Con $q=3$ y $e(S)=0$ para todos los grupos, el costo es exactamente $B$. **En el sentido contrario**, para alcanzar una distorsión de a lo más $B$, la ecuación (1.14) obliga a que $q=3$, porque con menos grupos el costo de base ya supera $B$. Con los tres grupos, cualquier arista interna haría superar el umbral. Por tanto, no hay aristas internas y podemos usar las etiquetas de grupo como un coloreo válido.
+
+Hemos comprobado que las dos preguntas tienen la misma respuesta, y que podemos construir $\mathbf{X}$, $k=3$ y $B$ en tiempo polinómico. Esto demuestra que la versión de decisión del **agrupamiento Euclidiano es NP-completa**, incluso con tres grupos fijos cuando la dimensión puede crecer. En rigor, la versión de optimización que busca el mínimo global es **NP-difícil**: Si pudiéramos encontrar ese mínimo en tiempo polinómico, bastaría compararlo con $B$ para contestar la pregunta de decisión. Esto no prueba que todos los conjuntos de datos sean difíciles ni que sea imposible un algoritmo polinómico; lo que establece es que un algoritmo exacto polinómico para el caso general implicaría resolver en tiempo polinómico todos los problemas de decisión de NP.
+
+Ésa es la diferencia que importa al usar el algoritmo de Lloyd. Podemos medir cuánto cuesta una ronda, ajustar varias inicializaciones y quedarnos con la menor distorsión que hayamos observado. En un problema de molienda, eso deja espacio para una decisión útil sin prometer más de lo que sabemos: El mejor agrupamiento de los intentos sirve para examinar perfiles operacionales, pero no constituye un certificado de optimalidad global. ◼︎
+
+#### Implementación en <strong><font color="darkmagenta">Scikit-Learn</font></strong>
+
+Los algoritmos de agrupamiento, como el de Lloyd, están disponibles en <strong><font color="darkmagenta">Scikit-Learn</font></strong> gracias a su módulo `sklearn.cluster`. En particular, el algoritmo de $k$-medias se implementa por medio de la clase [`KMeans`](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.KMeans.html), la cual permite abordar el problema (1.3) por medio de una heurística que busca coherencia espacial entre los puntos y sus centroides asignados.
+
+La coherencia espacial se mide por medio de un concepto denominado **inercia**, que es equivalente al de distorsión formalizado en la ecuación (1.1). Por defecto, `KMeans` busca minimizar la inercia alternando la asignación de puntos y la actualización de sus centroides mediante el algoritmo de Lloyd. La forma de elegir los centroides iniciales se controla por separado.
+
+Entre otros, `KMeans` admite los siguientes parámetros:
+
+- `n_clusters`: Número entero entre $1$ y $m$ que especifica cuántos centroides queremos ajustar. Por defecto, `n_clusters=8`. Como, a priori, no sabemos cuál es el número óptimo de clusters, este parámetro nos permite experimentar con diferentes valores y evaluar la inercia resultante.
+- `init`: Parámetro que permite establecer la **estrategia de inicialización** de los centroides. Por defecto, se usa `"k-means++"`, una estrategia que estudiaremos más adelante. Para seguir la versión elemental del algoritmo (1.1), usamos `init="random"`: Los centroides iniciales se eligen al azar entre las observaciones.
+- `n_init`: Número de veces que se ejecuta el algoritmo completo con distintos centroides iniciales. `KMeans` conserva el ajuste que produce la menor inercia. El valor por defecto, `"auto"`, hace diez intentos con `init="random"` y uno con `init="k-means++"`. También podemos fijar el número de intentos explícitamente.
+- `max_iter` y `tol`: Parámetros que permiten especificar el número máximo de iteraciones por intento y la tolerancia para la convergencia, respectivamente. `tol` se aplica al cambio de los centroides entre iteraciones, medido con la norma de Frobenius, no al cambio de la inercia. Por defecto, `max_iter=300` y `tol=1e-4`.
+- `random_state`: Parámetro que permite establecer una semilla aleatoria para garantizar la reproducibilidad de los resultados cuando la inicialización de los centroides es aleatoria.
+- `algorithm`: Parámetro que permite seleccionar la variante del algoritmo de $k$-medias a utilizar. Por defecto, `algorithm="lloyd"`, que corresponde al algoritmo de Lloyd. Existe otra opción, denominada `"elkan"`, que implementa una versión optimizada del algoritmo de Lloyd que comentaremos un poco más adelante.
+
+La API estimadora de <strong><font color="darkmagenta">Scikit-Learn</font></strong> sigue un patrón consistente para todos sus modelos de clustering, y que es similar al de los algoritmos de reducción de dimensionalidad abordados en [entradas anteriores](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/): Usamos el método `fit()` para ajustar el modelo a los datos (en este caso, aplicamos el algoritmo de Lloyd hasta cumplir un criterio de detención); usamos `predict()` para asignar nuevos puntos de datos (fuera de la muestra original) a los clusters ya definidos por los centroides aprendidos durante el ajuste; y usamos `transform()` para transformar los datos originales en un espacio donde cada dimensión representa la distancia a un centroide.
+
+Finalmente, `KMeans` también expone atributos como `inertia_`, que nos permite acceder a la inercia del modelo ajustado; `cluster_centers_`, que nos proporciona los centroides al término del ajuste; y `labels_`, que contiene las etiquetas asignadas a cada punto de datos en el conjunto de entrenamiento.
+
+**Ejemplo 1.2 – Perfiles de mineral en la alimentación a chancado:** El archivo <strong><font color="forestgreen">`mineralogy_log.csv`</font></strong> reúne 14537 registros de cargas de mineral enviadas desde cuatro minas a un proceso de chancado primario. Cada fila describe una carga: Su fecha de registro, su procedencia, las toneladas de mineral transportadas y las características medidas o estimadas para ese material. Entre esas características tenemos:
+
+- **Ley de cobre total** (`grade_cut`): Cuánto cobre contiene el mineral, independientemente de la especie mineral en que se encuentre.
+- **Leyes mineralógicas** (`ore_*`): Cuánto hay de cada especie, como calcopirita, calcosina o pirita. La ley total de cobre no distingue, por ejemplo, una carga cuyo cobre proviene principalmente de la calcopirita de otra en la que la calcosina tiene mayor presencia.
+- **Indicadores de dureza** (`met_wi` y `met_spi`): El índice de trabajo y el SPI describen la resistencia del mineral a la molienda de bolas y a la molienda SAG, respectivamente.
+- **Contenidos de arcillas y minerales asociados** (`clay_*`): Incluyen mediciones de especies como esmectita y caolinita. La cantidad de arcillas puede afectar el manejo del agua y el desempeño de la flotación.
+
+Dos cargas con una ley de cobre parecida pueden, entonces, comportarse de manera distinta en la planta. Supongamos que queremos resumir esas diferencias para el equipo de operación: ¿Es suficiente hablar de tres perfiles de mineral, o con cuatro, cinco o seis aparecen distinciones que valga la pena seguir?
+
+El registro indica la procedencia de cada carga, pero no trae una etiqueta litológica. Llamaremos **grupos de afinidad mineralógica** a los grupos de cargas que se parecen en su combinación de ley, mineralogía, dureza y contenido de arcillas. Dos cargas de minas distintas pueden compartir un grupo. De hecho, al ajustar `KMeans` no le diremos al algoritmo de qué mina proviene ninguna de ellas. Si quieres ver cómo se distribuyen estas cargas por procedencia en una representación tridimensional, puedes consultar el ejemplo (2.7) de la [entrada sobre aprendizaje de variedades](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/#algoritmo-isomap).
+
+```{python}
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+from matplotlib.colors import ListedColormap
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
+from sklearn.impute import KNNImputer
+from sklearn.manifold import LocallyLinearEmbedding
+from sklearn.preprocessing import StandardScaler
+```
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+```
+
+Para construir $\mathbf{X}$, tomaremos una muestra aleatoria de $2500$ cargas y conservaremos las cuatro familias de características que acabamos de describir. Dejaremos fuera la limonita (`clay_lim`), pues le falta cerca del 80 % de sus mediciones: No queremos que una variable mayoritariamente estimada determine qué cargas se parecen. Tampoco usaremos la fecha, el tonelaje ni los identificadores de procedencia. Queremos agrupar por las características del material, no por cuándo llegó o cuánto se transportó:
+
+```{python}
+# Accedemos a los datos y seleccionamos las variables relevantes.
+mineralogy_log = pd.read_csv("datasets/mineralogy_log.csv")
+features = [
+    "grade_cut",
+    *mineralogy_log.filter(regex=r"^(ore_|met_|clay_)").columns.drop("clay_lim"),
+]
+
+mineralogy_sample = (
+    mineralogy_log[features]
+    .apply(pd.to_numeric, errors="coerce")
+    .dropna(how="all")
+    .sample(n=2500, random_state=42)
+    .clip(lower=0)
+)
+
+# Escalamos las variables después de aplicar log(1+x) y antes de imputar
+# los valores faltantes.
+observed_scaled = StandardScaler().fit_transform(np.log1p(mineralogy_sample))
+X = KNNImputer(n_neighbors=5, weights="distance").fit_transform(observed_scaled)
+```
+
+Acotamos en cero los registros negativos, comprimimos las colas derechas con $\log(1+x)$ y estandarizamos las mediciones disponibles, restando la media y dividiendo por la desviación estándar de cada variable. Esto evita que una característica domine la distancia Euclidiana sólo por estar expresada en otra escala. Finalmente, usamos el [imputador por vecinos cercanos](https://scikit-learn.org/stable/modules/generated/sklearn.impute.KNNImputer.html) para estimar los faltantes a partir de cargas semejantes en las demás variables, dando más peso a las más próximas. La matriz $\mathbf{X}$ resultante tiene $m=2500$ filas y $n=16$ variables.
+
+Probemos $k=3,4,5,6$ sobre esa misma matriz usando `KMeans` con `algorithm="lloyd"` e `init="random"`. Con `n_init=10` le pedimos que pruebe 10 inicializaciones y conserve el resultado de menor distorsión para cada $k$. Repetir el ajuste no cambia el algoritmo de Lloyd: Sólo reduce la posibilidad de comparar dos valores de $k$ a partir de una mala elección de los centros iniciales:
+
+```{python}
+cluster_counts = (3, 4, 5, 6)
+models = {}
+
+for k in cluster_counts:
+    models[k] = KMeans(
+        n_clusters=k,
+        algorithm="lloyd",
+        init="random",
+        n_init=10,
+        random_state=42,
+    ).fit(X)
+```
+
+Guardamos un modelo por cada valor de $k$. Su atributo `labels_` contiene el índice del grupo asignado a cada fila de $\mathbf{X}$. Es la misma información que entrega $\mathbf{R}$, pero almacenada como un vector de $m$ índices en lugar de una matriz binaria. El atributo `cluster_centers_` corresponde a $\mathbf{C}$, y `inertia_` contiene la distorsión $J$ de la ecuación (1.2).
+
+Ya tenemos cuatro particiones. Para verlas, construiremos un único *embedding* 2D, es decir, una representación de las cargas con sólo dos coordenadas. Usaremos el [algoritmo de encaje localmente lineal (LLE)](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/), que intenta ordenar los puntos en el plano respetando cómo se reconstruye cada carga a partir de sus vecinos en $\mathbf{X}$. Con 150 vecinos, la red resultante es conexa: Podemos ir de una carga a cualquier otra siguiendo enlaces de vecindad. Ese número no es el $k$ de $k$-medias y no cambia entre paneles. Lo importante es que **primero agrupamos en las 16 variables y sólo después miramos el resultado en dos coordenadas**. No usamos las posiciones del plano para decidir a qué grupo pertenece cada carga de mineral:
+
+```{python}
+# Instanciamos el algoritmo LLE con 150 vecinos y 2 componentes.
+lle = LocallyLinearEmbedding(
+    n_neighbors=150,
+    n_components=2,
+    method="standard",
+    eigen_solver="arpack",
+    random_state=42,
+)
+
+# Ajustamos el modelo LLE a los datos y obtenemos las coordenadas 2D.
+Z = lle.fit_transform(X)
+```
+
+Cada fila de `Z` contiene las coordenadas $(z_1,z_2)$ de la misma carga que ocupa esa fila en $\mathbf{X}$. En los cuatro paneles dibujamos las mismas posiciones y sólo cambiamos el color según `labels_`. Numeramos los grupos de cada panel de mayor a menor tamaño, así que el mismo color no implica que el grupo se haya conservado. Junto a cada título anotamos $J/m$, la distancia cuadrática media al centroide asignado, calculada en $\mathbf{X}$:
+
+```{python}
+#| label: fig-lloyd-mineralogy-lle
+#| fig-cap: "Grupos de afinidad mineralógica obtenidos con el algoritmo de Lloyd para cuatro valores de k. Cada carga conserva su posición en los cuatro paneles porque usamos un solo encaje LLE. Los colores ordenan los grupos por tamaño dentro de cada ajuste. La distorsión por carga se calcula en las 16 variables, no en el plano."
+# Iniciamos la figura.
+fig, axes = plt.subplots(
+    2,
+    2,
+    figsize=(9, 8),
+    sharex=True,
+    sharey=True,
+)
+
+colors = sns.color_palette("colorblind", n_colors=6)
+
+for ax, k in zip(axes.flat, cluster_counts):
+    model = models[k]
+    assignments = model.labels_
+    group_sizes = np.bincount(assignments, minlength=k)
+    groups_by_size = np.argsort(-group_sizes, kind="stable")
+
+    for rank, j in enumerate(groups_by_size):
+        members = assignments == j
+        ax.scatter(
+            Z[members, 0],
+            Z[members, 1],
+            s=13,
+            color=colors[rank],
+            alpha=0.72,
+            linewidths=0,
+            label=f"Grupo {rank + 1}",
+        )
+
+    ax.set_title(
+      rf"$k={k}$",
+      loc="left",
+      fontweight="bold",
+      fontsize=15,
+      pad=10,
+    )
+
+    ax.set_title(
+        rf"$J/m={model.inertia_ / X.shape[0]:.2f}$",
+        loc="right",
+        fontsize=13,
+        pad=10,
+    )
+
+    ax.set_box_aspect(0.78)
+
+# Etiquetamos los ejes y añadimos la leyenda.
+for ax in axes[-1, :]:
+    ax.set_xlabel(
+      "Coordenada $z_1$",
+      fontsize=13,
+      labelpad=10,
+    )
+for ax in axes[:, 0]:
+    ax.set_ylabel(
+      "Coordenada $z_2$",
+      fontsize=13,
+      labelpad=10,
+    )
+
+handles, labels = axes[-1, -1].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=6, frameon=False)
+fig.subplots_adjust(
+    left=0.12,
+    right=0.98,
+    bottom=0.16,
+    top=0.94,
+    wspace=0.13,
+    hspace=0.25,
+)
+```
+
+En la @fig-lloyd-mineralogy-lle podemos seguir las mismas zonas de la nube a medida que cambia $k$. Al pasar de tres a cuatro grupos aparece un grupo de 201 cargas, de las cuales 199 antes pertenecían al grupo más numeroso. ¿Qué lo distingue? Al volver a las 16 variables, vemos que su centroide tiene valores de esmectita y calcosina más altos que los centroides de los otros tres grupos. Es una pista para el equipo de planta: La distinción aparece en características que pueden importar aguas abajo, aunque el gráfico no dice por sí solo cuánto variará la molienda o la flotación. Tampoco demuestra que encontramos una litología nueva: Dos grupos pueden solaparse en el plano porque sólo estamos mostrando dos coordenadas.
+
+La **separación entre clústeres** nos da un primer juicio visual: Si las cargas de un grupo se concentran en una zona y queda un espacio visible antes de llegar al siguiente, tenemos una señal más fuerte que si los colores se mezclan a lo largo de toda la nube. Aquí vemos ambas situaciones. Hay un conjunto de cargas en el extremo superior derecho que se mantiene apartado en los cuatro paneles. Con $k=4$, el nuevo grupo ocupa buena parte de la rama inferior izquierda y aún se mezcla en parte con el grupo azul. Con $k=5$ y $k=6$ aparecen más colores, pero varios comparten la banda de arriba a la izquierda. Añadir un grupo no siempre abre un espacio entre nubes. Es una pista, no un veredicto: El encaje LLE puede acortar o alargar distancias, así que la calidad del agrupamiento no se decide sólo con lo que vemos en este plano.
+
+¿Dónde está, entonces, la frontera que usa el algoritmo para asignar una carga? En la figura anterior no la dibujamos: El *embedding* LLE ayuda a mirar las cargas, pero no es el espacio en el que `KMeans` compara sus distancias. Las **celdas de Voronoi** viven en las 16 dimensiones de $\mathbf{X}$. Para verlas sin cambiar esa regla, haremos un **corte plano**: Elegimos un mismo plano para los cuatro ajustes y preguntamos qué centroide queda más cerca de cada punto de ese plano, midiendo la distancia en las 16 variables.
+
+Para elegir el corte, reunimos los centroides de los cuatro modelos y usamos [análisis de componentes principales](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/analisis-de-componentes-principales/) sobre ellos. Tomamos las dos direcciones ortogonales que recogen la mayor variación entre esos centros. Si $\overline{\mathbf{c}}$ es su media y $\mathbf{v}_1,\mathbf{v}_2$ son esas dos direcciones, un punto del corte se escribe como $\overline{\mathbf{c}}+s_1\mathbf{v}_1+s_2\mathbf{v}_2$. Los valores $(s_1,s_2)$ indican cuánto nos movemos en cada dirección. Usamos este plano para mirar las fronteras de los modelos ya ajustados, no para volver a agrupar las cargas.
+
+```{python}
+# Preparamos un corte plano en el espacio de los centroides para visualizar
+# las fronteras en un diagrama de teselación de Voronoi.
+all_centers = np.vstack(
+    [
+        model.cluster_centers_
+        for model in models.values()
+    ]
+)
+
+# Implementamos un análisis de componentes principales sobre los centroides
+# a fin de visualizarlos  en un plano 2D.
+slice_pca = PCA(n_components=2, svd_solver="full").fit(all_centers)
+center_coordinates = slice_pca.transform(all_centers)
+
+# Añadimos un margen alrededor de los centroides para que la visualización
+# no quede demasiado ajustada.
+padding = 0.45 * np.ptp(center_coordinates, axis=0)
+lower = center_coordinates.min(axis=0) - padding
+upper = center_coordinates.max(axis=0) + padding
+
+# Construimos una grilla de puntos en el plano de las componentes principales.
+s_1, s_2 = np.meshgrid(
+    np.linspace(lower[0], upper[0], 361),
+    np.linspace(lower[1], upper[1], 361),
+)
+
+# Y transformamos esa grilla de vuelta al espacio original de 16 dimensiones.
+slice_points = slice_pca.inverse_transform(
+    np.column_stack([s_1.ravel(), s_2.ravel()])
+)
+```
+
+Con `meshgrid()` construimos una malla rectangular de coordenadas $(s_1,s_2)$. Luego `inverse_transform()` convierte cada par en un punto de las 16 dimensiones situado en ese corte. Así, podemos pasar la malla a `predict()` y obtener las asignaciones que haría cada modelo con sus **centroides completos**. Coloreamos la malla según esas asignaciones y conservamos la numeración por tamaño de grupo de la figura anterior:
+
+```{python}
+#| label: fig-lloyd-mineralogy-voronoi
+#| fig-cap: "Cortes de la teselación de Voronoi de Lloyd sobre un mismo plano para cuatro valores de k. Cada región reúne posiciones del corte cuyo centroide más cercano es el mismo, midiendo la distancia en las 16 variables. Los números y colores identifican los grupos en cada ajuste. El área visible de una región no representa cuántas cargas tiene el grupo."
+# Iniciamos la figura.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=2,
+    figsize=(9, 8),
+    sharex=True,
+    sharey=True,
+)
+
+for ax, k in zip(axes.flat, cluster_counts):
+    model = models[k]
+    group_sizes = np.bincount(model.labels_, minlength=k)
+    groups_by_size = np.argsort(-group_sizes, kind="stable")
+    rank_by_group = np.argsort(groups_by_size)
+    cell_ranks = rank_by_group[model.predict(slice_points)].reshape(s_1.shape)
+
+    ax.pcolormesh(
+        s_1,
+        s_2,
+        cell_ranks,
+        cmap=ListedColormap(colors[:k]),
+        vmin=-0.5,
+        vmax=k - 0.5,
+        shading="nearest",
+        alpha=0.38,
+    )
+
+    for rank in np.unique(cell_ranks):
+        region = cell_ranks == rank
+        ax.contour(
+            s_1,
+            s_2,
+            region.astype(int),
+            levels=[0.5],
+            colors="#475569",
+            linewidths=0.7,
+        )
+        ax.text(
+            s_1[region].mean(),
+            s_2[region].mean(),
+            str(rank + 1),
+            ha="center",
+            va="center",
+            color="#172033",
+            fontweight="bold",
+            bbox=dict(
+              boxstyle="circle,pad=0.28",
+              facecolor="white",
+              edgecolor="none",
+            ),
+        )
+
+    ax.set_title(
+        rf"$k={k}$",
+        loc="left",
+        fontweight="bold",
+        fontsize=15,
+        pad=10,
+    )
+
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(lower[0], upper[0])
+    ax.set_ylim(lower[1], upper[1])
+    ax.grid(False)
+
+# Rotulamos los ejes de los paneles y ajustamos.
+for ax in axes[-1, :]:
+    ax.set_xlabel(
+        "Coordenada del corte $s_1$",
+        fontsize=13,
+        labelpad=10,
+    )
+for ax in axes[:, 0]:
+    ax.set_ylabel(
+        "Coordenada del corte $s_2$",
+        fontsize=13,
+        labelpad=10,
+    )
+
+fig.subplots_adjust(
+    left=0.11,
+    right=0.98,
+    bottom=0.10,
+    top=0.94,
+    wspace=0.14,
+    hspace=0.23,
+)
+```
+
+En la @fig-lloyd-mineralogy-voronoi sí aparecen fronteras entre las regiones: Son los lugares del corte en los que dos centroides empatan como los más cercanos. Por ser un corte de las celdas Euclidianas, esas fronteras son segmentos rectos; la resolución de la malla determina con qué precisión los vemos. La figura complementa al *embedding*: Podemos tener una frontera bien definida aunque alrededor de ella no haya un vacío entre las observaciones. El algoritmo asigna incluso posiciones del espacio donde no tenemos ninguna carga registrada.
+
+En este ejemplo, la mayor caída en $J/m$ ocurre entre $k=3$ y $k=4$. Pero agregar centroides da al modelo más libertad para reducir las distancias **dentro** de los grupos, aunque no mejore la separación **entre** ellos. Por eso sería engañoso elegir $k=6$ sólo porque entrega la menor distorsión, o elegir $k=4$ sólo porque una rama se distingue bien en el plano. En la próxima subsección, dedicada a la elección del $k$ óptimo, presentaremos métricas que nos permitan contrastar ese primer juicio visual con la cohesión y la separación de los grupos en el espacio en el que los ajustamos. ◼︎
+
+## Métricas de evaluación para clustering
+
+Vamos a abstraernos un momento de la teoría y práctica del algoritmo de $k$-medias a fin de ponernos de acuerdo, antes de proseguir en sus detalles más interesantes, sobre cómo evaluar la calidad de un agrupamiento.
+
+Debido a que los algoritmos de clustering no son supervisados, no es posible declarar, *a priori*, cuál es la partición correcta de los datos. En ocasiones, agrupar datos resulta un tanto similar a clasificar instancias, de forma similar a como lo hacemos al implementar [modelos de clasificación](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-i/). Sin embargo, hay una diferencia fundamental: El criterio de agrupamiento no se basa en etiquetas conocidas, sino en propiedades intrínsecas de los datos, como la proximidad o la densidad. Clasificar datos implica comparar con una verdad conocida.
+
+La evaluación de un agrupamiento permite decidir **el número "óptimo" de clusters** y la calidad de la partición obtenida, basándose en métricas que cuantifican la cohesión dentro de los grupos y la separación entre ellos. Ponemos comillas en "óptimo" porque la evaluación requiere que fijemos antes una colección finita de posibles valores de $k$ y luego seleccionemos el que mejor cumpla con los criterios establecidos. Nada nos garantiza que, entre esas elecciones, esté el verdadero número de clusters que mejor represente la estructura de los datos.
+
+Las siguientes definiciones corresponden a métricas comúnmente utilizadas para evaluar la calidad de un agrupamiento.
+
+Conviene distinguir dos preguntas: ¿Qué tan próximos quedan los miembros de un clúster y qué tan separados están de los demás? ¿Qué tanto se parece una partición a otra? Para responder la primera podemos trabajar con las observaciones y sus asignaciones, sin etiquetas externas. Para responder la segunda necesitamos dos particiones de las mismas observaciones. El [índice de Rand](https://scikit-learn.org/stable/modules/clustering.html#rand-index) responde a esta segunda pregunta.
+
+<strong><font color="blue">Definición 1.2 – Índice de Rand:</font></strong> Sea $\mathbf{X}\in \mathbb{R}^{m\times n}$ una matriz de diseño que contiene $m\geq 2$ observaciones en $n$ dimensiones. Sean $\mathbf{R}\in\{0,1\}^{m\times k}$ y $\mathbf{R}'\in\{0,1\}^{m\times k'}$ las matrices de responsabilidades de dos particiones de esas mismas observaciones, con un único $1$ por fila. El número de grupos $k$ no tiene por qué ser igual a $k'$.
+
+Para cada par de observaciones distintas, con índices $1\leq i<\ell\leq m$, nos preguntamos si quedaron juntas o separadas en cada partición. En la primera, el producto $b_{i\ell}=\mathbf{r}_i^{\top}\mathbf{r}_{\ell}$ vale 1 si ambas filas tienen su 1 en la misma columna, y vale 0 si lo tienen en columnas distintas. En la segunda hacemos lo mismo con $b'_{i\ell}=(\mathbf{r}'_i)^{\top}\mathbf{r}'_{\ell}$, donde $\mathbf{r}'_i$ es el vector de responsabilidades de la observación $i$ en $\mathbf{R}'$.
+
+Si $N_{11}$ cuenta los pares que quedan **juntos en ambas particiones** y $N_{00}$ los que quedan **separados en ambas**, el **índice de Rand** es la proporción de pares en que ambas particiones coinciden:
+
+::: {.eq-scroll}
+$$
+\operatorname{RI}(\mathbf{R},\mathbf{R}')
+=\frac{N_{11}+N_{00}}{\binom{m}{2}}
+=\frac{\displaystyle\sum_{1\leq i<\ell\leq m}
+  \mathbf{1}\{b_{i\ell}=b'_{i\ell}\}}{\binom{m}{2}}
+\tag{1.15}
+$$
+:::
+
+Donde $\mathbf{1}$ es la función indicatriz, que vale $1$ cuando se cumple la condición que se le imputa y $0$ en caso contrario. El denominador $\binom{m}{2}=m(m-1)/2$ cuenta todos los pares una sola vez. Si un par queda junto en una partición y separado en la otra, cuenta en el denominador, pero no en el numerador.
+
+Veámoslo con cuatro observaciones: Si una partición agrupa $\{1,2\}$ y $\{3,4\}$, y la otra agrupa $\{1,2,3\}$ y $\{4\}$, ambas dejan juntas a las observaciones del par $(1,2)$ y separadas a las de los pares $(1,4)$ y $(2,4)$. Para los otros tres pares discrepan. Por tanto, el índice de Rand es $3/6=0.5$. No importa cómo numeremos los clústeres: Cambiar sus nombres equivale a permutar las columnas de sus matrices de responsabilidades, lo que no altera quién queda junto a quién.
+
+El índice está entre $0$ y $1$, y alcanza $1$ cuando las dos particiones coinciden salvo por los nombres de los grupos. Si una de ellas proviene de etiquetas de referencia, podemos evaluar cuánto las recupera el agrupamiento. Sin esas etiquetas, el índice sigue sirviendo para comparar dos ajustes sobre las mismas observaciones, pero no nos dice cuál es mejor. Por ejemplo, en el ejemplo (1.2) podríamos comparar las particiones de $k=3$ y $k=4$; la mina de origen no es, por sí sola, una etiqueta de referencia de afinidad mineralógica.
+
+Hay que tener cuidado con los acuerdos por separación: Si abundan los grupos pequeños, muchos pares pueden quedar separados en ambas particiones, incluso si éstas discrepan sobre qué observaciones deberían quedar juntas. El índice de Rand no descuenta los acuerdos esperables por azar. Ésa es la limitación que aborda su versión ajustada.
+
+Con el índice de Rand comparamos pares de observaciones. También podemos hacer otra pregunta: Si escogemos **una** observación al azar y sabemos a qué grupo pertenece en una partición, ¿cuánto aprendemos sobre el grupo que le asigna la otra? Ésta es una aplicación directa de la [información mutua entre variables aleatorias discretas](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/#información-mutua), que estudiamos en la definición (3.4) del apunte de teoría de la información.
+
+<strong><font color="blue">Definición 1.3 – Información mutua:</font></strong> Sean $\mathbf{R}$ y $\mathbf{R}'$ las matrices de responsabilidades de dos particiones de las mismas $m$ observaciones. Escogemos una fila de $\mathbf{X}$ al azar, con probabilidad $1/m$ para cada fila. Llamamos $G$ al grupo de esa observación según $\mathbf{R}$ y $G'$ a su grupo según $\mathbf{R}'$.
+
+Para obtener la probabilidad conjunta de $G=j$ y $G'=\ell$, contamos cuántas filas tienen un $1$ tanto en la columna $j$ de $\mathbf{R}$ como en la columna $\ell$ de $\mathbf{R}'$. Este conteo se obtiene con el producto $\mathbf{T}=\mathbf{R}^{\top}\mathbf{R}'\in\mathbb{R}^{k\times k'}$. Llamamos **tabla de contingencia** a $\mathbf{T}$ porque cruza los grupos de una partición con los de la otra. Si $t_{j\ell}$ es el conteo en la celda $(j,\ell)$, entonces
+
+::: {.eq-scroll}
+$$
+p_{j\ell}=\Pr(G=j,G'=\ell)=\frac{t_{j\ell}}{m}
+\quad;\quad
+p_{j\cdot}=\sum_{\ell=1}^{k'}p_{j\ell}
+\quad;\quad
+p_{\cdot\ell}=\sum_{j=1}^{k}p_{j\ell}
+\tag{1.16}
+$$
+:::
+
+El punto en un subíndice indica que sumamos sobre ese índice. Así obtenemos las probabilidades **marginales**: $p_{j\cdot}$ es la proporción de observaciones del grupo $j$ sin importar qué dice la otra partición, y $p_{\cdot\ell}$ cumple el mismo papel para el grupo $\ell$ de la segunda. Si las asignaciones fueran independientes, esperaríamos $p_{j\ell}=p_{j\cdot}p_{\cdot\ell}$. La información mutua compara ambas cantidades:
+
+::: {.eq-scroll}
+$$
+I(G;G')
+=\sum_{\substack{1\leq j\leq k,\;1\leq \ell\leq k'\\p_{j\ell}>0}}
+p_{j\ell}\log\left(\frac{p_{j\ell}}{p_{j\cdot}p_{\cdot\ell}}\right)
+\tag{1.17}
+$$
+:::
+
+Ésta es la ecuación (3.50) del apunte, aplicada a las etiquetas de grupo. Las celdas vacías no aportan a la suma. La información mutua es simétrica y no depende de cómo numeremos los grupos. Vale cero si las asignaciones son independientes en la distribución empírica. Cuando es positiva, conocer el grupo en una partición reduce, en promedio, la incertidumbre sobre el grupo en la otra. A diferencia del índice de Rand, la información mutua sin normalizar no tiene por qué estar entre $0$ y $1$.
+
+Para hablar de **homogeneidad**, fijemos ahora un sentido para la comparación: $G$ identifica el clúster que encontramos y $G'$ la clase de referencia. Imaginemos que disponemos de una caracterización mineralógica independiente para cada carga. Si conocer el clúster basta para decir a qué clase pertenece la carga, ese clúster no mezcla clases. La pregunta es cuánto se cumple esa propiedad en el conjunto de los clústeres.
+
+<strong><font color="blue">Definición 1.4 – Homogeneidad:</font></strong> Medimos la incertidumbre sobre la clase de referencia con su **entropía** $H(G')$. La **entropía condicional** $H(G'\mid G)$ mide cuánta incertidumbre queda, en promedio, después de conocer el clúster. Ambas se calculan con las probabilidades de la ecuación (1.16):
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+H(G') &= -\sum_{\ell:\,p_{\cdot\ell}>0}p_{\cdot\ell}\log p_{\cdot\ell}\\
+H(G'\mid G) &= -\sum_{j,\ell:\,p_{j\ell}>0}
+p_{j\ell}\log\left(\frac{p_{j\ell}}{p_{j\cdot}}\right)
+\end{aligned}
+\tag{1.18}
+$$
+:::
+
+En la segunda expresión, $p_{j\ell}/p_{j\cdot}$ es la proporción de la clase $\ell$ **dentro** del clúster $j$. Como vimos en la ecuación (3.61) del [apunte de teoría de la información](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/#información-mutua), la incertidumbre que desaparece es $I(G;G')=H(G')-H(G'\mid G)$. La **homogeneidad** de [Rosenberg y Hirschberg (2007)](https://aclanthology.org/D07-1043/) expresa esa reducción como una fracción de la incertidumbre inicial:
+
+::: {.eq-scroll}
+$$
+h(G,G')=
+\begin{cases}
+\displaystyle 1-\frac{H(G'\mid G)}{H(G')}=\frac{I(G;G')}{H(G')}
+    & \text{si } H(G')>0\\[6pt]
+1 & \text{si } H(G')=0
+\end{cases}
+\tag{1.19}
+$$
+:::
+
+Usamos la misma base del logaritmo en todas las entropías. Como la base cambia ambas por el mismo factor, la homogeneidad no depende de esa elección. El puntaje está entre $0$ y $1$. Vale $1$ cuando cada clúster no vacío contiene observaciones de una sola clase de referencia. Si sólo hay una clase de referencia, todos los clústeres cumplen esa condición y asignamos $1$ por convención.
+
+Ojo con lo que **no** exige la homogeneidad: Una clase puede quedar repartida entre varios clústeres y aun así obtener $h=1$. El extremo sería poner cada carga en su propio clúster. Ningún clúster mezcla clases, pero tampoco hemos resumido el registro en unos pocos perfiles. Por eso la homogeneidad es **direccional**: Pregunta si los clústeres mezclan clases, no si cada clase quedó reunida en un solo clúster. Y por sí sola no sirve para elegir $k$.
