@@ -1,5 +1,5 @@
 """
-Genera la presentación McKinsey de NumPy en formato .pptx
+Genera la presentación McKinsey de Numpy en formato .pptx
 Ejecutar: pipenv run python build_pptx.py
 """
 
@@ -199,7 +199,7 @@ def content_slide(title):
 slide = prs.slides.add_slide(BLANK)
 add_rect(slide, 0, 0, W, H, fill_color=NAVY)
 add_rect(slide, Inches(0.6), Inches(1.6), Inches(11.8), Pt(3), fill_color=RED)
-add_text_box(slide, "Computación Vectorizada y Arreglos con NumPy",
+add_text_box(slide, "Computación Vectorizada y Arreglos con Numpy",
              Inches(0.6), Inches(1.8), Inches(11.8), Inches(1.4),
              font_size=38, bold=True, color=WHITE, font_name="Calibri")
 add_text_box(slide, "Del dato al modelo — el lenguaje del cómputo numérico en Python",
@@ -223,7 +223,7 @@ modulos = [
     ("Módulo 4 — Filtrado, Selección y Ordenamiento",
      "Comparación booleana · Masking · Fancy indexing · Ordenamiento · Reemplazo condicional"),
     ("Módulo 5 — Modelamiento predictivo",
-     "Regresión lineal con NumPy · Gradiente descendente · Regresión logística binaria · Evaluación de modelos"),
+     "Regresión lineal con Numpy · Gradiente descendente · Regresión logística binaria · Evaluación de modelos"),
 ]
 y_pos = Inches(1.05)
 for i, (mod, desc) in enumerate(modulos):
@@ -247,10 +247,10 @@ for i, (mod, desc) in enumerate(modulos):
 # ══════════════════════════════════════════════════════════════════════════════
 section_divider("Módulo 1", "El arreglo · Geometría · Creación · Tipos · Indexación")
 
-# SLIDE 3 — ¿Qué es NumPy?
-slide = content_slide("NumPy es la base de todo el ecosistema científico de Python")
+# SLIDE 3 — ¿Qué es Numpy?
+slide = content_slide("Numpy es la base de todo el ecosistema científico de Python")
 add_callout(slide, "Idea central",
-            "NumPy (Numerical Python) introduce el ndarray: una estructura para representar vectores, matrices y tensores, "
+            "Numpy (Numerical Python) introduce el ndarray: una estructura para representar vectores, matrices y tensores, "
             "ejecutar operaciones vectorizadas con gran eficiencia y servir de fundamento al ecosistema completo de "
             "ciencia de datos en Python.",
             Inches(0.4), Inches(1.0), Inches(12.5), Inches(0.85))
@@ -258,11 +258,11 @@ add_callout(slide, "Idea central",
 libs = [
     ("Pandas",       "Análisis tabular"),
     ("Matplotlib",   "Visualización"),
-    ("SciPy",        "Computación científica"),
+    ("Scipy",        "Computación científica"),
     ("Scikit-Learn", "Machine Learning"),
     ("PyTorch",      "Deep Learning"),
 ]
-add_text_box(slide, "Librerías construidas sobre NumPy:",
+add_text_box(slide, "Librerías construidas sobre Numpy:",
              Inches(0.4), Inches(2.0), Inches(5.5), Inches(0.35),
              font_size=13, bold=True, color=BLUE)
 y = Inches(2.4)
@@ -279,14 +279,14 @@ add_text_box(slide, "Instalación e importación:",
 add_code_block(slide, "pip install numpy\n\nimport numpy as np\n# El alias 'np' es convención universal",
                Inches(7.0), Inches(2.4), Inches(5.8), Inches(1.3), font_size=13)
 add_text_box(slide,
-             "Entender NumPy no es aprender una librería. Es construir el vocabulario\n"
+             "Entender Numpy no es aprender una librería. Es construir el vocabulario\n"
              "mínimo del análisis moderno de datos en Python.",
              Inches(0.4), Inches(6.3), Inches(12.2), Inches(0.65),
              font_size=12, italic=True, color=DARK_GRAY)
 
 # SLIDE 4 — El ndarray
 slide = content_slide("El ndarray: una grilla de valores con geometría bien definida")
-add_text_box(slide, "El arreglo es el elemento central de NumPy:",
+add_text_box(slide, "El arreglo es el elemento central de Numpy:",
              Inches(0.4), Inches(1.05), Inches(5.8), Inches(0.35),
              font_size=13, bold=True, color=BLUE)
 puntos = [
@@ -343,9 +343,9 @@ add_callout(slide, "Restricción clave",
             Inches(0.4), Inches(4.45), Inches(5.8), Inches(0.75))
 
 # SLIDE 5 — Geometría y ejes
-slide = content_slide("Los ejes de un arreglo: el sistema de referencia interno de NumPy")
+slide = content_slide("Los ejes de un arreglo: el sistema de referencia interno de Numpy")
 add_callout(slide, "Idea clave",
-            "Los ejes (axis) son las direcciones a lo largo de las cuales NumPy opera. "
+            "Los ejes (axis) son las direcciones a lo largo de las cuales Numpy opera. "
             "El eje 0 recorre las filas; el eje 1 recorre las columnas. "
             "Toda operación de agregación depende de este concepto.",
             Inches(0.4), Inches(1.05), Inches(12.5), Inches(0.85))
@@ -444,7 +444,7 @@ add_code_block(slide,
     Inches(0.4), Inches(4.12), Inches(5.8), Inches(2.0), font_size=12)
 
 add_callout(slide, "¡Atención!",
-            "Si insertas un float en un arreglo int, NumPy trunca silenciosamente el valor. "
+            "Si insertas un float en un arreglo int, Numpy trunca silenciosamente el valor. "
             "Ejemplo: x[2] = 3.99 guarda 3, no 4.",
             Inches(6.6), Inches(4.12), Inches(6.3), Inches(0.8),
             accent=RGBColor(0xE6, 0x7E, 0x22), bg=RGBColor(0xFE, 0xF9, 0xF0))
@@ -642,7 +642,7 @@ add_text_box(slide, "Ganancia de rendimiento:",
              font_size=13, bold=True, color=BLUE)
 comparacion = [
     ("Bucle Python", "~500 ms", "Revisión de tipo en cada elemento"),
-    ("NumPy ufunc",  "~3 ms",   "Rutina C precompilada, sin overhead"),
+    ("Numpy ufunc",  "~3 ms",   "Rutina C precompilada, sin overhead"),
 ]
 y = Inches(5.05)
 add_rect(slide, Inches(0.4), y, Inches(12.5), Inches(0.32), fill_color=NAVY)
@@ -693,7 +693,7 @@ add_callout(slide, "Fundamento algebraico",
 # SLIDE 13 — Hadamard vs matricial
 slide = content_slide("Producto de Hadamard ≠ Producto matricial: distinción crítica")
 add_callout(slide, "Error frecuente — leer antes de continuar",
-            "El operador * en NumPy es SIEMPRE el producto de Hadamard (componente a componente), "
+            "El operador * en Numpy es SIEMPRE el producto de Hadamard (componente a componente), "
             "NO el producto matricial. Confundir ambos produce errores silenciosos difíciles de detectar.",
             Inches(0.4), Inches(1.05), Inches(12.5), Inches(0.85),
             accent=RED, bg=RGBColor(0xFF, 0xF0, 0xF3))
@@ -824,7 +824,7 @@ section_divider("Módulo 3", "Broadcasting · Agregación · Patrones vectorizad
 # SLIDE 16 — Broadcasting
 slide = content_slide("Broadcasting: operar con arreglos de distinta geometría sin copias manuales")
 add_callout(slide, "Definición",
-            "Broadcasting es el mecanismo por el cual NumPy puede operar con arreglos de distinta forma, "
+            "Broadcasting es el mecanismo por el cual Numpy puede operar con arreglos de distinta forma, "
             "extendiendo virtualmente las dimensiones de tamaño 1. "
             "No hay copia real en memoria — la eficiencia se preserva.",
             Inches(0.4), Inches(1.05), Inches(12.5), Inches(0.85))
@@ -854,7 +854,7 @@ add_code_block(slide,
 # SLIDE 17 — Reglas de broadcasting
 slide = content_slide("Las tres reglas del broadcasting: leer de derecha a izquierda")
 add_text_box(slide,
-    "NumPy compara geometrías dimensión a dimensión, desde la derecha. Dos dimensiones son compatibles si:",
+    "Numpy compara geometrías dimensión a dimensión, desde la derecha. Dos dimensiones son compatibles si:",
     Inches(0.4), Inches(1.05), Inches(12.5), Inches(0.42),
     font_size=13, color=DARK_GRAY)
 
@@ -1083,7 +1083,7 @@ add_code_block(slide,
 # ══════════════════════════════════════════════════════════════════════════════
 # MÓDULO 5
 # ══════════════════════════════════════════════════════════════════════════════
-section_divider("Módulo 5", "NumPy como base del modelamiento predictivo")
+section_divider("Módulo 5", "Numpy como base del modelamiento predictivo")
 
 # SLIDE 22 — Regresión lineal: modelo y costo
 slide = content_slide("Regresión lineal: el modelo y su función de costo (MSE)")
@@ -1292,10 +1292,10 @@ add_callout(slide, "Detección de fallas en minería",
 # ══════════════════════════════════════════════════════════════════════════════
 # CIERRE
 # ══════════════════════════════════════════════════════════════════════════════
-section_divider("Cierre", "NumPy como base de todo lo que viene")
+section_divider("Cierre", "Numpy como base de todo lo que viene")
 
 # SLIDE 26 — Resumen
-slide = content_slide("Hoja de referencia rápida — NumPy en una sola página")
+slide = content_slide("Hoja de referencia rápida — Numpy en una sola página")
 
 col1 = [
     ("CREACIÓN", True, False, 11, BLUE),
@@ -1382,7 +1382,7 @@ for i, (mod, nombre, desc) in enumerate(modulos_resumen):
     y += Inches(1.05)
 
 add_text_box(slide,
-    "Dominar NumPy no es dominar una librería. Es dominar la lógica sobre la cual "
+    "Dominar Numpy no es dominar una librería. Es dominar la lógica sobre la cual "
     "todo el stack científico de Python está construido.",
     Inches(0.4), Inches(6.4), Inches(12.5), Inches(0.55),
     font_size=12, italic=True, bold=True, color=NAVY)

@@ -29,4 +29,4 @@ escenario sintético -> Polars -> contratos Pydantic -> activos Dagster
                        estados 3D + reconciliación -> visor React/canvas
 ```
 
-Los artículos originales se reconocen como origen metodológico, no como código copiado. La réplica pública utiliza Python, NumPy, Polars, Pydantic y Dagster; los autores reportan implementaciones en MATLAB y C++.
+Los artículos originales se reconocen como origen metodológico, no como código copiado. La réplica pública utiliza Python, Numpy, Polars, Pydantic y Dagster; los autores reportan implementaciones en MATLAB y C++.

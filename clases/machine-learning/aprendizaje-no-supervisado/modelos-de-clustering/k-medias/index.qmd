@@ -7,12 +7,16 @@ toc-depth: 4
 page-layout: article
 jupyter: nerdyminer
 number-offset: 1
+resources:
+  - datasets/mineralogy_log.csv
 ---
 
 ::: {.callout-warning}
-## Entrada en construcción
+## Entrada en desarrollo
 
-La formulación del algoritmo de $k$-medias y el ejemplo de afinidad mineralógica ya están disponibles. Todavía estamos desarrollando las métricas de evaluación, la elección de $k$ y las variantes del algoritmo.
+Ya puedes recorrer el algoritmo de Lloyd, elegir el número de grupos con un gráfico de silueta y comparar estrategias de inicialización y ajustes por mini-lotes. Los ejemplos aplican estas ideas a un mismo problema: Distinguir perfiles de afinidad mineralógica entre las cargas que llegan a chancado.
+
+La sección que sigue en desarrollo explora qué cambia al usar otras distancias, empezando por el algoritmo de $k$-medianas.
 :::
 
 ::: {.callout-important}
@@ -29,15 +33,15 @@ En general, no hay una única definición de **clúster** que sirva para todos l
 
 - ***Clustering* basado en centroides:** Agrupa las observaciones en torno a puntos representativos llamados **centroides**, de manera que cada observación se asigne al centroide más cercano. El algoritmo de $k$-medias es el ejemplo más conocido de esta familia.
 - ***Clustering* basado en densidad:** Identifica grupos como regiones densamente pobladas en el espacio de características, separadas por regiones de baja densidad. Algoritmos como DBSCAN y OPTICS pertenecen a esta categoría.
-- ***Clustering* jerárquico:** Construye una jerarquía de clústeres mediante un proceso de fusión o división iterativa de grupos. Este enfoque puede ser aglomerativo (de abajo hacia arriba) o divisivo (de arriba hacia abajo), y permite obtener una representación en forma de **dendrograma**, un diagrama en forma de árbol que muestra cómo se fusionan o dividen los grupos.
-- ***Clustering* basado en grafos:** Modela las observaciones como nodos de un grafo, donde las aristas representan similitudes entre instancias. Los clústeres se identifican como subgrafos densamente conectados. Algoritmos como *clustering* espectral pertenecen a esta categoría.
-- ***Clustering* basado en modelos:** Asume que los datos son generados por un modelo probabilístico subyacente, y busca inferir los parámetros de dicho modelo para identificar los clústeres. Un ejemplo típico es el *clustering* mediante mixturas (o mezclas) Gaussianas (GMM).
+- ***Clustering* jerárquico:** Construye una jerarquía de clusters mediante un proceso de fusión o división iterativa de grupos. Este enfoque puede ser aglomerativo (de abajo hacia arriba) o divisivo (de arriba hacia abajo), y permite obtener una representación en forma de **dendrograma**, un diagrama en forma de árbol que muestra cómo se fusionan o dividen los grupos.
+- ***Clustering* basado en grafos:** Modela las observaciones como nodos de un grafo, donde las aristas representan similitudes entre instancias. Los clusters se identifican como subgrafos densamente conectados. Algoritmos como *clustering* espectral pertenecen a esta categoría.
+- ***Clustering* basado en modelos:** Asume que los datos son generados por un modelo probabilístico subyacente, y busca inferir los parámetros de dicho modelo para identificar los clusters. Un ejemplo típico es el *clustering* mediante mixturas (o mezclas) Gaussianas (GMM).
 
 Para la mayoría de los algoritmos de *clustering*, necesitamos definir de alguna manera la similitud o distancia entre las observaciones, ya que esta medida es fundamental para determinar qué instancias deben agruparse juntas. Si los datos de interés viven en algún espacio de entrada $\mathcal{X}$, a partir del cual disponemos de una *muestra* representada por una matriz de diseño $\mathbf{X}\in \mathbb{R}^{m\times n}$, solemos describir la similitud entre dos observaciones, digamos $\mathbf{x}_{i}$ y $\mathbf{x}_{j}$ ($i,j=1,\ldots,m$), mediante una métrica $d:\mathcal{X}\times \mathcal{X} \to \mathbb{R}_{\geq 0}$ que cumpla ciertas propiedades deseables. La elección de $d$ influye en qué observaciones se consideran cercanas. La familia del algoritmo depende de cómo se usa esa cercanía para construir los grupos.
 
 Naturalmente, también es importante definir cuántos *clusters* deseamos identificar en los datos, ya que muchos algoritmos de *clustering* requieren que se especifique este número de antemano. La elección del número adecuado de *clusters* puede basarse en criterios heurísticos, métricas de validación interna o conocimiento previo sobre la estructura de los datos. Sea cual sea el caso, esta decisión influirá directamente en los resultados del agrupamiento y en la interpretación de los *clusters* obtenidos, y muchas veces será casi un problema en sí mismo: Muchas veces sabremos cuántos *clusters* buscamos, pero en otras ocasiones, determinar este número será parte del desafío del análisis, lo que involucrará segmentaciones sucesivas y la evaluación de la calidad de los grupos obtenidos.
 
-Designemos formalmente por $\mathbf{X}\in \mathbb{R}^{m\times n}$ a la matriz de diseño que contiene nuestra *muestra* de datos, donde $m$ es el número de observaciones y $n$ el número de variables. Estas variables no tienen por qué ser estadísticamente independientes. La fila $i$ de $\mathbf{X}$ es $\mathbf{x}_{i}^{\top}$, donde $\mathbf{x}_{i}\in\mathbb{R}^{n}$ representa una observación individual en el espacio de entrada $\mathcal{X}$. Un **algoritmo de clustering** intenta asignar cada $\mathbf{x}_{i}\in \mathbb{R}^n$ a un determinado **clúster** o **grupo**, donde $k$ es el número total de clústeres que deseamos identificar en los datos, con $1\leq k\leq m$. Nuestro interés es determinar la mejor asignación para cada observación, de manera que se optimice algún criterio de calidad del agrupamiento. Podemos representar estas asignaciones por medio de un **vector de responsabilidad** $\mathbf{r}_i \in \{0,1\}^k$ para cada observación $\mathbf{x}_i$, donde $r_{ij} = 1$ si la observación $i$ pertenece al clúster $j$, y $r_{ij} = 0$ en caso contrario. De esta manera, el conjunto de todas las asignaciones puede representarse mediante una **matriz de responsabilidades** $\mathbf{R} \in \{0,1\}^{m\times k}$, donde cada fila corresponde a una observación y cada columna a un clúster. Notemos que este es un ejemplo de codificación de tipo *one-hot*, en la cual un entero entre $1$ y $k$ se codifica por medio de un vector de longitud $k$ cuyas componentes son todas nulas con excepción de aquella que indica el clúster al que pertenece la observación. Como la asignación es exclusiva, cada fila de $\mathbf{R}$ contiene un solo $1$: $\sum_{j=1}^{k}r_{ij}=1$ para todo $i=1,\ldots,m$.
+Designemos formalmente por $\mathbf{X}\in \mathbb{R}^{m\times n}$ a la matriz de diseño que contiene nuestra *muestra* de datos, donde $m$ es el número de observaciones y $n$ el número de variables. Estas variables no tienen por qué ser estadísticamente independientes. La fila $i$ de $\mathbf{X}$ es $\mathbf{x}_{i}^{\top}$, donde $\mathbf{x}_{i}\in\mathbb{R}^{n}$ representa una observación individual en el espacio de entrada $\mathcal{X}$. Un **algoritmo de clustering** intenta asignar cada $\mathbf{x}_{i}\in \mathbb{R}^n$ a un determinado **clúster** o **grupo**, donde $k$ es el número total de clusters que deseamos identificar en los datos, con $1\leq k\leq m$. Nuestro interés es determinar la mejor asignación para cada observación, de manera que se optimice algún criterio de calidad del agrupamiento. Podemos representar estas asignaciones por medio de un **vector de responsabilidad** $\mathbf{r}_i \in \{0,1\}^k$ para cada observación $\mathbf{x}_i$, donde $r_{ij} = 1$ si la observación $i$ pertenece al clúster $j$, y $r_{ij} = 0$ en caso contrario. De esta manera, el conjunto de todas las asignaciones puede representarse mediante una **matriz de responsabilidades** $\mathbf{R} \in \{0,1\}^{m\times k}$, donde cada fila corresponde a una observación y cada columna a un clúster. Notemos que este es un ejemplo de codificación de tipo *one-hot*, en la cual un entero entre $1$ y $k$ se codifica por medio de un vector de longitud $k$ cuyas componentes son todas nulas con excepción de aquella que indica el clúster al que pertenece la observación. Como la asignación es exclusiva, cada fila de $\mathbf{R}$ contiene un solo $1$: $\sum_{j=1}^{k}r_{ij}=1$ para todo $i=1,\ldots,m$.
 
 ## Algoritmo de k-medias
 
@@ -425,7 +429,7 @@ Hemos comprobado que las dos preguntas tienen la misma respuesta, y que podemos 
 
 #### Implementación en <strong><font color="darkmagenta">Scikit-Learn</font></strong>
 
-Los algoritmos de agrupamiento, como el de Lloyd, están disponibles en <strong><font color="darkmagenta">Scikit-Learn</font></strong> gracias a su módulo `sklearn.cluster`. En particular, el algoritmo de $k$-medias se implementa por medio de la clase [`KMeans`](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.KMeans.html), la cual permite abordar el problema (1.3) por medio de una heurística que busca coherencia espacial entre los puntos y sus centroides asignados.
+Los algoritmos de agrupamiento, como el de Lloyd, están disponibles en <strong><font color="darkmagenta">Scikit-Learn</font></strong> gracias a su módulo `sklearn.cluster`. En particular, el algoritmo de $k$-medias se implementa por medio de la clase `KMeans`, la cual permite abordar el problema (1.3) por medio de una heurística que busca coherencia espacial entre los puntos y sus centroides asignados.
 
 La coherencia espacial se mide por medio de un concepto denominado **inercia**, que es equivalente al de distorsión formalizado en la ecuación (1.1). Por defecto, `KMeans` busca minimizar la inercia alternando la asignación de puntos y la actualización de sus centroides mediante el algoritmo de Lloyd. La forma de elegir los centroides iniciales se controla por separado.
 
@@ -442,16 +446,20 @@ La API estimadora de <strong><font color="darkmagenta">Scikit-Learn</font></stro
 
 Finalmente, `KMeans` también expone atributos como `inertia_`, que nos permite acceder a la inercia del modelo ajustado; `cluster_centers_`, que nos proporciona los centroides al término del ajuste; y `labels_`, que contiene las etiquetas asignadas a cada punto de datos en el conjunto de entrenamiento.
 
-**Ejemplo 1.2 – Perfiles de mineral en la alimentación a chancado:** El archivo <strong><font color="forestgreen">`mineralogy_log.csv`</font></strong> reúne 14537 registros de cargas de mineral enviadas desde cuatro minas a un proceso de chancado primario. Cada fila describe una carga: Su fecha de registro, su procedencia, las toneladas de mineral transportadas y las características medidas o estimadas para ese material. Entre esas características tenemos:
+**Ejemplo 1.2 – Perfiles de mineral en la alimentación a chancado:** El archivo <strong><font color="forestgreen">`mineralogy_log.csv`</font></strong> reúne 14537 registros de cargas de mineral enviadas desde cuatro minas a un proceso de chancado primario. Cada fila describe una carga de mineral: Su fecha de registro, su procedencia, las toneladas de mineral transportadas y las características medidas o estimadas para ese material. Entre esas características tenemos:
 
 - **Ley de cobre total** (`grade_cut`): Cuánto cobre contiene el mineral, independientemente de la especie mineral en que se encuentre.
 - **Leyes mineralógicas** (`ore_*`): Cuánto hay de cada especie, como calcopirita, calcosina o pirita. La ley total de cobre no distingue, por ejemplo, una carga cuyo cobre proviene principalmente de la calcopirita de otra en la que la calcosina tiene mayor presencia.
-- **Indicadores de dureza** (`met_wi` y `met_spi`): El índice de trabajo y el SPI describen la resistencia del mineral a la molienda de bolas y a la molienda SAG, respectivamente.
-- **Contenidos de arcillas y minerales asociados** (`clay_*`): Incluyen mediciones de especies como esmectita y caolinita. La cantidad de arcillas puede afectar el manejo del agua y el desempeño de la flotación.
+- **Indicadores de dureza** (`met_wi` y `met_spi`): El índice de trabajo del mineral (WI o *work index*) y el índice de resistencia a la molienda SAG (SPI o *SAG power index*) describen la resistencia del mineral a reducir incrementalmente su tamaño conforme se somete a molienda de bolas y a molienda SAG, respectivamente.
+- **Contenidos de arcillas y minerales asociados** (`clay_*`): Incluyen mediciones de especies como esmectita y caolinita. La cantidad de arcillas puede afectar el manejo del agua y el desempeño de la flotación, debido a que las arcillas son materiales coloidales que tienden a formar suspensiones estables y a interferir con la separación de minerales, especialmente en procesos de concentración por flotación.
 
-Dos cargas con una ley de cobre parecida pueden, entonces, comportarse de manera distinta en la planta. Supongamos que queremos resumir esas diferencias para el equipo de operación: ¿Es suficiente hablar de tres perfiles de mineral, o con cuatro, cinco o seis aparecen distinciones que valga la pena seguir?
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+</div>
 
-El registro indica la procedencia de cada carga, pero no trae una etiqueta litológica. Llamaremos **grupos de afinidad mineralógica** a los grupos de cargas que se parecen en su combinación de ley, mineralogía, dureza y contenido de arcillas. Dos cargas de minas distintas pueden compartir un grupo. De hecho, al ajustar `KMeans` no le diremos al algoritmo de qué mina proviene ninguna de ellas. Si quieres ver cómo se distribuyen estas cargas por procedencia en una representación tridimensional, puedes consultar el ejemplo (2.7) de la [entrada sobre aprendizaje de variedades](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/#algoritmo-isomap).
+Dos cargas de mineral con una ley de cobre parecida pueden, entonces, comportarse de manera distinta en la planta. Supongamos que queremos resumir esas diferencias para el equipo de operación: ¿Es suficiente hablar de tres perfiles de mineral, o con cuatro, cinco o seis aparecen distinciones que valga la pena seguir?
+
+El registro indica la procedencia de cada carga de mineral, pero no trae una etiqueta litológica. Llamaremos **grupos de afinidad mineralógica** a los grupos de cargas que se parecen en su combinación de ley, mineralogía, dureza y contenido de arcillas. Dos cargas de minas distintas pueden compartir un grupo. De hecho, al ajustar la clase `KMeans`, no le *diremos* al algoritmo de qué mina proviene ninguna de ellas. Para consultar en detalle cómo se distribuyen estas cargas de mineral pro procedencia en una representación tridimensional reducida, podemos consultar el ejemplo (2.7) de la [entrada sobre aprendizaje de variedades](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/#algoritmo-isomap):
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -474,7 +482,7 @@ sns.set_theme()
 plt.style.use("bmh")
 ```
 
-Para construir $\mathbf{X}$, tomaremos una muestra aleatoria de $2500$ cargas y conservaremos las cuatro familias de características que acabamos de describir. Dejaremos fuera la limonita (`clay_lim`), pues le falta cerca del 80 % de sus mediciones: No queremos que una variable mayoritariamente estimada determine qué cargas se parecen. Tampoco usaremos la fecha, el tonelaje ni los identificadores de procedencia. Queremos agrupar por las características del material, no por cuándo llegó o cuánto se transportó:
+Para construir la matriz de diseño $\mathbf{X}$, tomaremos una muestra aleatoria de $2500$ cargas de mineral y conservaremos las cuatro familias de características que acabamos de describir. Dejaremos fuera la limonita (`clay_lim`), pues, al revisar este conjunto de datos, podemos notar que le falta cerca del 80 % de sus mediciones: No queremos que una variable mayoritariamente estimada determine qué cargas se parecen. Tampoco usaremos la fecha, el tonelaje ni los identificadores de procedencia. Queremos agrupar por las características del material, no por cuándo llegó o cuánto se transportó:
 
 ```{python}
 # Accedemos a los datos y seleccionamos las variables relevantes.
@@ -494,21 +502,25 @@ mineralogy_sample = (
 
 # Escalamos las variables después de aplicar log(1+x) y antes de imputar
 # los valores faltantes.
-observed_scaled = StandardScaler().fit_transform(np.log1p(mineralogy_sample))
-X = KNNImputer(n_neighbors=5, weights="distance").fit_transform(observed_scaled)
+mineralogy_scaler = StandardScaler()
+observed_scaled = mineralogy_scaler.fit_transform(np.log1p(mineralogy_sample))
+mineralogy_imputer = KNNImputer(n_neighbors=5, weights="distance")
+X = mineralogy_imputer.fit_transform(observed_scaled)
 ```
 
-Acotamos en cero los registros negativos, comprimimos las colas derechas con $\log(1+x)$ y estandarizamos las mediciones disponibles, restando la media y dividiendo por la desviación estándar de cada variable. Esto evita que una característica domine la distancia Euclidiana sólo por estar expresada en otra escala. Finalmente, usamos el [imputador por vecinos cercanos](https://scikit-learn.org/stable/modules/generated/sklearn.impute.KNNImputer.html) para estimar los faltantes a partir de cargas semejantes en las demás variables, dando más peso a las más próximas. La matriz $\mathbf{X}$ resultante tiene $m=2500$ filas y $n=16$ variables.
+Acotamos en cero los registros negativos, comprimimos las colas derechas con $\log(1+x)$ y estandarizamos las mediciones disponibles, restando la media y dividiendo por la desviación estándar de cada variable. Esto evita que una variable domine la distancia Euclidiana sólo por estar expresada en otra escala. Finalmente, usamos el imputador por vecinos cercanos para estimar los faltantes a partir de cargas semejantes en las demás variables, dando más peso a las más próximas. La matriz $\mathbf{X}$ resultante tiene $m=2500$ filas y $n=16$ variables.
 
-Probemos $k=3,4,5,6$ sobre esa misma matriz usando `KMeans` con `algorithm="lloyd"` e `init="random"`. Con `n_init=10` le pedimos que pruebe 10 inicializaciones y conserve el resultado de menor distorsión para cada $k$. Repetir el ajuste no cambia el algoritmo de Lloyd: Sólo reduce la posibilidad de comparar dos valores de $k$ a partir de una mala elección de los centros iniciales:
+Probemos $k=3,4,5,6$ sobre esa misma matriz usando la clase `KMeans` con `algorithm="lloyd"` e `init="random"`. Con `n_init=10` le pediremos al algoritmo de $k$-medias que pruebe 10 inicializaciones y conserve el resultado de menor distorsión (o inercia, usando el lenguaje de <strong><font color="darkmagenta">Scikit-Learn</font></strong>) para cada $k$. Repetir el ajuste no cambia el algoritmo de Lloyd: Sólo reduce la posibilidad de comparar dos valores de $k$ a partir de una mala elección de los centros iniciales:
 
 ```{python}
+# Definimos una lista de varios valores de `k`.
 cluster_counts = (3, 4, 5, 6)
 models = {}
 
-for k in cluster_counts:
-    models[k] = KMeans(
-        n_clusters=k,
+# Y ajustamos un modelo de k-medias para cada uno de esos valores.
+for k_i in cluster_counts:
+    models[k_i] = KMeans(
+        n_clusters=k_i,
         algorithm="lloyd",
         init="random",
         n_init=10,
@@ -516,9 +528,9 @@ for k in cluster_counts:
     ).fit(X)
 ```
 
-Guardamos un modelo por cada valor de $k$. Su atributo `labels_` contiene el índice del grupo asignado a cada fila de $\mathbf{X}$. Es la misma información que entrega $\mathbf{R}$, pero almacenada como un vector de $m$ índices en lugar de una matriz binaria. El atributo `cluster_centers_` corresponde a $\mathbf{C}$, y `inertia_` contiene la distorsión $J$ de la ecuación (1.2).
+Guardamos un modelo por cada valor de $k$. Su atributo `labels_` contiene el índice del grupo asignado a cada fila de $\mathbf{X}$. Es la misma información que entrega $\mathbf{R}$, pero almacenada como un vector de $m$ índices en lugar de una matriz binaria. El atributo `cluster_centers_` corresponde a $\mathbf{C}$, e `inertia_` contiene la distorsión $J$ de la ecuación (1.2).
 
-Ya tenemos cuatro particiones. Para verlas, construiremos un único *embedding* 2D, es decir, una representación de las cargas con sólo dos coordenadas. Usaremos el [algoritmo de encaje localmente lineal (LLE)](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/), que intenta ordenar los puntos en el plano respetando cómo se reconstruye cada carga a partir de sus vecinos en $\mathbf{X}$. Con 150 vecinos, la red resultante es conexa: Podemos ir de una carga a cualquier otra siguiendo enlaces de vecindad. Ese número no es el $k$ de $k$-medias y no cambia entre paneles. Lo importante es que **primero agrupamos en las 16 variables y sólo después miramos el resultado en dos coordenadas**. No usamos las posiciones del plano para decidir a qué grupo pertenece cada carga de mineral:
+Ya tenemos cuatro particiones. Para verlas, construiremos un único *embedding* 2D, es decir, una representación de las cargas con sólo dos coordenadas. Usaremos el [algoritmo de encaje localmente lineal (LLE)](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/), que intenta ordenar los puntos en el plano respetando cómo se reconstruye cada carga de mineral a partir de sus vecinos en $\mathbf{X}$. Con 150 vecinos, la red resultante es conexa: Podemos ir de una carga a cualquier otra siguiendo enlaces de vecindad. Ese número no es el $k$ de $k$-medias y no cambia entre paneles. Lo importante es que **primero agrupamos en las 16 variables y sólo después miramos el resultado en dos coordenadas**. No usamos las posiciones del plano para decidir a qué grupo pertenece cada carga de mineral:
 
 ```{python}
 # Instanciamos el algoritmo LLE con 150 vecinos y 2 componentes.
@@ -534,7 +546,7 @@ lle = LocallyLinearEmbedding(
 Z = lle.fit_transform(X)
 ```
 
-Cada fila de `Z` contiene las coordenadas $(z_1,z_2)$ de la misma carga que ocupa esa fila en $\mathbf{X}$. En los cuatro paneles dibujamos las mismas posiciones y sólo cambiamos el color según `labels_`. Numeramos los grupos de cada panel de mayor a menor tamaño, así que el mismo color no implica que el grupo se haya conservado. Junto a cada título anotamos $J/m$, la distancia cuadrática media al centroide asignado, calculada en $\mathbf{X}$:
+Cada fila de `Z` contiene las coordenadas $(z_1,z_2)$ de la misma carga que ocupa esa fila en $\mathbf{X}$. En los cuatro paneles dibujamos las mismas posiciones y sólo cambiamos el color según `labels_`. Numeramos los grupos de cada panel de mayor a menor tamaño, así que el mismo color no implica que el grupo se haya conservado. Junto a cada título anotamos $J/m$, la **distancia cuadrática media al centroide asignado**, calculada en $\mathbf{X}$:
 
 ```{python}
 #| label: fig-lloyd-mineralogy-lle
@@ -550,50 +562,50 @@ fig, axes = plt.subplots(
 
 colors = sns.color_palette("colorblind", n_colors=6)
 
-for ax, k in zip(axes.flat, cluster_counts):
-    model = models[k]
-    assignments = model.labels_
-    group_sizes = np.bincount(assignments, minlength=k)
-    groups_by_size = np.argsort(-group_sizes, kind="stable")
+for ax_i, k_i in zip(axes.flat, cluster_counts):
+    model_i = models[k_i]
+    assignments_i = model_i.labels_
+    group_sizes_i = np.bincount(assignments_i, minlength=k_i)
+    groups_by_size_i = np.argsort(-group_sizes_i, kind="stable")
 
-    for rank, j in enumerate(groups_by_size):
-        members = assignments == j
-        ax.scatter(
-            Z[members, 0],
-            Z[members, 1],
+    for rank_j, j in enumerate(groups_by_size_i):
+        members_ij = assignments_i == j
+        ax_i.scatter(
+            Z[members_ij, 0],
+            Z[members_ij, 1],
             s=13,
-            color=colors[rank],
+            color=colors[rank_j],
             alpha=0.72,
             linewidths=0,
-            label=f"Grupo {rank + 1}",
+            label=f"Grupo {rank_j + 1}",
         )
 
-    ax.set_title(
-      rf"$k={k}$",
+    ax_i.set_title(
+      rf"$k={k_i}$",
       loc="left",
       fontweight="bold",
       fontsize=15,
       pad=10,
     )
 
-    ax.set_title(
-        rf"$J/m={model.inertia_ / X.shape[0]:.2f}$",
+    ax_i.set_title(
+        rf"$J/m={model_i.inertia_ / X.shape[0]:.2f}$",
         loc="right",
         fontsize=13,
         pad=10,
     )
 
-    ax.set_box_aspect(0.78)
+    ax_i.set_box_aspect(0.78)
 
 # Etiquetamos los ejes y añadimos la leyenda.
-for ax in axes[-1, :]:
-    ax.set_xlabel(
+for ax_i in axes[-1, :]:
+    ax_i.set_xlabel(
       "Coordenada $z_1$",
       fontsize=13,
       labelpad=10,
     )
-for ax in axes[:, 0]:
-    ax.set_ylabel(
+for ax_i in axes[:, 0]:
+    ax_i.set_ylabel(
       "Coordenada $z_2$",
       fontsize=13,
       labelpad=10,
@@ -613,19 +625,19 @@ fig.subplots_adjust(
 
 En la @fig-lloyd-mineralogy-lle podemos seguir las mismas zonas de la nube a medida que cambia $k$. Al pasar de tres a cuatro grupos aparece un grupo de 201 cargas, de las cuales 199 antes pertenecían al grupo más numeroso. ¿Qué lo distingue? Al volver a las 16 variables, vemos que su centroide tiene valores de esmectita y calcosina más altos que los centroides de los otros tres grupos. Es una pista para el equipo de planta: La distinción aparece en características que pueden importar aguas abajo, aunque el gráfico no dice por sí solo cuánto variará la molienda o la flotación. Tampoco demuestra que encontramos una litología nueva: Dos grupos pueden solaparse en el plano porque sólo estamos mostrando dos coordenadas.
 
-La **separación entre clústeres** nos da un primer juicio visual: Si las cargas de un grupo se concentran en una zona y queda un espacio visible antes de llegar al siguiente, tenemos una señal más fuerte que si los colores se mezclan a lo largo de toda la nube. Aquí vemos ambas situaciones. Hay un conjunto de cargas en el extremo superior derecho que se mantiene apartado en los cuatro paneles. Con $k=4$, el nuevo grupo ocupa buena parte de la rama inferior izquierda y aún se mezcla en parte con el grupo azul. Con $k=5$ y $k=6$ aparecen más colores, pero varios comparten la banda de arriba a la izquierda. Añadir un grupo no siempre abre un espacio entre nubes. Es una pista, no un veredicto: El encaje LLE puede acortar o alargar distancias, así que la calidad del agrupamiento no se decide sólo con lo que vemos en este plano.
+La **separación entre clusters** nos da un primer juicio visual: Si las cargas de un grupo se concentran en una zona y queda un espacio visible antes de llegar al siguiente, tenemos una señal más fuerte que si los colores se mezclan a lo largo de toda la nube. Aquí vemos ambas situaciones. Hay un conjunto de cargas en el extremo superior derecho que se mantiene apartado en los cuatro paneles. Con $k=4$, el nuevo grupo ocupa buena parte de la rama inferior izquierda y aún se mezcla en parte con el grupo azul. Con $k=5$ y $k=6$ aparecen más colores, pero varios comparten la banda de arriba a la izquierda. Añadir un grupo no siempre abre un espacio entre nubes. Es una pista, no un veredicto: El encaje construido por medio del algoritmo LLE puede acortar o alargar distancias, así que la calidad del agrupamiento no se decide sólo con lo que vemos en este plano.
 
-¿Dónde está, entonces, la frontera que usa el algoritmo para asignar una carga? En la figura anterior no la dibujamos: El *embedding* LLE ayuda a mirar las cargas, pero no es el espacio en el que `KMeans` compara sus distancias. Las **celdas de Voronoi** viven en las 16 dimensiones de $\mathbf{X}$. Para verlas sin cambiar esa regla, haremos un **corte plano**: Elegimos un mismo plano para los cuatro ajustes y preguntamos qué centroide queda más cerca de cada punto de ese plano, midiendo la distancia en las 16 variables.
+¿Dónde está, entonces, la frontera que usa el algoritmo para asignar una carga? En la figura anterior no la dibujamos: El *embedding* construido por medio del algoritmo LLE ayuda a mirar las cargas, pero no es el espacio en el que el algoritmo de $k$-medias compara sus distancias. Las **celdas de Voronoi** viven en las 16 dimensiones de $\mathbf{X}$. Para verlas sin cambiar esa regla, haremos un **corte plano**: Elegimos un mismo plano para los cuatro ajustes y preguntamos qué centroide queda más cerca de cada punto de ese plano, midiendo la distancia en las 16 variables.
 
-Para elegir el corte, reunimos los centroides de los cuatro modelos y usamos [análisis de componentes principales](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/analisis-de-componentes-principales/) sobre ellos. Tomamos las dos direcciones ortogonales que recogen la mayor variación entre esos centros. Si $\overline{\mathbf{c}}$ es su media y $\mathbf{v}_1,\mathbf{v}_2$ son esas dos direcciones, un punto del corte se escribe como $\overline{\mathbf{c}}+s_1\mathbf{v}_1+s_2\mathbf{v}_2$. Los valores $(s_1,s_2)$ indican cuánto nos movemos en cada dirección. Usamos este plano para mirar las fronteras de los modelos ya ajustados, no para volver a agrupar las cargas.
+Para elegir el corte, reunimos los centroides de los cuatro modelos y usamos [análisis de componentes principales](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/analisis-de-componentes-principales/) sobre ellos. Tomamos las dos direcciones ortogonales que recogen la mayor variación entre esos centros. Si $\overline{\mathbf{c}}$ es su media y $\mathbf{v}_1,\mathbf{v}_2$ son esas dos direcciones, un punto del corte se escribe como $\overline{\mathbf{c}}+s_1\mathbf{v}_1+s_2\mathbf{v}_2$. Los valores $(s_1,s_2)$ indican cuánto nos movemos en cada dirección. Usamos este plano para mirar las fronteras de los modelos ya ajustados, no para volver a agrupar las cargas:
 
 ```{python}
 # Preparamos un corte plano en el espacio de los centroides para visualizar
 # las fronteras en un diagrama de teselación de Voronoi.
 all_centers = np.vstack(
     [
-        model.cluster_centers_
-        for model in models.values()
+        model_i.cluster_centers_
+        for model_i in models.values()
     ]
 )
 
@@ -652,7 +664,7 @@ slice_points = slice_pca.inverse_transform(
 )
 ```
 
-Con `meshgrid()` construimos una malla rectangular de coordenadas $(s_1,s_2)$. Luego `inverse_transform()` convierte cada par en un punto de las 16 dimensiones situado en ese corte. Así, podemos pasar la malla a `predict()` y obtener las asignaciones que haría cada modelo con sus **centroides completos**. Coloreamos la malla según esas asignaciones y conservamos la numeración por tamaño de grupo de la figura anterior:
+Con la función `np.meshgrid()` construimos una malla rectangular de coordenadas $(s_1,s_2)$. Luego el método `inverse_transform()` convierte cada par en un punto de las 16 dimensiones situado en ese corte. Así, podemos pasar la malla a `predict()` y obtener las asignaciones que haría cada modelo con sus **centroides completos**. Coloreamos la malla según esas asignaciones y conservamos la numeración por tamaño de grupo de la figura anterior:
 
 ```{python}
 #| label: fig-lloyd-mineralogy-voronoi
@@ -666,38 +678,40 @@ fig, axes = plt.subplots(
     sharey=True,
 )
 
-for ax, k in zip(axes.flat, cluster_counts):
-    model = models[k]
-    group_sizes = np.bincount(model.labels_, minlength=k)
-    groups_by_size = np.argsort(-group_sizes, kind="stable")
-    rank_by_group = np.argsort(groups_by_size)
-    cell_ranks = rank_by_group[model.predict(slice_points)].reshape(s_1.shape)
+for ax_i, k_i in zip(axes.flat, cluster_counts):
+    model_i = models[k_i]
+    group_sizes_i = np.bincount(model_i.labels_, minlength=k_i)
+    groups_by_size_i = np.argsort(-group_sizes_i, kind="stable")
+    rank_by_group_i = np.argsort(groups_by_size_i)
+    cell_ranks_i = rank_by_group_i[
+        model_i.predict(slice_points)
+    ].reshape(s_1.shape)
 
-    ax.pcolormesh(
+    ax_i.pcolormesh(
         s_1,
         s_2,
-        cell_ranks,
-        cmap=ListedColormap(colors[:k]),
+        cell_ranks_i,
+        cmap=ListedColormap(colors[:k_i]),
         vmin=-0.5,
-        vmax=k - 0.5,
+        vmax=k_i - 0.5,
         shading="nearest",
         alpha=0.38,
     )
 
-    for rank in np.unique(cell_ranks):
-        region = cell_ranks == rank
-        ax.contour(
+    for rank_j in np.unique(cell_ranks_i):
+        region_ij = cell_ranks_i == rank_j
+        ax_i.contour(
             s_1,
             s_2,
-            region.astype(int),
+            region_ij.astype(int),
             levels=[0.5],
             colors="#475569",
             linewidths=0.7,
         )
-        ax.text(
-            s_1[region].mean(),
-            s_2[region].mean(),
-            str(rank + 1),
+        ax_i.text(
+            s_1[region_ij].mean(),
+            s_2[region_ij].mean(),
+            str(rank_j + 1),
             ha="center",
             va="center",
             color="#172033",
@@ -709,28 +723,28 @@ for ax, k in zip(axes.flat, cluster_counts):
             ),
         )
 
-    ax.set_title(
-        rf"$k={k}$",
+    ax_i.set_title(
+        rf"$k={k_i}$",
         loc="left",
         fontweight="bold",
         fontsize=15,
         pad=10,
     )
 
-    ax.set_aspect("equal", adjustable="box")
-    ax.set_xlim(lower[0], upper[0])
-    ax.set_ylim(lower[1], upper[1])
-    ax.grid(False)
+    ax_i.set_aspect("equal", adjustable="box")
+    ax_i.set_xlim(lower[0], upper[0])
+    ax_i.set_ylim(lower[1], upper[1])
+    ax_i.grid(False)
 
 # Rotulamos los ejes de los paneles y ajustamos.
-for ax in axes[-1, :]:
-    ax.set_xlabel(
+for ax_i in axes[-1, :]:
+    ax_i.set_xlabel(
         "Coordenada del corte $s_1$",
         fontsize=13,
         labelpad=10,
     )
-for ax in axes[:, 0]:
-    ax.set_ylabel(
+for ax_i in axes[:, 0]:
+    ax_i.set_ylabel(
         "Coordenada del corte $s_2$",
         fontsize=13,
         labelpad=10,
@@ -758,15 +772,17 @@ Debido a que los algoritmos de clustering no son supervisados, no es posible dec
 
 La evaluación de un agrupamiento permite decidir **el número "óptimo" de clusters** y la calidad de la partición obtenida, basándose en métricas que cuantifican la cohesión dentro de los grupos y la separación entre ellos. Ponemos comillas en "óptimo" porque la evaluación requiere que fijemos antes una colección finita de posibles valores de $k$ y luego seleccionemos el que mejor cumpla con los criterios establecidos. Nada nos garantiza que, entre esas elecciones, esté el verdadero número de clusters que mejor represente la estructura de los datos.
 
-Las siguientes definiciones corresponden a métricas comúnmente utilizadas para evaluar la calidad de un agrupamiento.
+Las siguientes definiciones corresponden a métricas comúnmente utilizadas para evaluar la calidad de un agrupamiento. Sin embargo, en <strong><font color="darkmagenta">Scikit-Learn</font></strong>, conviene distinguir los módulos dedicados 100% a métricas de desempeño y los que contienen los algoritmos de clustering. Algunas métricas de interés se importarán desde `sklearn.metrics.cluster`, mientras que otras *vivirán* en `sklearn.metrics`.
 
-Conviene distinguir dos preguntas: ¿Qué tan próximos quedan los miembros de un clúster y qué tan separados están de los demás? ¿Qué tanto se parece una partición a otra? Para responder la primera podemos trabajar con las observaciones y sus asignaciones, sin etiquetas externas. Para responder la segunda necesitamos dos particiones de las mismas observaciones. El [índice de Rand](https://scikit-learn.org/stable/modules/clustering.html#rand-index) responde a esta segunda pregunta.
+Para comenzar a evaluar la *calidad* de un agrupamiento, partiremos haciéndonos dos preguntas fundamentales: ¿Qué tan próximos quedan los miembros de un clúster y qué tan separados están de los demás? ¿Qué tanto se parece una partición a otra? Responder la primera exige trabajar con las instancias y sus asignaciones a los clusters, sin ningún tipo de etiqueta externa, mientras que la segunda requiere comparar dos particiones distintas de las mismas observaciones.
 
-<strong><font color="blue">Definición 1.2 – Índice de Rand:</font></strong> Sea $\mathbf{X}\in \mathbb{R}^{m\times n}$ una matriz de diseño que contiene $m\geq 2$ observaciones en $n$ dimensiones. Sean $\mathbf{R}\in\{0,1\}^{m\times k}$ y $\mathbf{R}'\in\{0,1\}^{m\times k'}$ las matrices de responsabilidades de dos particiones de esas mismas observaciones, con un único $1$ por fila. El número de grupos $k$ no tiene por qué ser igual a $k'$.
+Para la segunda pregunta, construiremos la siguiente definición.
+
+<strong><font color="blue">Definición 1.2 – Índice de Rand:</font></strong> Sea $\mathbf{X}\in \mathbb{R}^{m\times n}$ una matriz de diseño que contiene $m\geq 2$ observaciones en $n$ dimensiones. Sean $\mathbf{R}\in\{0,1\}^{m\times k}$ y $\mathbf{R}'\in\{0,1\}^{m\times k'}$ las matrices de responsabilidades de dos particiones de esas mismas observaciones, con un único $1$ por fila. Notemos que el número de grupos $k$ no tiene por qué ser igual a $k'$.
 
 Para cada par de observaciones distintas, con índices $1\leq i<\ell\leq m$, nos preguntamos si quedaron juntas o separadas en cada partición. En la primera, el producto $b_{i\ell}=\mathbf{r}_i^{\top}\mathbf{r}_{\ell}$ vale 1 si ambas filas tienen su 1 en la misma columna, y vale 0 si lo tienen en columnas distintas. En la segunda hacemos lo mismo con $b'_{i\ell}=(\mathbf{r}'_i)^{\top}\mathbf{r}'_{\ell}$, donde $\mathbf{r}'_i$ es el vector de responsabilidades de la observación $i$ en $\mathbf{R}'$.
 
-Si $N_{11}$ cuenta los pares que quedan **juntos en ambas particiones** y $N_{00}$ los que quedan **separados en ambas**, el **índice de Rand** es la proporción de pares en que ambas particiones coinciden:
+Si $N_{11}$ cuenta los pares que quedan **juntos en ambas particiones** y $N_{00}$ los que quedan **separados en ambas**, definimos el **índice de Rand** como la proporción de pares en que ambas particiones coinciden:
 
 ::: {.eq-scroll}
 $$
@@ -780,13 +796,13 @@ $$
 
 Donde $\mathbf{1}$ es la función indicatriz, que vale $1$ cuando se cumple la condición que se le imputa y $0$ en caso contrario. El denominador $\binom{m}{2}=m(m-1)/2$ cuenta todos los pares una sola vez. Si un par queda junto en una partición y separado en la otra, cuenta en el denominador, pero no en el numerador.
 
-Veámoslo con cuatro observaciones: Si una partición agrupa $\{1,2\}$ y $\{3,4\}$, y la otra agrupa $\{1,2,3\}$ y $\{4\}$, ambas dejan juntas a las observaciones del par $(1,2)$ y separadas a las de los pares $(1,4)$ y $(2,4)$. Para los otros tres pares discrepan. Por tanto, el índice de Rand es $3/6=0.5$. No importa cómo numeremos los clústeres: Cambiar sus nombres equivale a permutar las columnas de sus matrices de responsabilidades, lo que no altera quién queda junto a quién.
+Veámoslo con cuatro observaciones: Si una partición agrupa $\{1,2\}$ y $\{3,4\}$, y la otra agrupa $\{1,2,3\}$ y $\{4\}$, ambas dejan juntas a las observaciones del par $(1,2)$ y separadas a las de los pares $(1,4)$ y $(2,4)$. Para los otros tres pares discrepan. Por tanto, el índice de Rand es $3/6=0.5$. No importa cómo numeremos los clusters: Cambiar sus nombres equivale a permutar las columnas de sus matrices de responsabilidades, lo que no altera quién queda junto a quién.
 
-El índice está entre $0$ y $1$, y alcanza $1$ cuando las dos particiones coinciden salvo por los nombres de los grupos. Si una de ellas proviene de etiquetas de referencia, podemos evaluar cuánto las recupera el agrupamiento. Sin esas etiquetas, el índice sigue sirviendo para comparar dos ajustes sobre las mismas observaciones, pero no nos dice cuál es mejor. Por ejemplo, en el ejemplo (1.2) podríamos comparar las particiones de $k=3$ y $k=4$; la mina de origen no es, por sí sola, una etiqueta de referencia de afinidad mineralógica.
+El índice de Rand toma valores entre $0$ y $1$, y alcanza $1$ cuando las dos particiones coinciden salvo por los nombres de los grupos. Si una de ellas proviene de etiquetas de referencia, podemos evaluar cuánto las recupera el agrupamiento. Sin esas etiquetas, el índice sigue sirviendo para comparar dos ajustes sobre las mismas observaciones, pero no nos dice cuál es mejor. Por ejemplo, en el ejemplo (1.2) podríamos comparar las particiones de $k=3$ y $k=4$; la mina de origen no es, por sí sola, una etiqueta de referencia de afinidad mineralógica.
 
 Hay que tener cuidado con los acuerdos por separación: Si abundan los grupos pequeños, muchos pares pueden quedar separados en ambas particiones, incluso si éstas discrepan sobre qué observaciones deberían quedar juntas. El índice de Rand no descuenta los acuerdos esperables por azar. Ésa es la limitación que aborda su versión ajustada.
 
-Con el índice de Rand comparamos pares de observaciones. También podemos hacer otra pregunta: Si escogemos **una** observación al azar y sabemos a qué grupo pertenece en una partición, ¿cuánto aprendemos sobre el grupo que le asigna la otra? Ésta es una aplicación directa de la [información mutua entre variables aleatorias discretas](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/#información-mutua), que estudiamos en la definición (3.4) del apunte de teoría de la información.
+Con el índice de Rand comparamos pares de observaciones. También podemos hacer otra pregunta: Si escogemos **una** observación al azar y sabemos a qué grupo pertenece en una partición... ¿Cuánto aprendemos sobre el grupo que le asigna la otra? Ésta es una aplicación directa de la [información mutua entre variables aleatorias discretas](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/#información-mutua), que estudiamos en la definición (3.4) de la entrada dedicada a la teoría de la información. A continuación, formalizaremos esta definición en el contexto de los algoritmos de agrupamiento.
 
 <strong><font color="blue">Definición 1.3 – Información mutua:</font></strong> Sean $\mathbf{R}$ y $\mathbf{R}'$ las matrices de responsabilidades de dos particiones de las mismas $m$ observaciones. Escogemos una fila de $\mathbf{X}$ al azar, con probabilidad $1/m$ para cada fila. Llamamos $G$ al grupo de esa observación según $\mathbf{R}$ y $G'$ a su grupo según $\mathbf{R}'$.
 
@@ -799,7 +815,7 @@ p_{j\ell}=P(G=j\wedge G^{\prime}=\ell )=\frac{t_{j\ell}}{m} \quad ;\quad p_{j\cd
 $$
 :::
 
-El punto en un subíndice indica que sumamos sobre ese índice. Así obtenemos las probabilidades **marginales**: $p_{j\cdot}$ es la proporción de observaciones del grupo $j$ sin importar qué dice la otra partición, y $p_{\cdot\ell}$ cumple el mismo papel para el grupo $\ell$ de la segunda. Si las asignaciones fueran independientes, esperaríamos $p_{j\ell}=p_{j\cdot}p_{\cdot\ell}$. La información mutua compara ambas cantidades:
+El punto en un subíndice indica que sumamos sobre ese índice. Así obtenemos las probabilidades **marginales**: $p_{j\cdot}$ es la proporción de observaciones del grupo $j$ sin importar qué dice la otra partición, y $p_{\cdot\ell}$ cumple el mismo papel para el grupo $\ell$ de la segunda. Si las asignaciones fueran estocásticamente independientes, esperaríamos $p_{j\ell}=p_{j\cdot}p_{\cdot\ell}$. La información mutua compara ambas cantidades:
 
 ::: {.eq-scroll}
 $$
@@ -810,9 +826,9 @@ p_{j\ell}\log\left(\frac{p_{j\ell}}{p_{j\cdot}p_{\cdot\ell}}\right)
 $$
 :::
 
-Ésta es la ecuación (3.50) del apunte, aplicada a las etiquetas de grupo. Las celdas vacías no aportan a la suma. La información mutua es simétrica y no depende de cómo numeremos los grupos. Vale cero si las asignaciones son independientes en la distribución empírica. Cuando es positiva, conocer el grupo en una partición reduce, en promedio, la incertidumbre sobre el grupo en la otra. A diferencia del índice de Rand, la información mutua sin normalizar no tiene por qué estar entre $0$ y $1$.
+Ésta es [la ecuación (3.50) del apunte dedicado a la teoría de la información](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/#información-mutua), aplicada a las etiquetas de grupo. Las celdas vacías no aportan a la suma. La información mutua es simétrica y no depende de cómo numeremos los grupos. Vale cero si las asignaciones son independientes en la distribución empírica. Cuando es positiva, conocer el grupo en una partición reduce, en promedio, la incertidumbre sobre el grupo en la otra. A diferencia del índice de Rand, la información mutua sin normalizar no tiene por qué estar entre $0$ y $1$.
 
-Para hablar de **homogeneidad**, fijemos ahora un sentido para la comparación: $G$ identifica el clúster que encontramos y $G'$ la clase de referencia. Imaginemos que disponemos de una caracterización mineralógica independiente para cada carga. Si conocer el clúster basta para decir a qué clase pertenece la carga, ese clúster no mezcla clases. La pregunta es cuánto se cumple esa propiedad en el conjunto de los clústeres.
+Hablemos ahora de **homogeneidad** en el agrupamiento. Para ello, fijemos un sentido para la comparación: $G$ identifica el clúster que encontramos y $G'$ la clase de referencia. Imaginemos que disponemos de una caracterización mineralógica independiente para cada carga de mineral en el ejemplo (1.2). Si conocer el clúster basta para decir a qué clase pertenece la carga de mineral, ese clúster no mezcla clases. La pregunta es cuánto se cumple esa propiedad en el conjunto de los clusters.
 
 <strong><font color="blue">Definición 1.4 – Homogeneidad:</font></strong> Medimos la incertidumbre sobre la clase de referencia con su **entropía** $H(G')$. La **entropía condicional** $H(G'\mid G)$ mide cuánta incertidumbre queda, en promedio, después de conocer el clúster. Ambas se calculan con las probabilidades de la ecuación (1.16):
 
@@ -836,6 +852,1042 @@ h(G,G^{\prime})=\begin{cases}\displaystyle 1-\frac{H(G^{\prime}\mid G)}{H(G^{\pr
 $$
 :::
 
-Usamos la misma base del logaritmo en todas las entropías. Como la base cambia ambas por el mismo factor, la homogeneidad no depende de esa elección. El puntaje está entre $0$ y $1$. Vale $1$ cuando cada clúster no vacío contiene observaciones de una sola clase de referencia. Si sólo hay una clase de referencia, todos los clústeres cumplen esa condición y asignamos $1$ por convención.
+Usamos la misma base del logaritmo en todas las entropías. Como la base cambia ambas por el mismo factor, la homogeneidad no depende de esa elección. El puntaje está entre $0$ y $1$. Vale $1$ cuando cada clúster no vacío contiene observaciones de una sola clase de referencia. Si sólo hay una clase de referencia, todos los clusters cumplen esa condición y asignamos $1$ por convención.
 
-Ojo con lo que **no** exige la homogeneidad: Una clase puede quedar repartida entre varios clústeres y aun así obtener $h=1$. El extremo sería poner cada carga en su propio clúster. Ningún clúster mezcla clases, pero tampoco hemos resumido el registro en unos pocos perfiles. Por eso la homogeneidad es **direccional**: Pregunta si los clústeres mezclan clases, no si cada clase quedó reunida en un solo clúster. Y por sí sola no sirve para elegir $k$.
+Ojo con lo que **no** exige la homogeneidad: Una clase puede quedar repartida entre varios clusters y aun así obtener $h=1$. El extremo sería poner cada carga en su propio clúster. Ningún clúster mezcla clases, pero tampoco hemos resumido el registro en unos pocos perfiles. Por eso la homogeneidad es **direccional**: Pregunta si los clusters mezclan clases, no si cada clase quedó reunida en un solo clúster. Y por sí sola no sirve para elegir $k$.
+
+Demos vuelta la pregunta: Si conocemos la clase de referencia de una carga... ¿Podemos saber a qué clúster fue asignada? Cuando la respuesta es sí para todas las cargas de mineral, cada clase quedó reunida en un solo clúster. Eso no impide que dos clases distintas hayan terminado en el mismo clúster.
+
+<strong><font color="blue">Definición 1.5 – Completitud:</font></strong> Medimos ahora la incertidumbre sobre el clúster asignado mediante $H(G)$. Luego preguntamos cuánta incertidumbre queda sobre esa asignación si conocemos la clase de referencia, lo que medimos con $H(G\mid G')$. Usando las mismas probabilidades de la ecuación (1.16), tenemos
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+H(G) &= -\sum_{j:\,p_{j\cdot}>0}p_{j\cdot}\log p_{j\cdot}\\
+H(G\mid G') &= -\sum_{j,\ell:\,p_{j\ell}>0}
+p_{j\ell}\log\left(\frac{p_{j\ell}}{p_{\cdot\ell}}\right)
+\end{aligned}
+\tag{1.20}
+$$
+:::
+
+En la ecuación (1.18) fijábamos un clúster y mirábamos su composición por clases. Acá fijamos una clase $\ell$ y miramos cómo se distribuye entre los clusters: $p_{j\ell}/p_{\cdot\ell}$ es la proporción de esa clase que terminó en el clúster $j$. Por simetría de la información mutua, $I(G;G')=H(G)-H(G\mid G')$. La completitud se define como
+
+::: {.eq-scroll}
+$$
+c(G,G')=
+\begin{cases}
+\displaystyle 1-\frac{H(G\mid G')}{H(G)}=\frac{I(G;G')}{H(G)}
+&;\ \text{si } H(G)>0\\
+1 &;\ \text{si } H(G)=0
+\end{cases}
+\tag{1.21}
+$$
+:::
+
+La completitud también toma valores entre $0$ y $1$. Vale $1$ cuando todas las observaciones de cada clase quedan en un mismo clúster. No exige que ese clúster sea exclusivo de la clase. Si el algoritmo pone todas las cargas en un único clúster, $H(G)=0$ y asignamos $c=1$: Ninguna clase quedó repartida, aunque todas hayan quedado mezcladas. En el fondo, en palabras muy simples, **la homogeneidad pide no mezclar clases y la completitud pide no fragmentarlas**.
+
+<strong><font color="blue">Definición 1.6 – Métrica V:</font></strong> La métrica V (del inglés *V-measure*) combina ambos puntajes en un solo número. Escribamos $h=h(G,G')$ y $c=c(G,G')$. Para un peso relativo $\beta>0$, calculamos su **media armónica ponderada**:
+
+::: {.eq-scroll}
+$$
+V_\beta(G,G')=
+\begin{cases}
+\displaystyle\frac{(1+\beta)hc}{\beta h+c} &;\ \text{si } h+c>0\\
+0 &;\ \text{si } h+c=0
+\end{cases}
+\tag{1.22}
+$$
+:::
+
+Con $\beta=1$ les damos la misma importancia y obtenemos $2hc/(h+c)$ cuando $h+c>0$. Si $\beta>1$, privilegiamos la completitud; si $0<\beta<1$, privilegiamos la homogeneidad. La media armónica hace que un puntaje alto no compense fácilmente uno bajo. En particular, $V_\beta=0$ si alguno de los dos es cero y $V_\beta=1$ sólo si ambos valen $1$. En ese último caso, cada clase coincide con un clúster y cada clúster con una clase, salvo por los nombres que les hayamos dado.
+
+Volvamos a cuatro cargas repartidas en dos clases de referencia de igual tamaño. Si dejamos cada carga en su propio clúster, obtenemos $h=1$: No mezclamos clases. Sin embargo, $c=\log 2/\log 4=0.5$, porque conocer la clase nos deja todavía dos clusters posibles. La métrica V con igual peso queda en $2/3$. Si hacemos lo contrario y ponemos las cuatro cargas en un único clúster, obtenemos $c=1$, pero $h=0$ y, por tanto, $V_1=0$. Mirar sólo uno de los dos puntajes habría premiado alguno de esos extremos.
+
+Las ecuaciones (1.19) y (1.21) también nos muestran por qué $V_1$ es simétrica: Si la suma de las entropías es positiva, podemos escribir $V_1=2I(G;G')/(H(G)+H(G'))$. Intercambiar las particiones cambia el papel de $h$ y $c$, pero no el resultado con pesos iguales. Si ambas entropías son cero, las dos particiones reúnen todas las cargas en un solo grupo y $V_1=1$. Esta comparación sigue necesitando una referencia para evaluar la calidad del agrupamiento: En el ejemplo (1.2), saber de qué mina proviene cada carga no equivale a saber a qué perfil mineralógico debería pertenecer.
+
+Volvamos al caso en que no tenemos etiquetas de referencia. En el ejemplo (1.2), una carga de mineral podía quedar cerca de su centroide y, aun así, estar rodeada de cargas asignadas a otro grupo. Para distinguir una asignación clara de una dudosa, comparemos cómo se relaciona esa carga con **todos** los miembros de su grupo y con los del grupo alternativo más cercano.
+
+<strong><font color="blue">Definición 1.7 – Coeficiente de silueta:</font></strong> Sea $S_j=\{i:r_{ij}=1\}$ el conjunto de índices de las observaciones del clúster $j$ y sea $N_j=|S_j|$ su tamaño. En esta definición y en la siguiente, $k$ cuenta sólo los clusters no vacíos y suponemos $2\leq k\leq m-1$. El primer límite asegura que haya otro grupo con el cual comparar; el segundo excluye la partición que aísla cada observación en su propio grupo.
+
+Escribamos $d(\mathbf{x}_i,\mathbf{x}_q)$ para la distancia entre dos observaciones. En el caso del algoritmo de $k$-medias podemos usar la distancia Euclidiana en el espacio de características con el que ajustamos el modelo, sin elevarla al cuadrado. Para una observación $i\in S_j$ cuyo clúster tiene al menos dos miembros, calculamos
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+a_i &= \frac{1}{N_j-1}\sum_{q\in S_j\setminus\{i\}}d(\mathbf{x}_i,\mathbf{x}_q)\\
+b_i &= \min_{\substack{1\leq \ell\leq k\\\ell\neq j}}
+       \left\{\frac{1}{N_\ell}\sum_{q\in S_\ell}d(\mathbf{x}_i,\mathbf{x}_q)\right\}
+\end{aligned}
+\tag{1.23}
+$$
+:::
+
+Las cantidades $a_i$ resumen la distancia al resto de su propio grupo. Para obtener $b_i$, primero promediamos las distancias a los miembros de cada grupo alternativo y después tomamos el menor de esos promedios. No estamos buscando al vecino individual más cercano ni al centroide más cercano. La **silueta** de la observación y el coeficiente medio de la partición son
+
+::: {.eq-scroll}
+$$
+s_i=
+\begin{cases}
+\displaystyle\frac{b_i-a_i}{\max(a_i,b_i)} &;\ \text{si } N_j>1 \text{ y } \max(a_i,b_i)>0\\
+0 &;\ \text{en otro caso}
+\end{cases}
+\quad ;\quad
+\overline{s}=\frac{1}{m}\sum_{i=1}^{m}s_i
+\tag{1.24}
+$$
+:::
+
+El cociente queda entre $-1$ y $1$. Cerca de $1$, la observación está mucho más cerca, en promedio, de su grupo que de la mejor alternativa. Cerca de $0$, ambos promedios son parecidos. Un valor negativo indica que otro grupo está, en promedio, más cerca que el asignado. Si una observación quedó sola, se le asigna $0$ por convención: No podemos evaluar su cohesión con otros miembros de su clúster. También usamos $0$ si las dos distancias son nulas, pues no hay separación que distinguir.
+
+Por ejemplo, en una recta, agrupemos las posiciones $\{0,1\}$ y $\{5,6\}$. Para la observación en $1$, la distancia a su compañero es $a_i=1$. Las distancias al otro grupo son $4$ y $5$, de modo que $b_i=4.5$ y $s_i=7/9\approx0.778$. En una aplicación, conviene mirar tanto el promedio como los valores por clúster: Una silueta media alta puede ocultar un perfil minoritario con muchas cargas cerca de una frontera. En <strong><font color="darkmagenta">Scikit-Learn</font></strong>, `silhouette_samples()` devuelve los valores individuales y `silhouette_score()` devuelve el promedio (ambas funciones *viven* en el módulo `sklearn.metrics`).
+
+El coeficiente de silueta compara distancias desde cada observación. Podemos hacer un contraste distinto, más cercano a la función que ya minimizamos con $k$-medias: Comparar cuánta dispersión queda **dentro** de los grupos con cuánta se explica al situar sus centros en lugares distintos.
+
+<strong><font color="blue">Definición 1.8 – Índice de Calinski–Harabasz:</font></strong> Sea $\overline{\mathbf{x}}=\frac{1}{m}\sum_{i=1}^{m}\mathbf{x}_i$ la media de toda la muestra y $\boldsymbol{\mu}_j=\frac{1}{N_j}\sum_{i\in S_j}\mathbf{x}_i$ la media del clúster $j$. Denotemos por $W$ la dispersión dentro de los clusters y por $B$ la dispersión entre ellos:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+W &= \sum_{j=1}^{k}\sum_{i\in S_j}
+       \left\Vert\mathbf{x}_i-\boldsymbol{\mu}_j\right\Vert_2^2\\
+B &= \sum_{j=1}^{k}N_j
+       \left\Vert\boldsymbol{\mu}_j-\overline{\mathbf{x}}\right\Vert_2^2
+\end{aligned}
+\tag{1.25}
+$$
+:::
+
+$W$ es la distorsión de la ecuación (1.1) cuando los centroides son las medias de los grupos. En $B$, la distancia de cada centro a la media global pesa según el número de observaciones que representa. Estas cantidades se complementan:
+
+::: {.eq-scroll}
+$$
+\sum_{i=1}^{m}\left\Vert\mathbf{x}_i-\overline{\mathbf{x}}\right\Vert_2^2=W+B
+\tag{1.26}
+$$
+:::
+
+Para ver por qué, descomponemos $\mathbf{x}_i-\overline{\mathbf{x}}$ en el desplazamiento desde su centroide hasta la observación y el desplazamiento desde la media global hasta ese centroide. Al expandir el cuadrado y sumar dentro de cada grupo, el término cruzado desaparece porque $\sum_{i\in S_j}(\mathbf{x}_i-\boldsymbol{\mu}_j)=\mathbf{0}$. Así, si mantenemos fijas las observaciones, una reducción en $W$ implica un aumento equivalente en $B$. Comparar las dos sumas sin ajuste favorecería al valor de $k$ que más reduzca la distorsión.
+
+El índice divide ambas sumas por sus **grados de libertad** antes de compararlas. Entre grupos hay $k-1$ desviaciones libres en cada coordenada, pues los $k$ centroides tienen una media ponderada fija. Dentro del grupo $j$ hay $N_j-1$, pues sus desviaciones respecto del centroide suman cero; al sumar sobre los grupos obtenemos $m-k$. Para $W>0$, el cociente queda
+
+::: {.eq-scroll}
+$$
+\mathrm{CH}=\frac{B/(k-1)}{W/(m-k)}
+\tag{1.27}
+$$
+:::
+
+Cuanto mayor sea $\mathrm{CH}$, mayor es la dispersión entre centros en relación con la que queda dentro de los grupos, después de ese ajuste. A diferencia de la silueta, el índice no tiene una cota superior común a todos los problemas. Si $W=0$, la expresión no se puede evaluar como un cociente ordinario: Conviene revisar si estamos agrupando observaciones idénticas dentro de cada clúster. En el ejemplo de la recta, $\overline{\mathbf{x}}=3$, $W=1$ y $B=25$, por lo que $\mathrm{CH}=50$. Ese número no tiene un significado absoluto: Sirve para comparar particiones de los mismos datos y con el mismo preprocesamiento. Podemos calcularlo con `calinski_harabasz_score()` de <strong><font color="darkmagenta">Scikit-Learn</font></strong>.
+
+Ambos criterios pueden favorecer grupos compactos, pero miran aspectos distintos de la partición. La silueta permite examinar **qué observaciones** están mal separadas según la distancia escogida; Calinski–Harabasz compara las dispersiones en el **conjunto** de los datos. Ninguno certifica que los clusters correspondan a dominios mineralógicos reales. Por eso, al comparar los $k$ del ejemplo (1.2), nos interesa calcularlos en el espacio donde ajustamos el modelo, no sobre el plano del *embedding*, y contrastar sus resultados con lo que sabemos del mineral.
+
+<strong><font color="blue">Definición 1.9 – Matriz de contingencia:</font></strong> Cerremos retomando la tabla que ya construimos en la definición (1.3). La **matriz de contingencia** no es un puntaje adicional: Es el cruce que nos permite ver dónde coinciden y dónde discrepan dos particiones de las mismas observaciones. Si las filas corresponden a los $k$ clusters obtenidos y las columnas a las $k'$ clases de referencia, entonces
+
+::: {.eq-scroll}
+$$
+t_{j\ell}=\sum_{i=1}^{m}r_{ij}r'_{i\ell}
+\quad ;\quad
+\mathbf{T}=\mathbf{R}^{\top}\mathbf{R}'\in\mathbb{Z}_{\geq 0}^{k\times k'}
+\tag{1.28}
+$$
+:::
+
+Las sumas por fila dan los tamaños de los clusters; las sumas por columna, los tamaños de las clases. El total es $m$. Para leer cada fila podemos dividir sus conteos por el tamaño del clúster y revisar su composición. Si normalizamos por columna, vemos cómo se repartió cada clase. En la @tbl-clustering-contingency, una caracterización independiente distingue dos clases de mineral y el agrupamiento entrega tres clusters.
+
+| Clúster obtenido | Clase A | Clase B |
+|:-----------------|--------:|--------:|
+| 1 | 12 | 0 |
+| 2 | 4 | 6 |
+| 3 | 0 | 8 |
+
+: Cruce de tres clusters con dos clases de referencia. Las filas muestran la composición de los clusters y las columnas, cómo se reparte cada clase {#tbl-clustering-contingency}
+
+La segunda fila muestra **mezcla**: Cuatro de sus diez cargas son de la clase A y seis de la B. La primera columna muestra **fragmentación**: Doce de las dieciséis cargas de la clase A quedan en el clúster 1 y cuatro en el clúster 2. No tiene sentido exigir que los conteos caigan en la diagonal: Los números de los clusters son arbitrarios y la tabla ni siquiera tiene por qué ser cuadrada. Si usamos `contingency_matrix()` de <strong><font color="darkmagenta">Scikit-Learn</font></strong> con las etiquetas de referencia como primer argumento, las clases quedan en las filas y los clusters en las columnas. Es la transpuesta de nuestra convención, si mantenemos el mismo orden de etiquetas.
+
+Así, si tenemos una referencia, la métrica V resume el acuerdo y la matriz de contingencia nos dice **dónde** se perdió. Si no la tenemos, la silueta y Calinski–Harabasz nos ayudan a evaluar la geometría del agrupamiento. Con esa distinción podemos volver a la elección de $k$ con un criterio más sólido que escoger el valor que entrega la menor distorsión.
+
+**Ejemplo 1.3 – ¿Cuántos perfiles de mineral vale la pena distinguir?:** En el ejemplo (1.2) ajustamos cuatro modelos sobre las mismas 2500 cargas. A medida que agregábamos centroides, la distorsión bajaba, pero el *embedding* no siempre mostraba una separación más clara. Volvamos a esos mismos ajustes, sin volver a entrenar nada: Tenemos las 16 características en `X` y las asignaciones de cada modelo en `models[k].labels_`. Primero preguntaremos qué partición logra el mejor equilibrio entre cohesión y separación. Después veremos cuánto cambia la composición de los grupos al pasar de $k=3$ a un ajuste con más centroides.
+
+```{python}
+from sklearn.metrics import (
+    calinski_harabasz_score,
+    homogeneity_completeness_v_measure,
+    mutual_info_score,
+    rand_score,
+    silhouette_samples,
+)
+from sklearn.metrics.cluster import contingency_matrix
+```
+
+Las métricas internas reciben `X` y las etiquetas del modelo. Usaremos `silhouette_samples()` para obtener una silueta por carga: Su promedio coincide con `silhouette_score()`, pero conservar los valores individuales nos permite contar cuántas cargas están, en promedio, más cerca de otro grupo. También calcularemos Calinski–Harabasz y guardaremos $J/m$ para contrastar las dos métricas con el objetivo que sí minimiza `KMeans`.
+
+```{python}
+internal_records = []
+silhouettes_by_k = {}
+
+for k_i, model_i in models.items():
+    assignments_i = model_i.labels_
+    silhouettes_i = silhouette_samples(X, assignments_i, metric="euclidean")
+    silhouettes_by_k[k_i] = silhouettes_i
+    internal_records.append(
+        {
+            "k": k_i,
+            "silhouette": silhouettes_i.mean(),
+            "calinski_harabasz": calinski_harabasz_score(X, assignments_i),
+            "distortion_per_load": model_i.inertia_ / X.shape[0],
+            "negative_fraction": (silhouettes_i < 0).mean(),
+        }
+    )
+
+internal_scores = pd.DataFrame(internal_records).set_index("k")
+```
+
+Todas estas distancias se calculan en las 16 variables con las que ajustamos los centroides, no en las dos coordenadas del *embedding*. Para las demás métricas necesitamos comparar **dos asignaciones de las mismas cargas**, no volver a pasar las características. Como el registro no trae una clasificación mineralógica independiente, tomaremos $k=3$ como punto de partida. Eso nos permite preguntar cuánto se conserva de la primera división, no medir cuántas cargas quedaron «bien» clasificadas. No incluimos el acuerdo de $k=3$ consigo mismo porque no aporta a la comparación.
+
+```{python}
+# Tomamos como referencia los clusters de menor tamaño para comparar con los demás.
+reference_k = min(cluster_counts)
+reference_assignments = models[reference_k].labels_
+agreement_records = []
+
+# Comparamos cada modelo con el de referencia.
+for k_i, model_i in models.items():
+    if k_i == reference_k:
+        continue
+
+    assignments_i = model_i.labels_
+    homogeneity_i, completeness_i, v_measure_i = homogeneity_completeness_v_measure(
+        reference_assignments, assignments_i, beta=1.0
+    )
+    agreement_records.append(
+        {
+            "k": k_i,
+            "rand": rand_score(reference_assignments, assignments_i),
+            "mutual_information": mutual_info_score(reference_assignments, assignments_i),
+            "homogeneity": homogeneity_i,
+            "completeness": completeness_i,
+            "v_measure": v_measure_i,
+        }
+    )
+
+# Creamos un DataFrame con los puntajes de acuerdo.
+agreement_scores = pd.DataFrame(agreement_records).set_index("k")
+```
+
+El primer argumento fija los grupos de referencia. Esto importa para interpretar la homogeneidad y la completitud: La primera pregunta cuánto se mezclan **los grupos de $k=3$** dentro de los nuevos clusters; la segunda pregunta cuánto se reparten esos mismos grupos al agregar centroides. La matriz de contingencia nos permite ver de qué grupos viene esa diferencia. Comparemos el ajuste de tres grupos con el de cuatro, donde en el ejemplo (1.2) vimos aparecer un perfil con mayores valores de esmectita y calcosina. Como en la figura de afinidad mineralógica, numeraremos los grupos de mayor a menor tamaño para que sea fácil encontrarlos.
+
+```{python}
+# Comparamos la asignación de k=4 con la referencia k=3.
+comparison_k = 4
+comparison_assignments = models[comparison_k].labels_
+reference_order = np.argsort(-np.bincount(reference_assignments), kind="stable")
+comparison_order = np.argsort(-np.bincount(comparison_assignments), kind="stable")
+
+# Invertimos la orientación de la salida para dejar la referencia en las columnas.
+counts = contingency_matrix(reference_assignments, comparison_assignments).T
+ordered_counts = counts[np.ix_(comparison_order, reference_order)]
+contingency = pd.DataFrame(
+    ordered_counts,
+    index=[f"Grupo {rank_i + 1}" for rank_i in range(comparison_k)],
+    columns=[f"Grupo {rank_i + 1}" for rank_i in range(reference_k)],
+).rename_axis(
+    index=f"Ajuste con k={comparison_k}",
+    columns=f"Referencia con k={reference_k}",
+)
+
+# Mostramos en pantalla la tabla de contingencia.
+contingency
+```
+
+Cada fila describe uno de los cuatro grupos nuevos. El grupo de 226 cargas se conserva completo, mientras que 199 de las 201 cargas del grupo más pequeño vienen del grupo más numeroso de $k=3$. Si leemos sólo la fila de este perfil, parece casi puro respecto del ajuste anterior. Si leemos la primera columna, vemos que ese grupo anterior sí se repartió. Ahí está la diferencia entre mezclar y fragmentar que las dos métricas resumen.
+
+Reunamos los resultados en una figura. Arriba van las métricas internas y abajo, los acuerdos frente a $k=3$. Los cuatro puntajes acotados entre $0$ y $1$ comparten un panel; la información mutua tiene su propio eje. La expresamos en **nats** porque `mutual_info_score()` usa el logaritmo natural, y su escala no es la misma que la de la métrica V.
+
+```{python}
+#| label: fig-lloyd-mineralogy-clustering-scores
+#| fig-cap: "Evaluación de las particiones mineralógicas de Lloyd. Arriba se compara su geometría en las 16 características; abajo se mide cuánto cambia la asignación respecto de k=3. Las métricas de acuerdo no miden exactitud mineralógica."
+# Iniciamos la figura.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=2,
+    figsize=(9, 7),
+)
+
+silhouette_ax, dispersion_ax = axes[0]
+agreement_ax, information_ax = axes[1]
+internal_panels = (
+    (
+        silhouette_ax,
+        "silhouette",
+        "Silueta media",
+        "dodgerblue",
+        ".3f",
+    ),
+    (
+        dispersion_ax,
+        "calinski_harabasz",
+        "Índice de Calinski–Harabasz",
+        "firebrick",
+        ".0f",
+    ),
+)
+
+for ax_i, column_i, title_i, color_i, number_format_i in internal_panels:
+    values_i = internal_scores[column_i]
+    ax_i.plot(
+        values_i.index,
+        values_i,
+        color=color_i,
+        marker="o",
+        linewidth=2,
+    )
+
+    for k_j, value_j in values_i.items():
+        ax_i.annotate(
+            format(value_j, number_format_i),
+            (k_j, value_j),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            fontsize=10,
+        )
+
+    ax_i.set_title(
+        title_i,
+        loc="left",
+        fontsize=15,
+        fontweight="bold",
+        pad=10,
+    )
+    ax_i.set_xticks(internal_scores.index)
+    ax_i.set_ylim(0, values_i.max() * 1.18)
+
+agreement_styles = (
+    ("rand", "Rand", "#505050", "o"),
+    ("homogeneity", "Homogeneidad", "#0072B2", "s"),
+    ("completeness", "Completitud", "#D55E00", "^"),
+    ("v_measure", "Métrica V", "#7A3E9D", "D"),
+)
+for column_i, title_i, color_i, marker_i in agreement_styles:
+    agreement_ax.plot(
+        agreement_scores.index,
+        agreement_scores[column_i],
+        label=title_i,
+        color=color_i,
+        marker=marker_i,
+        linewidth=1.8,
+    )
+
+agreement_ax.set_title(
+    "Acuerdo con k=3",
+    loc="left",
+    fontsize=15,
+    fontweight="bold",
+    pad=10,
+)
+
+agreement_ax.set_ylim(0, 1.04)
+agreement_ax.legend(
+    loc="lower left",
+    ncol=2,
+    fontsize=9,
+    frameon=False,
+)
+
+information = agreement_scores["mutual_information"]
+information_ax.plot(
+    information.index,
+    information,
+    color="#007B69",
+    marker="o",
+    linewidth=2,
+)
+
+# Generamos las anotaciones para cada punto de información mutua.
+# También rotulamos cada punto con su valor correspondiente.
+for k_i, value_i in information.items():
+    information_ax.annotate(
+        f"{value_i:.3f}",
+        (k_i, value_i),
+        xytext=(0, 8),
+        textcoords="offset points",
+        ha="center",
+        fontsize=10,
+    )
+
+information_ax.set_title(
+    "Información mutua con k=3",
+    loc="left",
+    fontsize=15,
+    fontweight="bold",
+    pad=10,
+)
+
+information_ax.set_ylabel(
+    "Información mutua (nats)",
+    fontsize=13,
+    labelpad=10,
+)
+information_ax.set_ylim(0, information.max() * 1.18)
+
+for ax_i in axes[1]:
+    ax_i.set_xticks(agreement_scores.index)
+
+for ax_i in axes.flat:
+    ax_i.set_xlabel(
+        "Número de grupos, $k$",
+        fontsize=13,
+        labelpad=10,
+    )
+    ax_i.margins(x=0.12)
+    ax_i.grid(axis="x", visible=False)
+
+fig.subplots_adjust(
+    left=0.11,
+    right=0.97,
+    bottom=0.10,
+    top=0.93,
+    wspace=0.30,
+    hspace=0.50,
+)
+```
+
+La @fig-lloyd-mineralogy-clustering-scores nos permite separar dos conclusiones:
+
+- **Geometría del agrupamiento:** De $k=3$ a $k=4$, la silueta media sube de 0.419 a 0.452 y el índice de Calinski–Harabasz pasa de 1465 a 1484. La mejora no es uniforme: Con cuatro grupos hay un 3.28% de cargas con silueta negativa, frente a un 1.88% con tres. Y con cinco o seis grupos caen ambos puntajes internos, aunque la distorsión por carga sigue bajando y llega a 4.83 con seis. Que baje la distancia cuadrática media a los centroides no implica que los grupos queden mejor separados.
+- **Acuerdo con la partición de tres grupos:** El índice de Rand baja de 0.902 con $k=4$ a 0.770 con $k=6$: Se conserva una fracción menor de las decisiones de juntar o separar pares. La información mutua también baja, de 0.839 a 0.750 nats: Las nuevas asignaciones nos dicen menos sobre el grupo anterior. Con $k=4$, la homogeneidad de 0.943 y la completitud de 0.749 muestran que se fragmentan más los grupos anteriores de lo que se mezclan; la métrica V de 0.835 resume ese desequilibrio. Con $k=6$, la completitud cae a 0.491 y la métrica V a 0.620. Es menos acuerdo con el punto de partida, no evidencia de peor exactitud mineralógica.
+
+Si tuviéramos que llevar una de estas cuatro soluciones a una revisión con el equipo de planta, **partiríamos por $k=4$**. Las dos métricas internas la favorecen y el cuarto grupo tiene una diferencia mineralógica que merece examen, sin necesidad de multiplicar los perfiles hasta seis. Mantendríamos $k=3$ como alternativa si la prioridad es un resumen más simple o si esa diferencia no se sostiene en nuevas cargas. Ninguno de los puntajes nos dice si separar ese cuarto perfil cambia de manera relevante la molienda o la flotación: Esa es una pregunta para los datos de operación. ◼︎
+
+**Ejemplo 1.4 – Elección del número de grupos con un gráfico de silueta:** En el ejemplo (1.3) la silueta media favoreció a $k=4$. Pero ese promedio le da el mismo peso a cada carga de mineral, no a cada grupo: Un perfil muy numeroso puede subir el puntaje aun cuando otro quede mal separado. Antes de quedarnos con los cuatro perfiles, veamos cómo se distribuyen las siluetas dentro de cada grupo.
+
+Un gráfico de silueta apila las observaciones de un mismo grupo, una por fila, ordenadas por su coeficiente $s_i$. La longitud horizontal de cada fila indica el valor de esa silueta; las siluetas negativas se dibujan hacia la izquierda de cero. Juntas, las filas forman una banda. Su **altura** indica cuántas cargas tiene el grupo y su **contorno horizontal** deja ver cómo se distribuyen los coeficientes. Una banda alta no es necesariamente mejor: Sólo representa más cargas. El orden vertical dentro de ella no es temporal ni espacial.
+
+Conservaremos las asignaciones y los valores individuales del ejemplo anterior. En cada modelo, numeraremos los grupos de mayor a menor tamaño, tal como hicimos en el *embedding*. Usar la misma numeración y los mismos colores ayuda a reconocer un grupo en las dos figuras **para un mismo valor de $k$**; no significa que se trate del mismo grupo al pasar de un panel a otro.
+
+```{python}
+silhouette_bands = {}
+
+for k_i, model_i in models.items():
+    assignments_i = model_i.labels_
+    group_sizes_i = np.bincount(assignments_i, minlength=k_i)
+    groups_by_size_i = np.argsort(-group_sizes_i, kind="stable")
+    silhouette_bands[k_i] = [
+        np.sort(silhouettes_by_k[k_i][assignments_i == group_j])
+        for group_j in groups_by_size_i
+    ]
+```
+
+Con `np.sort()` sólo ordenamos los coeficientes dentro de cada grupo. No movemos las cargas de un grupo a otro ni calculamos distancias nuevas. Luego usamos `fill_betweenx()` para dibujar las bandas desde cero hasta cada coeficiente. En los cuatro paneles, una altura dada representa el mismo número de cargas y el eje horizontal usa la misma escala. Añadimos una línea vertical en cero y otra, discontinua, en la media de cada solución.
+
+```{python}
+#| label: fig-lloyd-mineralogy-silhouette
+#| fig-cap: "Gráficos de silueta para los cuatro agrupamientos mineralógicos. Cada banda muestra los coeficientes ordenados de un grupo; su altura representa el número de cargas, indicado entre paréntesis. La línea sólida marca cero y la discontinua, la silueta media de todas las cargas del panel."
+# Iniciamos la figura.
+fig, axes = plt.subplots(2, 2, figsize=(9, 7.5), sharex=True)
+
+band_gap = 44
+panel_height = X.shape[0] + band_gap * (max(cluster_counts) + 1)
+left_limit = np.floor(
+    10 * min(values_i.min() for values_i in silhouettes_by_k.values())
+) / 10
+
+for ax_i, k_i in zip(axes.flat, cluster_counts):
+    y_start_i = band_gap
+    mean_i = internal_scores.loc[k_i, "silhouette"]
+    tick_positions_i = []
+    tick_labels_i = []
+
+    for j, band_j in enumerate(silhouette_bands[k_i], start=1):
+        y_stop_ij = y_start_i + band_j.size
+        edges_ij = np.arange(y_start_i, y_stop_ij + 1)
+        ax_i.fill_betweenx(
+            edges_ij,
+            0,
+            np.r_[band_j, band_j[-1]],
+            step="post",
+            color=colors[j - 1],
+            alpha=0.8,
+            linewidth=0,
+        )
+        tick_positions_i.append((y_start_i + y_stop_ij) / 2)
+        tick_labels_i.append(f"G{j} ({band_j.size})")
+        y_start_i = y_stop_ij + band_gap
+
+    ax_i.axvline(0, color="#505050", linewidth=0.9)
+    ax_i.axvline(mean_i, color="#152536", linestyle="--", linewidth=1.5)
+
+    # Rotulamos los grupos en el eje y.
+    ax_i.set_title(
+        rf"$k={k_i}$",
+        loc="left",
+        fontsize=15,
+        fontweight="bold",
+        pad=10,
+    )
+
+    ax_i.set_title(
+        f"Media: {mean_i:.3f}",
+        loc="right",
+        fontsize=13,
+        pad=10,
+    )
+
+    ax_i.set_yticks(tick_positions_i, tick_labels_i, fontsize=9)
+    ax_i.set_ylim(panel_height, 0)
+    ax_i.set_xlim(left_limit, 1)
+    ax_i.tick_params(axis="x", labelbottom=True)
+    ax_i.grid(axis="y", visible=False)
+
+fig.supxlabel("Coeficiente de silueta por carga", y=0.03, fontsize=13)
+fig.subplots_adjust(
+    left=0.12,
+    right=0.97,
+    bottom=0.11,
+    top=0.93,
+    wspace=0.42,
+    hspace=0.30,
+)
+```
+
+La @fig-lloyd-mineralogy-silhouette muestra por qué no conviene elegir sólo mirando la línea discontinua:
+
+- **Con tres grupos**, el de 226 cargas tiene siluetas altas y se conserva al agregar centroides. El grupo más numeroso tiene una media de $0.442$, mientras que el segundo concentra las 47 siluetas negativas del ajuste.
+- **Con cuatro grupos**, la media global sube a $0.452$. El grupo más numeroso queda mejor separado en promedio ($0.534$) y aparece el perfil de 201 cargas que distinguimos por su mayor contenido de esmectita y calcosina. Ese perfil tiene una silueta media de $0.375$ y sólo 7 cargas con silueta negativa. No es el grupo mejor separado, pero la mayoría de sus cargas queda más cerca de su propio grupo que de la mejor alternativa, en promedio. El punto débil es el grupo de 759 cargas: Toda su banda queda por debajo de la media global y 75 cargas cruzan a la izquierda de cero.
+- **Con cinco o seis grupos**, la media baja a $0.393$ y $0.363$, respectivamente. Con seis aparece una banda de 148 cargas cuya media es apenas $0.080$: 47 de ellas quedan a la izquierda de cero. Aquí, agregar centroides reduce la distorsión, pero también deja un grupo para el que la asignación es poco clara.
+
+Entre los valores probados, **elegiríamos $k=4$**. La figura confirma la mejora global, muestra dónde no se sostiene y explica por qué no seguiríamos hasta $k=6$ sólo para reducir la distorsión. Para llevar la decisión a planta, revisaría primero las cargas con silueta negativa del grupo de 759 y comprobaría si el perfil de 201 cargas sigue apareciendo en un período distinto. El gráfico nos dice por dónde empezar esa revisión; no reemplaza la comprobación operacional.
+
+Queda una pregunta: Si dejamos $k=4$ fijo y cambiamos sólo los puntos de partida, ¿conservamos las mismas fronteras? Para verlo, volvamos al corte de Voronoi del ejemplo (1.2). Allí cambiábamos el número de centroides. Acá compararemos tres formas de ubicar **los mismos cuatro centros**: Elegir cuatro cargas al azar, favorecer cargas alejadas de los centros ya escogidos (la idea de $k$-medias++) y repartir los centros usando la primera componente principal. En ese último caso ordenamos las cargas sobre la dirección de mayor variación, dividimos el orden en cuatro tramos y usamos la media de cada tramo en las 16 variables. Más adelante veremos cómo funcionan estas reglas y cuándo pueden fallar.
+
+```{python}
+from sklearn.cluster import kmeans_plusplus
+from sklearn.metrics import pairwise_distances_argmin
+```
+
+`kmeans_plusplus()` devuelve los centros que propone $k$-medias++ **antes** de ejecutar Lloyd. Por su parte, `pairwise_distances_argmin()` devuelve el índice del centro más cercano a cada punto de un conjunto. Usaremos la primera función para guardar explícitamente la partida y la segunda para dibujar las fronteras con las posiciones de la malla en las 16 dimensiones. Así podemos dibujar la celda de cada centro aunque todavía no hayamos ajustado el modelo.
+
+```{python}
+chosen_k = 4
+preview_seed = 1
+random_rows = np.random.default_rng(preview_seed).choice(
+    X.shape[0], size=chosen_k, replace=False
+)
+plus_centers, _ = kmeans_plusplus(X, n_clusters=chosen_k, random_state=preview_seed)
+
+seed_pca = PCA(n_components=1, svd_solver="full")
+first_component = seed_pca.fit_transform(X).ravel()
+pca_blocks = np.array_split(np.argsort(first_component, kind="stable"), chosen_k)
+pca_centers = np.vstack([X[block_i].mean(axis=0) for block_i in pca_blocks])
+
+voronoi_initial_centers = {
+    "Aleatoria": X[random_rows],
+    "k-medias++": plus_centers,
+    "PCA": pca_centers,
+}
+
+voronoi_final_centers = {}
+for method_i, centers_i in voronoi_initial_centers.items():
+    fitted_i = KMeans(
+        n_clusters=chosen_k, init=centers_i, n_init=1, algorithm="lloyd",
+        random_state=preview_seed,
+    ).fit(X)
+    voronoi_final_centers[method_i] = fitted_i.cluster_centers_
+```
+
+Reutilizaremos la misma malla y el mismo corte del ejemplo (1.2). No volvemos a elegir un plano más favorable para cada arranque. La primera fila muestra las fronteras de los centros sin ajustar; la segunda, aquellas a las que llegó Lloyd. Los colores permiten seguir el índice de cada centro dentro de una columna, pero no identifican el mismo grupo entre estrategias.
+
+```{python}
+#| label: fig-lloyd-voronoi-initializations
+#| fig-cap: "Cortes de Voronoi con cuatro centros. Cada columna muestra una estrategia; la fila superior corresponde a los centros iniciales y la inferior a los ajustados por Lloyd. Todos los paneles muestran el mismo corte del espacio de 16 características. Los colores identifican centros dentro de cada estrategia; el área visible no representa el número de cargas."
+fig, axes = plt.subplots(2, 3, figsize=(9, 5), sharex=True, sharey=True)
+
+voronoi_cmap = ListedColormap(colors[:chosen_k])
+stages = (("Al iniciar", voronoi_initial_centers), ("Tras Lloyd", voronoi_final_centers))
+
+for i, (stage_i, centers_i) in enumerate(stages):
+    for j, (method_j, positions_ij) in enumerate(centers_i.items()):
+        ax_ij = axes[i, j]
+        cells_ij = pairwise_distances_argmin(slice_points, positions_ij).reshape(s_1.shape)
+        ax_ij.pcolormesh(
+            s_1, s_2, cells_ij,
+            cmap=voronoi_cmap, vmin=-0.5, vmax=chosen_k - 0.5,
+            shading="nearest", alpha=0.43,
+        )
+        for k in range(chosen_k):
+            region_ijk = cells_ij == k
+            if region_ijk.any() and not region_ijk.all():
+                ax_ij.contour(
+                    s_1, s_2, region_ijk.astype(int), levels=[0.5],
+                    colors="#475569", linewidths=0.65,
+                )
+        ax_ij.set_aspect("equal", adjustable="box")
+        ax_ij.set_xlim(lower[0], upper[0])
+        ax_ij.set_ylim(lower[1], upper[1])
+        ax_ij.grid(False)
+        if i == 0:
+            ax_ij.set_title(
+                method_j,
+                loc="left",
+                fontsize=14,
+                fontweight="bold",
+                pad=10,
+            )
+        if j == 0:
+            ax_ij.set_ylabel(stage_i)
+
+fig.supxlabel("Coordenada del corte $s_1$", y=0.035, fontsize=13)
+fig.supylabel("Coordenada del corte $s_2$", x=0.025, fontsize=13)
+fig.subplots_adjust(left=0.14, right=0.98, bottom=0.13, top=0.89, wspace=0.17, hspace=0.15)
+```
+
+En la @fig-lloyd-voronoi-initializations, las tres partidas colocan las fronteras en lugares distintos y las diferencias no desaparecen al ajustar. Con la semilla que mostramos, la partida de $k$-medias++ terminó con una distorsión por carga de $5.777$, frente a $7.258$ para la aleatoria y $6.814$ para PCA. Es una comparación de **una corrida por estrategia**, no un veredicto. En particular, que el corte muestre celdas de tamaño parecido no significa que los perfiles estén mejor separados ni que contengan las mismas cantidades de mineral. En el ejemplo (1.5) repetiremos las partidas aleatorias para ver cuánto se sostiene esa diferencia. ◼︎
+
+## Estrategias de inicialización
+
+Fijar $k$ no fija el resultado de $k$-medias. El algoritmo de Lloyd alterna asignaciones y actualizaciones hasta estabilizarse, pero lo hace a partir de los centroides que le entreguemos. Si dos de ellos parten cerca y ninguno empieza en una región menos poblada, las primeras asignaciones pueden favorecer una división distinta de la que encontraríamos con otra partida. Cada actualización reduce o mantiene la distorsión, pero el algoritmo no puede contar con que esa mejora local lo lleve al mínimo global.
+
+Conviene separar dos decisiones: **Cómo elegimos** las filas de $\mathbf{C}^{(0)}$ y **cuántas veces repetimos** el ajuste. En `KMeans` de <strong><font color="darkmagenta">Scikit-Learn</font></strong>, la primera decisión corresponde al parámetro `init` y la segunda a `n_init`. Las tres estrategias que veremos cambian sólo la partida; después se puede usar el mismo algoritmo de Lloyd con `algorithm="lloyd"`.
+
+### Inicialización aleatoria
+
+Éste es el punto de partida que usamos en el [algoritmo (1.1)](#alg-k-medias-lloyd). Elegimos $k$ filas de $\mathbf{X}$ de manera uniforme y sin reemplazo. Cada fila seleccionada se convierte en uno de los $k$ centroides iniciales. No exigimos que todas las coordenadas sean distintas: Dos filas con índices diferentes pueden contener exactamente las mismas mediciones.
+
+La ventaja es su sencillez; la desventaja es que partir en un lugar **probable** no siempre significa partir en un lugar **útil**. Si una familia de mineral tiene $r$ de las $m$ cargas, la probabilidad de no elegir ninguna de ellas inicialmente es
+
+::: {.eq-scroll}
+$$
+P(\text{ninguna semilla en la familia}) = \frac{\binom{m-r}{k}}{\binom{m}{k}}
+\tag{1.29}
+$$
+:::
+
+El denominador cuenta todas las selecciones posibles de $k$ filas. El numerador cuenta sólo las que toman sus $k$ filas de fuera de la familia, siempre que queden suficientes para hacerlo; en caso contrario, esa probabilidad es cero. Omitir una familia al partir no implica que el algoritmo no pueda recuperarla después. El problema es que el muestreo le da más oportunidades de poner varios centros en una zona numerosa que de representar un perfil poco frecuente.
+
+En <strong><font color="darkmagenta">Scikit-Learn</font></strong> usamos `init="random"`. Si fijamos `n_init` en un entero mayor que uno, `KMeans` repite la inicialización y el ajuste, y conserva la menor inercia final. `random_state` permite reproducir la secuencia de sorteos. Si queremos medir la variabilidad entre partidas, conviene hacer varios ajustes separados con `n_init=1`; de lo contrario, sólo vemos el resultado que sobrevivió a la selección.
+
+### Algoritmo de $k$-medias++
+
+Podemos conservar el azar sin tratar a todas las filas por igual **después** de haber elegido un centro. Imaginemos que ya ubicamos un centroide en una nube grande: Otra carga de esa misma nube probablemente tenga cerca el centro recién elegido. En cambio, una carga de una nube todavía sin representar queda lejos de todos los centros disponibles. El algoritmo de $k$-medias++ usa esa diferencia para decidir dónde conviene buscar el siguiente centroide.
+
+Para la formulación original de [Arthur y Vassilvitskii (2007)](https://theory.stanford.edu/~sergei/papers/kMeansPP-soda.pdf), la secuencia es la siguiente:
+
+1. **Elegir el primer centroide:** Seleccionamos una fila de $\mathbf{X}$ uniformemente al azar.
+2. **Medir qué falta por cubrir:** Si ya tenemos $q$ centroides, calculamos para cada carga su distancia $D_i$ al centro más cercano de los $q$ disponibles.
+3. **Sortear el siguiente centroide:** Las cargas con mayor $D_i$ reciben más probabilidad. Usamos la distancia al cuadrado, en coherencia con la contribución de cada observación a la distorsión de la ecuación (1.1).
+4. **Actualizar y repetir:** Incorporamos el centro elegido, reajustamos las distancias al centro más cercano y volvemos a sortear hasta tener $k$ centros. Recién ahí comenzamos las iteraciones de Lloyd.
+
+Si la suma de distancias cuadráticas es positiva, las reglas de los pasos 2 y 3 se escriben como
+
+::: {.eq-scroll}
+$$
+D_i = \min_{1\leq j\leq q}\left\Vert\mathbf{x}_i-\boldsymbol{\mu}^{(0)}_j\right\Vert_2
+\quad ;\quad
+P(\mathbf{x}_i\ \text{se elige en el siguiente sorteo}) =
+\frac{D_i^2}{\sum_{\ell=1}^{m}D_\ell^2}
+\tag{1.30}
+$$
+:::
+
+Si la suma es cero, todos los puntos ya coinciden con algún centro escogido, así que no quedan coordenadas distintas por cubrir. En los demás casos, la regla favorece a las observaciones alejadas **sin imponer** que el nuevo centro sea siempre el más lejano. Si una carga está al doble de distancia de su centro más cercano que otra del suyo, recibe cuatro veces el peso en el sorteo. Eso ayuda a cubrir regiones desatendidas, pero también explica por qué un valor atípico muy alejado puede atraer una semilla.
+
+Hay una diferencia teórica importante con el muestreo uniforme. Si $J^{(0)}$ es la distorsión después de elegir los $k$ centros y asignar cada carga al más cercano, y $J^\star$ es el mínimo global del problema (1.3), Arthur y Vassilvitskii demostraron para el sorteo original que
+
+::: {.eq-scroll}
+$$
+\mathbb{E}\!\left[J^{(0)}\right] \leq 8(\log k+2)J^\star
+\tag{1.31}
+$$
+:::
+
+Aquí el logaritmo es natural y la esperanza se toma sobre las partidas aleatorias. La cota controla el **promedio** de la distorsión inicial en relación con el óptimo; no promete que cada partida sea buena ni que Lloyd encuentre ese óptimo.
+
+En <strong><font color="darkmagenta">Scikit-Learn</font></strong> usamos `init="k-means++"`. La implementación es una variante voraz: En cada paso considera varios candidatos obtenidos mediante el sorteo y se queda con el que deja menor distorsión provisional. La ecuación (1.30) describe la propuesta de candidatos, no la probabilidad final con que la variante de la librería escoge entre ellos. No hay que introducir ninguna rutina adicional para usarla; de hecho, es el valor por defecto de `init`.
+
+### Inicialización basada en análisis de componentes principales
+
+En vez de sortear filas, podemos preguntarnos si hay una dirección de la nube que ayude a repartir las semillas. En el [apunte de análisis de componentes principales](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/analisis-de-componentes-principales/) vimos que la primera componente identifica la dirección de mayor variabilidad de los datos centrados. Si los perfiles se ordenan aproximadamente a lo largo de esa dirección, podríamos usarla para distribuir los centros iniciales.
+
+No existe una única inicialización por PCA. Aquí usaremos una regla concreta: **Ordenar por la primera componente, dividir en $k$ tramos de tamaños tan parecidos como sea posible y promediar las cargas de cada tramo en el espacio original del ajuste**. Sea $\overline{\mathbf{x}}$ la media de las cargas, $\mathbf{b}_1$ el vector unitario de la primera componente y $S_j^{(0)}$ el conjunto de índices que quedó en el tramo $j$ después de ordenar. La coordenada para ordenar y el centro para iniciar se calculan como
+
+::: {.eq-scroll}
+$$
+z_{i1}=\mathbf{b}_1^\top(\mathbf{x}_i-\overline{\mathbf{x}})
+\quad ;\quad
+\boldsymbol{\mu}^{(0)}_j=\frac{1}{|S_j^{(0)}|}\sum_{i\in S_j^{(0)}}\mathbf{x}_i
+\tag{1.32}
+$$
+:::
+
+Aquí el PCA se ajusta sobre la misma matriz preprocesada $\mathbf{X}$ que usamos para agrupar. Sólo utilizamos $z_{i1}$ para decidir el orden de las cargas. El centroide sigue siendo un vector en $\mathbb{R}^n$: Promediamos las $n$ características de los miembros del tramo, no sus coordenadas proyectadas. Por la misma razón, no pasamos el vector de la componente como si fuera un centroide. El vector $\mathbf{b}_1$ describe una **dirección**; necesitamos $k$ **posiciones** desde las que Lloyd pueda empezar.
+
+En <strong><font color="darkmagenta">Scikit-Learn</font></strong> construimos la coordenada con `PCA(n_components=1)` y pasamos a `KMeans` un arreglo `pca_centers` de tamaño $(k,n)$, usando `init=pca_centers` y `n_init=1`. A diferencia de los otros dos casos, no hay una opción `init="pca"`. Repetir el ajuste con el mismo arreglo no explora posiciones iniciales nuevas. La contrapartida de una partida reproducible es que la dirección que explica más varianza no tiene por qué ser la que mejor separa los perfiles. Un grupo pequeño puede quedar mezclado desde el inicio si su rasgo distintivo apenas se refleja en la primera componente.
+
+**Ejemplo 1.5 – ¿Cuánto importa el punto de partida en los perfiles de mineral?:** Volvamos a las mismas 2500 cargas y 16 variables del ejemplo (1.2). Fijaremos $k=4$, que fue el candidato que favoreció la silueta en el ejemplo (1.4). Así cambiamos sólo las posiciones iniciales. Para las dos estrategias aleatorias haremos 32 ajustes por separado, cada uno con una semilla distinta. La regla de PCA entrega un solo conjunto de centroides, así que la evaluaremos una sola vez. Todas las corridas usarán Lloyd y el mismo criterio de detención.
+
+Reutilizaremos `pca_centers`, el arreglo de cuatro filas y 16 columnas que construimos para la @fig-lloyd-voronoi-initializations. En ese cálculo, `np.argsort()` devuelve los índices que ordenarían las cargas por su primera coordenada, sin mover las filas de `X`. Luego `np.array_split()` parte esos índices en cuatro tramos de 625 cargas. Para las partidas aleatorias, en cambio, pediremos a `KMeans` que escoja los centros en cada corrida. Guardaremos todos los ajustes, no sólo el mejor, para comparar la distorsión por carga y el número de iteraciones.
+
+```{python}
+initializations = {
+    "Aleatoria": "random",
+    "k-medias++": "k-means++",
+    "PCA": pca_centers,
+}
+
+initialization_records = []
+best_initialization_models = {}
+
+for method_i, initialization_i in initializations.items():
+    seeds_i = range(32) if isinstance(initialization_i, str) else (0,)
+    fits_i = []
+
+    for seed_j in seeds_i:
+        fit_ij = KMeans(
+            n_clusters=chosen_k,
+            init=initialization_i,
+            n_init=1,
+            algorithm="lloyd",
+            random_state=seed_j,
+        ).fit(X)
+        fits_i.append(fit_ij)
+        initialization_records.append(
+            {
+                "strategy": method_i,
+                "distortion": fit_ij.inertia_ / X.shape[0],
+                "iterations": fit_ij.n_iter_,
+            }
+        )
+
+    best_initialization_models[method_i] = min(fits_i, key=lambda fit: fit.inertia_)
+
+initialization_runs = pd.DataFrame(initialization_records)
+```
+
+Seleccionamos la mejor corrida **por inercia**, tal como hace `KMeans` al comparar varias partidas. En cambio, la silueta de esa corrida la calculamos después, para ver si una menor inercia vino acompañada de mejor separación. `n_iter_` cuenta iteraciones de Lloyd: No incluye el trabajo de sortear los centros ni el de ajustar PCA, y por eso no equivale al tiempo de ejecución total.
+
+```{python}
+initialization_summary = (
+    initialization_runs.groupby("strategy", sort=False)
+    .agg(
+        runs=("distortion", "size"),
+        best_distortion=("distortion", "min"),
+        median_distortion=("distortion", "median"),
+        worst_distortion=("distortion", "max"),
+        median_iterations=("iterations", "median"),
+    )
+    .assign(
+        best_fit_silhouette=pd.Series(
+            {
+                method_i: silhouette_samples(X, model_i.labels_).mean()
+                for method_i, model_i in best_initialization_models.items()
+            }
+        )
+    )
+    .rename(
+        columns={
+            "runs": "Corridas",
+            "best_distortion": "J/m mínimo",
+            "median_distortion": "J/m mediano",
+            "worst_distortion": "J/m máximo",
+            "median_iterations": "Mediana de iteraciones",
+            "best_fit_silhouette": "Silueta del mejor ajuste",
+        }
+    )
+    .rename_axis("Inicialización")
+)
+
+initialization_summary.round(3)
+```
+
+La tabla resume la comparación, pero una mediana no nos dice si las corridas se concentran alrededor de ella o si terminan en soluciones bien distintas. En cada panel dibujaremos un punto por corrida. Separamos un poco los puntos en el eje horizontal para distinguir ajustes con resultados casi iguales; ese desplazamiento no representa una variable. Para las estrategias con varias corridas, un trazo horizontal marca la mediana.
+
+```{python}
+#| label: fig-lloyd-mineralogy-initialization
+#| fig-cap: "Distorsión final por carga e iteraciones de Lloyd para tres estrategias de inicialización con k=4. Cada punto representa una corrida y los trazos horizontales muestran las medianas de las estrategias aleatorias. La inicialización por PCA produce un único conjunto de centros para estos datos."
+fig, axes = plt.subplots(2, 1, figsize=(9, 6.3), sharex=True)
+
+strategy_names = list(initializations)
+strategy_colors = sns.color_palette("colorblind", n_colors=len(strategy_names))
+panels = (
+    ("distortion", "Distorsión final por carga", "$J/m$"),
+    ("iterations", "Iteraciones hasta la convergencia", "Iteraciones de Lloyd"),
+)
+
+for ax_i, (metric_i, title_i, ylabel_i) in zip(axes, panels):
+    for j, method_j in enumerate(strategy_names):
+        values_ij = initialization_runs.loc[
+            initialization_runs["strategy"] == method_j, metric_i
+        ]
+        if len(values_ij) > 1:
+            offsets_ij = np.linspace(-0.22, 0.22, len(values_ij))
+            ax_i.scatter(
+                j + offsets_ij, values_ij,
+                color=strategy_colors[j], s=46, alpha=0.75, linewidths=0,
+            )
+            ax_i.hlines(
+                values_ij.median(), j - 0.28, j + 0.28,
+                color="#202D38", linewidth=2.3, zorder=3,
+            )
+        else:
+            ax_i.scatter(j, values_ij.iloc[0], color=strategy_colors[j], s=72, marker="D")
+
+    ax_i.set_title(
+        title_i,
+        loc="left",
+        fontweight="bold",
+        fontsize=14,
+        pad=10,
+    )
+    ax_i.set_ylabel(ylabel_i, fontsize=12, labelpad=10)
+    ax_i.grid(axis="x", visible=False)
+    ax_i.margins(y=0.13)
+
+axes[-1].set_xticks(range(len(strategy_names)), strategy_names)
+axes[-1].set_xlim(-0.5, len(strategy_names) - 0.5)
+fig.subplots_adjust(left=0.13, right=0.98, top=0.93, bottom=0.09, hspace=0.32)
+```
+
+La @fig-lloyd-mineralogy-initialization muestra dos bandas de distorsión bien separadas en las partidas aleatorias. Ambas estrategias alcanzan el mismo mejor resultado ($J/m=5.777$, con silueta $0.452$), pero también hay corridas que terminan por encima de $6.8$. En esta serie, 22 partidas aleatorias y 21 de $k$-medias++ quedaron en la banda inferior ($J/m<6$). No vemos una ventaja clara de $k$-medias++ en la calidad final de **esta muestra de partidas**. Sí vemos que su mediana de iteraciones fue menor: 7 frente a 9. Una corrida corta puede terminar en una solución peor, así que conviene mirar ambos paneles antes de sacar conclusiones.
+
+La partida por PCA llega a $J/m=6.814$ en 11 iteraciones, con silueta $0.263$. Aunque la primera componente explica cerca del $36$ % de la varianza, ordenar las cargas por ella no separa bien el perfil minoritario: 181 de las 201 cargas de ese perfil quedaron en el mismo tramo inicial de 625, junto con 444 de otros perfiles. Tras el ajuste, 199 de esas mismas 201 cargas terminan en el grupo más numeroso de la solución por PCA. La partida fue reproducible, pero en este caso no ayudó a recuperar el perfil que queríamos examinar.
+
+Para este ejercicio mantendríamos $k=4$ y partiríamos por $k$-medias++ con varios reinicios. Alcanzó la misma mejor solución que el arranque uniforme con menos iteraciones en la corrida mediana. Conservaríamos el mejor resultado observado y revisaríamos después su silueta y su interpretación mineralógica. La comparación no declara que una estrategia sea mejor en general; sí muestra el costo de confiar en una sola partida, incluso cuando su construcción parece razonable. ◼︎
+
+## Algoritmo por "mini-lotes"
+
+Hasta ahora intentamos partir mejor eligiendo los centros con más cuidado. Podemos intervenir en otro lugar: En cuánto trabajo hacemos **después** de elegirlos. En Lloyd, cada ronda debe comparar las $m$ observaciones con los $k$ centroides antes de volver a moverlos. Si tenemos años de cargas registradas o si llegan registros nuevos con frecuencia, vale la pena preguntarnos si necesitamos revisar todo el historial para dar cada paso.
+
+::: {.callout-important}
+## Fuente principal de esta sección
+
+La actualización por mini-lotes se basa en [*Web-Scale K-Means Clustering* de D. Sculley (2010)](https://doi.org/10.1145/1772690.1772862). La idea también se conecta con el [apunte de optimización aplicada al aprendizaje automático](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-aplicada-al-aprendizaje-automatico/): Allí usamos subconjuntos de observaciones para abaratar cada actualización. Acá los usamos para actualizar centroides.
+:::
+
+Un **mini-lote** es una colección pequeña de cargas que usamos para una actualización. Denotemos por $b$ su tamaño y por $\mathcal{B}^{(t)}$ la colección de $b$ índices sorteados en el paso $t$. El sorteo puede hacerse con reemplazo: Una carga elegida dos veces cuenta dos veces en el mini-lote. A cada carga sorteada le asignamos el centro más cercano, usando los centros actuales $\boldsymbol{\mu}_j^{(t)}$. Hasta aquí, la regla de asignación de Lloyd no cambió; lo que cambió es a cuántas cargas se la aplicamos.
+
+Para actualizar un centroide, no queremos reemplazarlo sin más por la media de las pocas cargas que le tocaron esta vez. Eso haría que un solo mini-lote pudiera borrar el trabajo anterior. Guardamos entonces $N_j^{(t)}$, el número acumulado de asignaciones que recibió el centro $j$ antes de procesar el lote. Llamemos $\mathcal{B}_j^{(t)}$ a las ocurrencias del mini-lote asignadas a $j$ y $b_j^{(t)}$ a su número. Si $b_j^{(t)}>0$, usamos su media $\overline{\mathbf{x}}_{\mathcal{B}_j^{(t)}}$ para actualizar el centro:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+N_j^{(t+1)} &= N_j^{(t)}+b_j^{(t)}\\
+\boldsymbol{\mu}_j^{(t+1)}
+&=\frac{N_j^{(t)}\boldsymbol{\mu}_j^{(t)}
++b_j^{(t)}\overline{\mathbf{x}}_{\mathcal{B}_j^{(t)}}}{N_j^{(t+1)}}
+\end{aligned}
+\tag{1.33}
+$$
+:::
+
+Si no recibió cargas, conservamos el centro y su contador. Al comenzar, $N_j^{(0)}=0$: Los centros iniciales sirven para asignar el primer lote, pero no cuentan como observaciones. Por ejemplo, si un centro ya representaba 90 asignaciones y recibe 10 más, la media del lote tiene un peso de $10/100=0.10$. A medida que acumula asignaciones, un lote del mismo tamaño lo mueve menos.
+
+Esta media acumula asignaciones **hechas en distintos momentos**. Una carga que se incorporó cuando un centro estaba en otra posición no se vuelve a reasignar cada vez que éste se mueve. Por eso no vale el argumento de descenso de Lloyd para la distorsión sobre toda $\mathbf{X}$: Un paso puede mejorar el ajuste a su mini-lote y empeorarlo para el resto. El beneficio es que comparar $b$ cargas con sus $k$ centroides cuesta $O(bkn)$ por paso, en vez de $O(mkn)$ por ronda de Lloyd. Eso ahorra trabajo **por actualización**, no garantiza un menor tiempo total: Podemos necesitar más pasos y, en una muestra chica, el sorteo y la administración de cada lote pueden costar más que recorrer toda la matriz.
+
+### Implementación en <strong><font color="darkmagenta">Scikit-Learn</font></strong>
+
+La clase `MiniBatchKMeans` vive en `sklearn.cluster` y sigue la misma interfaz de ajuste y predicción que `KMeans`. Usamos `fit()` para ajustar los centros y `predict()` para asignar cargas a los centros obtenidos. La diferencia está en lo que sucede dentro de `fit()`. Estos parámetros permiten controlarlo:
+
+- `batch_size`: Número de cargas que se usan en cada mini-lote. Un tamaño pequeño abarata cada paso, pero las cargas del lote pueden representar peor la composición del registro. Un lote más grande hace lo contrario.
+- `init` y `n_init`: Podemos pasar una estrategia o un arreglo de centros. Cuando prueba varias inicializaciones, `MiniBatchKMeans` elige la mejor partida según la inercia de inicialización y luego hace **un solo ajuste por mini-lotes**. No debemos interpretar `n_init` como el número de ajustes completos al igual que en `KMeans`.
+- `max_no_improvement`: Número de lotes consecutivos sin mejora de la inercia **suavizada**, es decir, de un promedio que pondera los valores recientes para no detenerse por lo que ocurra en un lote aislado. `max_iter` acota el trabajo en recorridos equivalentes de la matriz, no en cantidad de lotes. Para contar lotes procesados consultamos `n_steps_`.
+- `reassignment_ratio`: Controla la posibilidad de reubicar centros con pocas asignaciones. Usaremos cero en la comparación para que un centro no cambie de lugar por ese mecanismo.
+- `compute_labels`: Al dejarlo en `True`, el ajuste recorre todos los datos al final para calcular `labels_` e `inertia_`. Si lo desactivamos, la inercia informada se estima a partir de los lotes. Para comparar con Lloyd necesitamos la distorsión calculada sobre las mismas cargas, así que incluiremos ese último recorrido en el cronómetro.
+
+**Ejemplo 1.6 – Cuándo compensa agrupar por mini-lotes:** Comparemos el tiempo que necesitan Lloyd y $k$-medias por mini-lotes para encontrar cuatro perfiles. Usaremos dos tamaños del mismo registro: La muestra de 2500 cargas del ejemplo (1.2) y las 14537 cargas del registro completo. Aplicaremos al registro completo la misma transformación logarítmica, el mismo escalamiento y el mismo imputador ajustado en el ejemplo anterior. Eso mantiene las unidades del espacio de características y nos permite reutilizar exactamente los mismos centroides iniciales en las dos matrices.
+
+```{python}
+from time import perf_counter
+
+from sklearn.cluster import MiniBatchKMeans
+from threadpoolctl import threadpool_limits
+```
+
+`perf_counter()` nos da un reloj apropiado para medir el tiempo transcurrido entre dos puntos de un programa. `threadpool_limits()` limita los hilos que usan las rutinas numéricas subyacentes. Fijaremos un hilo para que la comparación describa el efecto del algoritmo en ese escenario, sin que un método aproveche más paralelismo que el otro. La preparación de los datos y la selección de los centros quedan fuera de la medición.
+
+```{python}
+full_mineralogy = (
+    mineralogy_log[features]
+    .apply(pd.to_numeric, errors="coerce")
+    .dropna(how="all")
+    .clip(lower=0)
+)
+X_full = mineralogy_imputer.transform(
+    mineralogy_scaler.transform(np.log1p(full_mineralogy))
+)
+
+benchmark_datasets = {"Muestra": X, "Registro completo": X_full}
+benchmark_centers, _ = kmeans_plusplus(X, n_clusters=chosen_k, random_state=0)
+batch_options = {"Lloyd": None, "Mini-lotes (128)": 128, "Mini-lotes (512)": 512}
+```
+
+El mismo arreglo `benchmark_centers` será nuestro punto de partida en todas las corridas. Usamos un constructor auxiliar para que los parámetros comunes no se dupliquen y quede a la vista qué cambia entre métodos.
+
+```{python}
+def make_cluster_estimator(initial_centers, batch_size, seed):
+    common_params = {
+        "n_clusters": initial_centers.shape[0],
+        "init": initial_centers,
+        "n_init": 1,
+        "max_iter": 100,
+        "random_state": seed,
+    }
+    if batch_size is None:
+        return KMeans(algorithm="lloyd", **common_params)
+    return MiniBatchKMeans(
+        batch_size=batch_size,
+        compute_labels=True,
+        reassignment_ratio=0.0,
+        max_no_improvement=10,
+        **common_params,
+    )
+```
+
+Dejamos que cada método use su propio criterio de detención dentro de ese presupuesto: Lloyd revisa la estabilidad de las asignaciones o de los centros; mini-lotes puede detenerse cuando su inercia suavizada deja de mejorar. No comparamos una ronda con un lote. Comparamos el tiempo de `fit()` y la distorsión de las soluciones devueltas. Hacemos una corrida de calentamiento por configuración, luego 12 mediciones y rotamos el orden de los métodos entre repeticiones. Así reducimos la influencia de la primera llamada o de medir siempre un método antes de otro.
+
+```{python}
+repetitions = 12
+method_options = tuple(batch_options.items())
+benchmark_records = []
+
+with threadpool_limits(limits=1):
+    for dataset_i, data_i in benchmark_datasets.items():
+        for batch_size_j in batch_options.values():
+            make_cluster_estimator(benchmark_centers, batch_size_j, seed=0).fit(data_i)
+
+        for j in range(repetitions):
+            offset_j = j % len(method_options)
+            ordered_options_j = method_options[offset_j:] + method_options[:offset_j]
+
+            for method_k, batch_size_k in ordered_options_j:
+                estimator_jk = make_cluster_estimator(benchmark_centers, batch_size_k, seed=j)
+                start_time_ijk = perf_counter()
+                estimator_jk.fit(data_i)
+                elapsed_ms_ijk = 1000 * (perf_counter() - start_time_ijk)
+                benchmark_records.append(
+                    {
+                        "dataset": dataset_i,
+                        "method": method_k,
+                        "time_ms": elapsed_ms_ijk,
+                        "distortion": estimator_jk.inertia_ / data_i.shape[0],
+                    }
+                )
+
+batch_benchmark = pd.DataFrame(benchmark_records)
+```
+
+La mediana resume un tiempo típico sin darle demasiado peso a una demora aislada. Los percentiles 25 y 75 delimitan el tramo central de las mediciones; no son un intervalo de confianza. También compararemos la mediana de $J/m$ de cada método con la de Lloyd **dentro de la misma matriz**. Así, una diferencia de distorsión entre el registro completo y la muestra no se confunde con la diferencia entre algoritmos.
+
+```{python}
+benchmark_summary = (
+    batch_benchmark.groupby(["dataset", "method"], sort=False)
+    .agg(
+        median_ms=("time_ms", "median"),
+        lower_ms=("time_ms", lambda times: times.quantile(0.25)),
+        upper_ms=("time_ms", lambda times: times.quantile(0.75)),
+        median_distortion=("distortion", "median"),
+    )
+    .reset_index()
+)
+
+lloyd_distortion = (
+    benchmark_summary.loc[benchmark_summary["method"] == "Lloyd"]
+    .set_index("dataset")["median_distortion"]
+)
+benchmark_summary["distortion_increase"] = 100 * (
+    benchmark_summary["median_distortion"]
+    / benchmark_summary["dataset"].map(lloyd_distortion)
+    - 1
+)
+
+(
+    benchmark_summary.set_index(["dataset", "method"])
+    .rename_axis(["Conjunto", "Método"])
+    .rename(columns={
+        "median_ms": "Mediana (ms)",
+        "lower_ms": "P25 (ms)",
+        "upper_ms": "P75 (ms)",
+        "median_distortion": "J/m mediano",
+        "distortion_increase": "Variación de J/m (%)",
+    })
+    .round(3)
+)
+```
+
+En el panel izquierdo mostraremos el tiempo mediano con un segmento que va del percentil 25 al 75. A la derecha veremos cuánto cambia la distorsión respecto de Lloyd. Si un método gana tiempo pero su barra a la derecha se aleja de cero hacia arriba, la rapidez vino acompañada de una solución con mayor distorsión.
+
+```{python}
+#| label: fig-lloyd-minibatch-runtime
+#| fig-cap: "Comparación de Lloyd y k-medias por mini-lotes con cuatro centros comunes. Izquierda: Tiempo mediano de ajuste y tramo entre los percentiles 25 y 75 de 12 corridas. Derecha: Diferencia porcentual de la distorsión mediana por carga respecto de Lloyd, en cada conjunto de datos."
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.6))
+runtime_ax, quality_ax = axes
+dataset_order = list(benchmark_datasets)
+method_colors = sns.color_palette("colorblind", n_colors=len(batch_options))
+positions = np.arange(len(dataset_order))
+bar_width = 0.24
+
+for i, method_i in enumerate(batch_options):
+    summary_i = (
+        benchmark_summary.loc[benchmark_summary["method"] == method_i]
+        .set_index("dataset")
+        .loc[dataset_order]
+    )
+    centers_i = positions + (i - 1) * bar_width
+    runtime_ax.errorbar(
+        centers_i,
+        summary_i["median_ms"],
+        yerr=[
+            summary_i["median_ms"] - summary_i["lower_ms"],
+            summary_i["upper_ms"] - summary_i["median_ms"],
+        ],
+        fmt="o", color=method_colors[i], capsize=4, label=method_i,
+    )
+    quality_ax.bar(
+        centers_i, summary_i["distortion_increase"],
+        width=bar_width * 0.88, color=method_colors[i], alpha=0.85,
+    )
+
+runtime_ax.set_title(
+    "Tiempo de ajuste",
+    loc="left",
+    fontweight="bold",
+    fontsize=14,
+    pad=10,
+)
+runtime_ax.set_ylabel("Tiempo (ms)", fontsize=12, labelpad=10)
+runtime_ax.set_ylim(bottom=0)
+quality_ax.set_title(
+    "Distorsión respecto de Lloyd",
+    loc="left",
+    fontweight="bold",
+    fontsize=14,
+    pad=10,
+)
+quality_ax.set_ylabel("Variación de $J/m$ (%)", fontsize=12, labelpad=10)
+quality_ax.axhline(0, color="#505050", linewidth=1)
+
+dataset_labels = [
+    f"{name_i}\n{benchmark_datasets[name_i].shape[0]} cargas"
+    for name_i in dataset_order
+]
+for ax_i in axes:
+    ax_i.set_xticks(positions, dataset_labels)
+    ax_i.set_xlim(-0.55, len(positions) - 0.45)
+    ax_i.grid(axis="x", visible=False)
+
+handles, legend_labels = runtime_ax.get_legend_handles_labels()
+fig.legend(handles, legend_labels, loc="lower center", ncol=3, frameon=False)
+fig.subplots_adjust(left=0.12, right=0.97, bottom=0.25, top=0.89, wspace=0.38)
+```
+
+La @fig-lloyd-minibatch-runtime muestra dos situaciones. En la muestra de 2500 cargas, abaratar cada actualización no compensó el costo de procesar muchos lotes: Lloyd fue más rápido y dejó menor distorsión. En el registro completo, los lotes de 128 sí ahorraron tiempo, pero su distorsión mediana quedó cerca de un $14$ % por encima de Lloyd. Con lotes de 512 la penalización bajó a cerca del $11$ %, pero el tiempo de ajuste volvió a acercarse al de Lloyd. Los tiempos absolutos pueden cambiar en otro equipo o con más hilos; el gráfico y la tabla se calculan de nuevo en cada ejecución.
+
+Si el ajuste se hace una vez para estudiar perfiles, con estos tamaños nos quedamos con Lloyd: La diferencia de unos milisegundos no justifica aceptar más distorsión. Si tuviéramos que recalcular perfiles con mucha frecuencia o sobre un historial mucho mayor, probaríamos mini-lotes y fijaríamos primero cuánta pérdida de calidad podemos aceptar. Lo útil no es que un método sea «rápido» en abstracto, sino cuánto tiempo nos ahorra **para una calidad que siga sirviendo en planta**. ◼︎
+
+## Generalización del algoritmo de Lloyd con otras métricas de distancia
+
+El algoritmo de $k$-medias, en su versión más común, utiliza la distancia Euclidiana (o norma $\ell_{2}$) para asignar puntos a los centroides y actualizar sus posiciones. Sin embargo, la elección de otra métrica es igualmente válida. La diferencia principal radica en cómo se mide la proximidad entre los puntos y los centroides, lo que puede afectar tanto la asignación de los puntos como la actualización de los centroides. Por supuesto, el uso de otras distancias altera la geometría de los clusters resultantes de la implementación del algoritmo. Por ejemplo, para el caso del algoritmo de Lloyd, los clusters tienden a formar geometrías similares a esferas en el espacio Euclidiano.
+
+### Algoritmo de k-medianas
+
+Cuando optamos por la norma $\ell_{1}$ en lugar de la norma $\ell_{2}$ en la asignación de puntos a un determinado grupo, estamos considerando la suma de las diferencias absolutas entre las coordenadas de los puntos y los centroides. Esto conduce al algoritmo de **k-medianas**, donde los centroides se actualizan tomando la mediana de las coordenadas de los puntos asignados a cada cluster, en lugar de la media. La norma $\ell_{1}$ tiende a generar clusters con geometrías más parecidas a octaedros en lugar de esferas, y es más robusta frente a valores atípicos en los datos.
