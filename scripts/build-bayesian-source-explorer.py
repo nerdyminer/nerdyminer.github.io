@@ -235,7 +235,10 @@ def main() -> None:
     None. La función escribe el documento HTML en ``source/index.html``.
     """
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_PATH.write_text(build_explorer_html(collect_source_steps()), encoding="utf-8")
+    new_html = build_explorer_html(collect_source_steps())
+    # Escribimos sólo si el contenido cambió, para no disparar el observador de `quarto preview`.
+    if not OUTPUT_PATH.exists() or OUTPUT_PATH.read_text(encoding="utf-8") != new_html:
+        OUTPUT_PATH.write_text(new_html, encoding="utf-8")
     print(f"source-explorer: {len(SOURCE_STEPS)} archivos ordenados")
 
 

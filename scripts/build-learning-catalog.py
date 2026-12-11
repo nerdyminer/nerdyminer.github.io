@@ -299,10 +299,10 @@ def main() -> None:
         },
         "items": items,
     }
-    OUTPUT.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    new_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    # Escribimos sólo si el contenido cambió, para no disparar el observador de `quarto preview`.
+    if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != new_text:
+        OUTPUT.write_text(new_text, encoding="utf-8")
     print(f"learning-catalog: {len(items)} lecturas evaluadas")
 
 

@@ -85,7 +85,9 @@ function renderNav(){{nav.innerHTML='';visible().forEach(i=>{{const f=FILES[i],b
 function show(i){{current=Math.max(0,Math.min(FILES.length-1,i));const f=FILES[current];document.getElementById('section').textContent=f.section;document.getElementById('path').textContent=f.path;document.getElementById('description').textContent=f.description;document.getElementById('counter').textContent=`${{current+1}} / ${{FILES.length}}`;source.innerHTML=esc(f.source);document.getElementById('previous').disabled=current===0;document.getElementById('next').disabled=current===FILES.length-1;renderNav();document.querySelector('.code-wrap').scrollTop=0}}
 search.oninput=renderNav;document.getElementById('previous').onclick=()=>show(current-1);document.getElementById('next').onclick=()=>show(current+1);document.getElementById('copy').onclick=async e=>{{await navigator.clipboard.writeText(FILES[current].source);e.target.textContent='Copiado';setTimeout(()=>e.target.textContent='Copiar',900)}};document.addEventListener('keydown',e=>{{if(e.target===search)return;if(e.key==='ArrowLeft')show(current-1);if(e.key==='ArrowRight')show(current+1)}});show(0);</script></body></html>"""
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(document, encoding="utf-8")
+    # Escribimos sólo si el contenido cambió, para no disparar el observador de `quarto preview`.
+    if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != document:
+        OUTPUT.write_text(document, encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)} with {len(entries)} files")
 
 
