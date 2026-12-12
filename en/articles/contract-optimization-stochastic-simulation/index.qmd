@@ -1,0 +1,3158 @@
+---
+title: "Contract optimization through stochastic simulation"
+subtitle: "From a financial spreadsheet to contract negotiation under uncertainty"
+description: "We build a magnetite-recovery model for tailings, simulate its risks, and search for contract terms that balance value and exposure for both parties."
+categories: [Mining, Simulation, Optimization, Mineral Economics, Python]
+date: 2026-11-16
+lang: en
+header-includes: |
+  <link rel="canonical" href="https://nerdyminer.github.io/en/articles/contract-optimization-stochastic-simulation/">
+  <link rel="alternate" hreflang="es" href="https://nerdyminer.github.io/articulos/optimizacion-contratos-simulaciones-estocasticas/">
+  <link rel="alternate" hreflang="en" href="https://nerdyminer.github.io/en/articles/contract-optimization-stochastic-simulation/">
+  <link rel="alternate" hreflang="x-default" href="https://nerdyminer.github.io/articulos/optimizacion-contratos-simulaciones-estocasticas/">
+jupyter: nerdyminer
+toc: true
+toc-depth: 3
+crossref:
+  chapters: true
+  fig-title: Figure
+  tbl-title: Table
+  fig-prefix: Figure
+  tbl-prefix: Table
+format:
+  html:
+    code-fold: false
+    code-tools: false
+    html-math-method: mathjax
+---
+
+```{=html}
+<nav class="article-language-switch" aria-label="Article language">
+  <span>Language</span>
+  <a href="/articulos/optimizacion-contratos-simulaciones-estocasticas/" lang="es" hreflang="es">ES</a>
+  <a class="is-active" href="/en/articles/contract-optimization-stochastic-simulation/" lang="en" hreflang="en" aria-current="page">EN</a>
+</nav>
+```
+
+
+::: {.callout-note}
+## Central idea
+
+A contract defines how the revenues, costs, and losses of an operation are shared. Optimizing one therefore takes more than finding an attractive percentage in a spreadsheet. We first need to understand what produces value, then represent what we do not control, and finally search for decisions that hold up across a distribution of possible futures. In this article we will build that full path for a business that recovers magnetite from tailings.
+:::
+
+::: {.callout-tip}
+## Reading guide
+
+I strongly recommend setting aside a long study session (3 to 5 hours) to run the proposed code and evaluate different contractual alternatives. We will develop the economic and probabilistic concepts as they appear. To follow the implementation, we assume some prior knowledge of Python; in particular, it helps to be comfortable with user-defined functions, dictionaries, and arrays. You can review the [introduction to probability calculus (in Spanish)](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-al-calculo-de-probabilidades/) and connect the economic discussion with [the Lane and Vickers models](/en/articles/cutoff-grades-lane-vickers/).
+:::
+
+## A shared business needs a sharing rule
+
+Businesses that combine one company's resources with another company's processing capacity are quite common in mining. One organization may hold material with recoverable value that sits outside its core business (for example, a metal it does not process in a dedicated circuit), while another has the technology, infrastructure, or commercial access needed to take advantage of it. The opportunity exists precisely because their capabilities are complementary. The challenge is to build an agreement that makes that cooperation worthwhile for both parties, in good years and in bad ones.
+
+Tailings reprocessing offers public examples of this logic. In South Africa, there have been operations in which tailings-recovery assets were exchanged for an equity stake in a specialized company. The [public announcement of a transaction implemented in 2018](https://www.sec.gov/Archives/edgar/data/1561694/000120561318000132/sibanye_transaction.htm) documents that combination of assets and economic participation. It is a precedent for this type of business, not a source for the fees or distributions we will use here: The legal and operational structures can be very different.
+
+In mining we tend to associate optimization with deciding which blocks to extract, how to blend ore, or where to set an operating point. However, some decisions do not directly change a single tonne of production and can still move a significant amount of value between organizations. The terms of a contract are a good example. To study them, we will build a didactic case of magnetite recovery from tailings, with two generic companies and illustrative parameters.
+
+The situation is the following: A company produces tailings containing magnetite (an iron oxide with chemical formula $\text{Fe}^{2+} \text{Fe}^{3+}_{2} \text{O}_{4}$) that can be recovered through an additional concentration process. This company wants to partner with another one that has the processing capacity and infrastructure needed to turn those tailings into a marketable concentrate.
+
+**Company A** contributes access to a dedicated tailings-processing line and to depositional infrastructure. **Company B** contributes processing capacity, commercial management, and port services. Both want the plant to produce reliably, but they receive income through different channels. The exercise consists of connecting production, the purchase of complementary material, the iron price, and costs with a sharing rule that we can evaluate and modify.
+
+**Tailings** are the material that remains after the minerals of interest have been recovered in a concentration process. Material that is tailings for one operation is not necessarily worthless for every process. In this case, the interest lies in magnetite, an iron mineral that can be recovered through magnetic concentration to produce a fine, marketable concentrate, usually called *pellet feed*. The plant can also receive pre-concentrate from third parties, which we will call exactly that. The subscript $M$ will identify that material stream in the corresponding equations; in the code we build, we will use the label `third_party`.
+
+The contractual question has two levels. The first is whether the business produces enough cash to sustain its operation. The second is how that cash is distributed between the parties. Confusing them can lead us to celebrate a transfer as if it were an operational improvement, or to reject a profitable business because its split is unattractive.
+
+We will work with three structures: A contract based on lease payments and price participation, a joint venture with a reference operation, and that same joint venture with operational improvements. We will call **JV**, for joint venture, the partnership in which both parties share in the plant's cash flow. Afterward we will explore alternative percentages and fees, without assuming that a modeled scenario constitutes a signed agreement.
+
+### Why doesn't cooperation automatically solve the split?
+
+Imagine that Company A hands over material that, without an additional process, would follow a disposal route. Company B identifies an opportunity to recover a marketable product, but it needs to secure feed for long enough to justify its investments. There is an obvious common interest: Recovering value that, separately, may be difficult or unattractive to capture. However, neither company can assess whether the deal is worthwhile by looking only at the plant's sales.
+
+Company A can earn a fee for the use of infrastructure, even in a low-margin year. Company B, on the other hand, may be responsible for paying personnel, power, consumables, and maintenance before recovering its investment. If we move the agreement toward a shared participation in cash, we also change who absorbs an unfavorable price. The word *partner*, in fact, does not remove that difference. It simply forces us to describe it better.
+
+There are at least three possible economic architectures. In a **material sale**, one party charges for the input and the other assumes the result of transforming it and selling the product. In a **processing service**, the owner of the material pays a fee to have it treated and keeps the commercial result. In a **profit-sharing partnership**, both parties receive a fraction of the result that the contract defines as distributable. Combinations of these architectures can exist; that is exactly why we must write down the business rules before comparing them.
+
+: Comparison of economic architectures and the separation of responsibilities between the parties in each case {#tbl-financial-architectures}
+
+| Question | Sale or payment for material | Processing service | Participation in the result |
+|:---|:---|:---|:---|
+| What is the basis of the payment? | Agreed mass, quality, or index. | Service provided and performance. | Cash, margin, or another defined quantity. |
+| Who is exposed to the final price? | Mainly whoever sells the product, unless there is indexation. | Mainly the owner of the product. | Both parties according to the sharing rule. |
+| What demands special attention? | Quality, measurement, and thresholds. | Scope of the service and guarantees. | Allowable costs, investments, and losses. |
+
+The table describes general economic mechanisms, not equivalent legal forms. In our JV we will use a contractual participation in cash. That does not imply that every partnership must be accounted for, governed, or financed in the same way. What we do need is for the business unit that we simulate to have clear boundaries: Which revenues come in, which costs are deducted, and which transfers stay outside the split.
+
+A second distinction is between **creating value** and **capturing it**. If a process change lets us sell more product at a positive margin, it can increase the joint cash. If we only change who receives cash that has already been generated, one party's improvement has a counterpart in the other. A contract design can facilitate the first situation by aligning incentives, but we should not attribute that benefit to a sharing formula without representing the operational change that accompanies it. Of course, when maximizing one party's profits means a loss for the other, we must be explicit about how those effects are distributed and not assume that the contractual structure neutralizes them automatically. And that is precisely what defines the terms in every negotiation.
+
+The sequence will be deliberate. First we will build a deterministic year, that is, a calculation in which every input has a single value. Then we will evaluate it many times under uncertainty. Only when we can explain those outputs will we formulate an **optimization problem**. Simulating and optimizing are different activities: The first asks what can happen; the second chooses a decision according to an objective function and the constraints attached to the variables involved.
+
+::: {.callout-important}
+## What does this exercise represent?
+
+The case study and its numbers are illustrative and fully defined in this article. Its results are conditional on those assumptions and do not describe a contractual settlement or a result actually obtained in a negotiation. The tax rate is kept as a model parameter, not as a determination of the tax treatment that applies to each entity.
+
+The main implementation represents a **steady-state year**, with no transition debt and no change in working capital. This scope lets us study thousands of scenarios, but it is not the same as valuing the entire contract. Later we will build the bridge to an annual model.
+
+By the way: Simulating a steady-state year of a business and/or a process is a very common technique in financial and risk evaluation. It is known as **steady-state simulation**.
+:::
+
+## Building a deterministic model of the business
+
+### The financial spreadsheet as a starting point
+
+When evaluating a business, it is common to receive, as the immediate input, a spreadsheet containing a fully deterministic financial model rather than a program. Its rows represent feed, production, sales, costs, and investments; its columns, periods. Some of the cells contain editable assumptions and others contain formulas that propagate their effects down to cash. Our first job is to understand that chain and reproduce it in a verifiable way.
+
+We will start from the file <strong><font color="forestgreen">`modelo_financiero_joint_venture.xlsx`</font></strong>, available for download. It contains a working financial model of the JV: We can change its inputs and follow the effect on the results. The figures belong to the illustrative case developed in this article. They do not represent sensitive information, nor do they belong to any real contract. Even so, its structure is representative of a typical JV financial model. Note that the labels inside the workbook are in Spanish, since it is the file's original language: For example, "Supuestos" means assumptions and "Modelo" means model.
+
+[Download the joint venture financial model](/articulos/datasets/modelo_financiero_joint_venture.xlsx){.dataset-download-btn download="modelo_financiero_joint_venture.xlsx"}
+
+: Description of the sheets in the financial spreadsheet {#tbl-financial-spreadsheet}
+
+| Sheet | What it contains | What we will review |
+|:---|:------|:------|
+| `Resumen` (summary) | Operating results, cash by company, and the present value of the horizon's cash flows | Whether the main figures can be traced back to their components. |
+| `Supuestos` (assumptions) | Physical, commercial, and contractual inputs; steady-state column and years 1 to 20 | Units, mass bases, percentages, and assumptions that change by period. |
+| `Modelo` (model) | Formulas for mass, revenue, costs, taxes, working capital, and the split | Agreement with Python and conservation of mass and cash. |
+
+The `Régimen` column (steady state) describes a representative year with constant conditions and no increase in working capital. The years `1` to `20` describe a projection, with changes in feed, recovery, price, and freight, plus larger sustaining investments every five years. The years are relative to the start of the contract. They are not twenty historical observations, nor twenty random realizations of a Monte Carlo simulation.
+
+This distinction will matter throughout the article. The steady-state point serves to study sensitivity and annual risk. The projection lets us see when cash flows are generated and when the operation has to be financed. The first year of a projection does not have to coincide with a stabilized year. In fact, in mining projects the first years respond to construction, assembly, and other activities that force atypical cash flows and higher financing needs, which results in a **ramp-up** period before the project reaches steady state. The situation here is similar.
+
+In the worksheets, the editable numerical inputs appear in blue; local formulas, in black; and links between sheets, in green. Each row keeps a key in English, such as `tailings_kt`, along with a description and its unit. That key will let us connect a spreadsheet row with a program variable without depending on the wording of a label.
+
+Before we start coding, we will open the spreadsheet and follow three paths. First, from feed and recovery to wet and dry product. Then, from price and product to revenue. Finally, from revenue and costs to the cash of each company. We observe that the port and tailings-dam fees leave the plant and reappear as income for their recipients. This walk-through explains why the distributable cash and the joint cash flow are different quantities.
+
+::: {.callout-important}
+## A projection is not a statistical sample
+
+The variations across the twenty years are planning assumptions. We will not use their dispersion as if it were historical evidence for fitting probability distributions. To calibrate uncertainty in a real application we need observed series, market information, and operational judgment. Here we will declare the distributions of the experiment separately.
+
+The file contains the JV model. The tiers of the reference contract are specified and explained later in the article; they are not implemented as a second settlement in the spreadsheet.
+:::
+
+### The physical and economic map
+
+Before writing functions, it is worth being precise about units. We will use thousands of tonnes per year, abbreviated kt/year, for masses; dollars per tonne for prices and unit costs; and millions of dollars per year, abbreviated MUSD/year, for results. A **wet metric tonne** includes the moisture of the product; a **dry metric tonne** represents its mass without that moisture. The abbreviations `wmt` and `dmt`, present in many commercial specifications, correspond to those two bases.
+
+We must not confuse either of them with the **long ton**, which is a different unit of mass. The factor 0.9842 approximately converts metric tonnes into long tons. It does not convert short tons into long tons, nor does it discount moisture.
+
+| Symbol | Meaning | Unit or domain |
+|:---|:------------|:------|
+| $Q_{R},Q_{M}$ | Tailings feed and pre-concentrate feed. | kt wet/year. |
+| $r_{R},r_{M}$ | Weight recoveries on the adopted basis. | Fractions between 0 and 1. |
+| $u$ | Tailings utilization factor. | Fraction between 0 and 1. |
+| $B_{R},B_{M},B$ | Wet product from each source and total product. | kt wet/year. |
+| $h$ | Moisture of the product. | Fraction between 0 and 1. |
+| $P_{65},P_{62}$ | Price references for two iron grades. | USD/dry metric t. |
+| $f$ | Ocean freight expressed on a wet-mass basis. | USD/wet metric t. |
+| $c_{R},c_{M}$ | Effective conversion costs by source. | USD/t of wet product. |
+| $p_{M}$ | Purchase price of the pre-concentrate. | USD/t of wet feed. |
+| $t_{P},t_{T}$ | Port margin and tailings-dam fee. | USD/t of wet product. |
+| $s$ | Company A's share in the JV. | Fraction between 0 and 1. |
+
+We will use $Y_{A}$ for the cash flow received by Company A and $Y_{B}$ for the one received by Company B. This choice lets us distinguish the parties from the total cost, which we will write as $K$.
+
+The **weight recoveries** relate product mass to fed mass. They are not automatically metallurgical iron recoveries. If feed and product grades are available, a metallurgical balance must relate mass times grade in each stream. Here we keep the model's mass-yield parameterization, with consistent moisture bases. Nor will we interpret $u$ as a second recovery: It represents the fraction of tailings feed that effectively enters the route under consideration.
+
+We can read the variables above as a kind of *contract* between three representations of the same system. The physical balance speaks of masses. The income statement speaks of accrued revenues and costs. Cash speaks of collections, payments, and financing. All three must be compatible, but they are not interchangeable. If production increases and the customer pays later, we can have more sales and, temporarily, less cash available.
+
+To keep the notation from becoming a list of disconnected letters, we will follow a practical convention. The $Q$ quantities are feed; the $B$ quantities are wet product; the $D$ quantities are dry product. The symbols $R$, $K$, and $V$ correspond to revenue, costs, and distributable flow, respectively. Finally, $Y_{A}$ and $Y_{B}$ are the results of each company. When an expression combines objects from different groups, we will explain the conversion that connects them.
+
+To get familiar with these conventions, let's consider a simple example that illustrates the difference between mass recovery and metal recovery. If 100 dry tonnes of feed contain 10% iron grade and we obtain 15 dry tonnes of product at 60% iron, we recover 15% of the mass, but 90% of the iron fed. The first figure is $15/100$; the second is $(15\times0.60)/(100\times0.10)$. Confusing them would radically change the forecast production. In our engine, the recoveries multiply masses on the declared basis; we must not introduce a metal recovery in that place without completing the grade balance.
+
+The chain has five steps: Feed and recovery produce sellable mass; the commercial price converts that mass into revenue; costs and contractual payments determine the operating result; taxes and investments bring that result down to cash; and the contract rules assign that cash to each party. A modification must enter where it belongs. An increase in recovery changes the mass; a change in share acts at the end of the calculation.
+
+@fig-grafo-modelo-financiero-jv brings that chain together in a **directed dependency graph** (which, in turn, is a directed acyclic graph, or *DAG*): Each box represents an input or an output, and each arrow indicates what information the next calculation needs. The arrows between stages carry the results of the previous block; inside each stage we detail the calculation dependencies. The arrows do not necessarily represent transfers of money. For example, depreciation affects tax, even though it is not a payment of the period.
+
+The diagram anticipates concepts that we will develop step by step. **EBITDA** is the result of the financial model before interest, taxes, depreciation, and amortization; **EBIT** subtracts the model's depreciation. **CAPEX** corresponds to investments, and **net working capital** to resources tied up in the operation, approximated here by accounts receivable minus accounts payable. The **present value** expresses cash flows from different years at a common date through a discount rate.
+
+```{mermaid}
+%%| label: fig-grafo-modelo-financiero-jv
+%%| fig-cap: "Dependency graph of the JV financial model, from feed and prices to cash by company and present value. Working capital links consecutive periods. Port and tailings-dam fees are deducted at the plant and recovered as private income by their recipients, after the assumed tax. The diagram corresponds to the model without debt and without terminal value implemented in the spreadsheet."
+%%| echo: false
+%%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 30, "htmlLabels": false, "padding": 20}, "themeVariables": {"fontSize": "18px"}}}%%
+flowchart TB
+  subgraph PHYSICAL["1. Production and sales"]
+    direction TB
+    FEED["Feed by source<br/>Recoveries and<br/>utilization"]
+    WET["Wet product<br/>By source and total"]
+    HUMIDITY["Product moisture"]
+    DRY["Sellable dry product"]
+    MARKET["65% and 62% prices<br/>Freight and quality<br/>penalty"]
+    FOB["FOB price on dry basis<br/>Grade adjustment minus<br/>freight and penalty"]
+    REVENUE["Sales revenue<br/>Dry product times FOB<br/>price"]
+    FEED --> WET
+    WET --> DRY
+    HUMIDITY --> DRY
+    HUMIDITY --> FOB
+    MARKET --> FOB
+    DRY --> REVENUE
+    FOB --> REVENUE
+  end
+
+  subgraph CASH["2. Plant cash"]
+    direction TB
+    BALANCE["Stage 1 data<br/>Revenue, feed, and<br/>product by source"]
+    RATES["Cost assumptions<br/>Conversion, purchase,<br/>and administration<br/>Port and tailings-dam<br/>fees"]
+    OPERATING["Operating cost<br/>Conversion on product<br/>Purchase on third-party<br/>feed<br/>Plus administration"]
+    PAYMENTS["Private payments<br/>Port and tailings dam on<br/>total wet product"]
+    COST["Total cost<br/>Operation plus private<br/>payments"]
+    EBITDA["EBITDA<br/>Revenue minus total cost"]
+    EBIT["EBIT<br/>EBITDA minus budgeted<br/>depreciation"]
+    TAX["Plant tax<br/>Rate on positive EBIT<br/>Zero if operating loss"]
+    WORKING["Net working capital<br/>Accounts receivable<br/>minus accounts payable<br/>According to collection<br/>and payment terms<br/>Change versus previous<br/>balance"]
+    CAPEX["Sustaining CAPEX<br/>Investment schedule"]
+    FCF["Distributable FCF<br/>EBITDA minus tax, CAPEX<br/>and change in working<br/>capital"]
+    BALANCE --> OPERATING
+    RATES --> OPERATING
+    BALANCE --> PAYMENTS
+    RATES --> PAYMENTS
+    OPERATING --> COST
+    PAYMENTS --> COST
+    COST --> EBITDA
+    BALANCE -->|"Revenue"| EBITDA
+    EBITDA --> EBIT
+    EBIT --> TAX
+    BALANCE -->|"Revenue"| WORKING
+    COST --> WORKING
+    EBITDA --> FCF
+    TAX --> FCF
+    WORKING -->|"Annual change"| FCF
+    CAPEX --> FCF
+  end
+
+  subgraph PARTNERS["3. JV split"]
+    direction TB
+    AVAILABLE["Stage 2 data<br/>Distributable FCF and<br/>private payments"]
+    SHARE["FCF split<br/>A's share<br/>Complement for B"]
+    PRIVATE["Net private income<br/>Deduct recipient's tax<br/>Tailings dam for A and<br/>port for B"]
+    A["Total cash flow of A<br/>Its share of FCF plus<br/>net tailings dam"]
+    B["Total cash flow of B<br/>Its share of FCF plus<br/>net port"]
+    JOINT["Joint cash flow<br/>Sum of A and B"]
+    PV["Present value by company<br/>Discount each annual<br/>flow at the real rate<br/>Sum the years of the<br/>horizon"]
+    AVAILABLE --> SHARE
+    AVAILABLE --> PRIVATE
+    SHARE --> A
+    SHARE --> B
+    PRIVATE --> A
+    PRIVATE --> B
+    A --> JOINT
+    B --> JOINT
+    A --> PV
+    B --> PV
+  end
+
+  PHYSICAL --> CASH
+  CASH --> PARTNERS
+
+  classDef input fill:#E8EFF8,stroke:#50759B,stroke-width:1.5px,color:#152B44
+  classDef operation fill:#E0F2F1,stroke:#377F82,stroke-width:1.5px,color:#123B3D
+  classDef financial fill:#F0EAF7,stroke:#806397,stroke-width:1.5px,color:#362448
+  classDef result fill:#E3F1E7,stroke:#43845A,stroke-width:2px,color:#163F26
+  class FEED,HUMIDITY,MARKET,BALANCE,RATES,CAPEX,AVAILABLE input
+  class WET,DRY,FOB,REVENUE,OPERATING,PAYMENTS operation
+  class COST,EBITDA,EBIT,TAX,WORKING,SHARE,PRIVATE financial
+  class FCF,A,B,JOINT,PV result
+  style PHYSICAL fill:#F8FAFC,stroke:#94A3B8,color:#152B44
+  style CASH fill:#F8FAFC,stroke:#94A3B8,color:#152B44
+  style PARTNERS fill:#F8FAFC,stroke:#94A3B8,color:#152B44
+  linkStyle default stroke:#64748B,stroke-width:1.5px
+```
+
+Let's read the graph by following two paths. The first transforms tonnes into revenue and, then, into cash. The second follows the infrastructure payments: They are costs for the plant and private collections for its owners. That is why the joint cash flow does not coincide with the distributable free cash flow (FCF). The contractual participation acts at the end; modifying it changes neither the tonnes produced nor the plant's tax.
+
+In the steady-state year we fix the change in working capital at zero. In the annual projection, the previous balance corresponds to the close of the preceding year; for the first year we use the declared opening balance. We repeat the graph for each period and discount the resulting flows. This scheme describes the spreadsheet's JV: The tiered reference contract will have a different payment rule, which we will build when we compare it with the JV. Debt financing and terminal value are later extensions and are not included in these results.
+
+### Converting tailings feed into revenue
+
+The wet product of each stream is obtained by multiplying its feed by the corresponding yield:
+
+$$
+B_{R}=uQ_{R}r_{R}\quad ;\quad B_{M}=Q_{M}r_{M}\quad ;\quad B=B_{R}+B_{M}
+\tag{1}
+$$
+
+The moisture factor converts the product to dry mass. If $D_{R},D_{M}$ are the dry masses and $T_{R},T_{M}$ their equivalents in thousands of long tons:
+
+$$
+D_{i}=(1-h)B_{i}\quad ;\quad T_{i}=0.9842\  D_{i}\quad ;\quad \forall i\in \{ R,M\}
+\tag{2}
+$$
+
+We will not use long tons to calculate every sale. In this financial model, that unit appears in certain payments of the reference contract, while the commercial price of the product is applied to dry metric tonnes.
+
+The moisture discount must be applied once per physical conversion. If we have 100 kt of product with 10% moisture, its dry mass is 90 kt. That is not 90 kt of pure iron: It is still concentrate, with an iron grade and other components. Grade and moisture describe different properties of the product.
+
+The mass basis also explains why two apparently equal fees can represent different payments. Charging 10 USD per wet tonne on 100 kt produces 1 MUSD. Charging 10 USD per dry tonne on the same lot produces 0.9 MUSD. For the total payment to be equivalent, the dry fee must be $\frac{10}{0.9} \approx11.11$ USD/dry t. The freight conversion uses exactly that reasoning.
+
+::: {.callout-tip}
+## A check before touching the calculator
+
+Every multiplication between price and quantity must cancel the right mass unit. If the price is in dry tonnes and the quantity in wet tonnes, a conversion is missing. If a recovery has already been applied to obtain product, it must not be applied again when calculating sales. A spreadsheet can deliver a perfectly tidy number even when both of these inconsistencies are present.
+
+By the way, the practice of tracking units through a flow is a handy rule of thumb when working with spreadsheets of this kind. Personally, I find that building the DAG in @fig-grafo-modelo-financiero-jv is a key step to understand how the different quantities and prices relate to each other inside the model.
+:::
+
+Price formation also requires care. A reference price associated with a given quality is not necessarily the price available at the concentrate's port of origin. The model builds a *free-on-board* or **FOB** price, which here represents the unit value of the product once the ocean freight of the reference used has been deducted. It also includes an adjustment for iron content, called **value in use**, which is approximated as the value of one percentage point of grade over the 62% reference. This is a very common pricing model in the iron ore industry.
+
+For the exercise we will adopt the relation $P_{62}=P_{65}-12$. The adjustment $P_{62}/62$ corresponds to one grade point within this commercial formula; it must not be multiplied by 100 again. With a quality penalty $\pi$, the price becomes:
+
+$$
+P_{\mathrm{FOB}}=P_{65}+\frac{P_{62}}{62}-\frac{f}{1-h}-\pi
+\tag{3}
+$$
+
+Freight is divided by $1-h$ because it is expressed per wet tonne and we must subtract it from a price per dry tonne. In the main scenario we will take $\pi=0$, under the blending condition that avoids the penalty. A different quality requires activating and justifying that penalty, not arbitrarily changing the product grade.
+
+The annual revenue is then:
+
+$$
+R=\frac{P_{\mathrm{FOB}}(D_{R}+D_{M})}{1000}
+\tag{4}
+$$
+
+Why do we divide by 1000? A mass in kt multiplied by USD/t produces thousands of dollars. To express it in millions of dollars we must divide those thousands by 1000.
+
+::: {.callout-note}
+## A dimensional check
+
+If we sell 1000 dry kt at 80 USD/dry t, we are selling one million tonnes at 80 dollars each. The revenue is 80 MUSD. Our formula delivers precisely $1000\times \frac{80}{1000}=80$. This small calculation prevents three-orders-of-magnitude errors that can later go unnoticed in a chart.
+:::
+
+We will implement the calculation from scratch. The <strong><font color="darkmagenta">Numpy</font></strong> library will let us operate on numerical arrays; <strong><font color="darkmagenta">Pandas</font></strong> will organize the outputs into tables; and <strong><font color="darkmagenta">Scipy</font></strong> will provide the probability distributions. All the figures will be built with <strong><font color="darkmagenta">Matplotlib</font></strong>, using <strong><font color="darkmagenta">Seaborn</font></strong> for the base configuration.
+
+```{python}
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from scipy import stats
+```
+
+The dependencies are now available. Next we configure the style of the figures and the precision of the tables; these options do not modify the formulas or the scenarios.
+
+```{python}
+# We set up our figures.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+pd.set_option("display.float_format", lambda value: f"{value:.3f}")
+```
+
+Now we will read the spreadsheet with <strong><font color="darkmagenta">Pandas</font></strong>. For <strong><font color="dodgerblue">Excel</font></strong> files we will use <strong><font color="darkmagenta">Openpyxl</font></strong> as the reading engine. It must be installed in the environment along with the previous libraries. We do not need to import it directly because `read_excel()` invokes it through the `engine` argument (where it is the default).
+
+The relative path assumes that we run the code from the folder of this article: We go up three levels, enter `articulos`, and then go into `datasets`. If we work in a standalone notebook, we change `workbook_path` to the location where we saved the downloaded file.
+
+::: {.callout-warning}
+## Reading results and recalculating formulas are different operations
+
+The downloadable file includes formulas and their calculated results. Reading it with <strong><font color="darkmagenta">Pandas</font></strong> recovers those stored results; it does not execute the <strong><font color="dodgerblue">Excel</font></strong> formulas. If we modify the spreadsheet, we must recalculate its outputs and save it before reading it again. A file with stale results can deliver numbers that look valid but no longer correspond to its inputs. The reconciliation we do later helps us detect that situation.
+:::
+
+First we define a reading function. We will use the keys of the `variable` column as the index of the DataFrame where we store the results, so that we can select `price65` by its name. The first four rows of the sheets contain a title and context; that is why `header=4` identifies the fifth row as the header. The reading limits leave out notes and secondary blocks:
+
+```{python}
+def read_model_table(path, sheet_name, row_count, header_row=4, columns="C:Z"):
+    """Read a model table and reject ambiguous keys or incomplete results."""
+    # We read the table from the Excel file.
+    table = pd.read_excel(
+        path, sheet_name=sheet_name,
+        engine="openpyxl",
+        header=header_row,
+        usecols=columns,
+        nrows=row_count,
+    )
+
+    # We verify that there are no missing or duplicated keys in the 'variable' column.
+    if table["variable"].isna().any() or table["variable"].duplicated().any():
+        raise ValueError(f"Missing or duplicated keys in {sheet_name}.")
+
+    # We index the table by the 'variable' column.
+    table = table.set_index("variable")
+
+    # The first two columns describe each variable. The remaining ones are numeric.
+    numeric = table.iloc[:, 2:].apply(pd.to_numeric, errors="raise")
+
+    # We verify that all numeric entries are finite.
+    if not np.isfinite(numeric.to_numpy(dtype=float)).all():
+        raise ValueError(f"Uncalculated inputs or results in {sheet_name}.")
+
+    return numeric
+```
+
+Now we load the inputs, the spreadsheet results, and the four assumptions that distinguish the reference operation. Notice that a percentage stored as 50% arrives as `0.5`, not as `50`; the visible format of a cell does not modify its numerical value. The sheet names (`Supuestos`, `Modelo`) and the column names (`Régimen`, `Referencia`) stay in Spanish in the code because they must match the file exactly:
+
+```{python}
+# We define the file path and read the relevant tables.
+workbook_path = "../../../articulos/datasets/modelo_financiero_joint_venture.xlsx"
+workbook_inputs = read_model_table(
+    workbook_path,
+    "Supuestos",
+    row_count=25,
+)
+
+workbook_outputs = read_model_table(
+    workbook_path,
+    "Modelo",
+    row_count=31,
+)
+
+reference_inputs = read_model_table(
+    workbook_path,
+    "Supuestos",
+    row_count=4,
+    header_row=33,
+    columns="C:F",
+)
+
+# We separate common parameters, operating conditions, and contract decisions to keep each function's inputs explicit.
+constant_keys = [
+    "utilization",
+    "moisture",
+    "long_ton_factor",
+    "tax_rate",
+    "sga_m",
+    "depreciation_m",
+    "capex_m",
+    "quality_penalty",
+    "price_spread",
+]
+
+operating_keys = [
+    "tailings_kt",
+    "third_party_kt",
+    "tailings_recovery",
+    "third_party_recovery",
+    "price65",
+    "freight_wmt",
+    "tailings_cost",
+    "third_party_cost",
+    "purchase_wmt",
+]
+
+contract_keys = ["share", "port_wmt", "dam_wmt"]
+
+constants = workbook_inputs.loc[constant_keys, "Régimen"].to_dict()
+base = workbook_inputs.loc[operating_keys, "Régimen"].to_dict()
+base_contract = workbook_inputs.loc[contract_keys, "Régimen"].to_dict()
+reference = {**base, **reference_inputs["Referencia"].to_dict()}
+
+# A moisture equal to 1 would make the freight conversion to a dry basis undefined.
+# Therefore, the moisture must lie strictly between 0 and 1.
+assert 0 <= constants["moisture"] < 1
+assert 0 <= constants["utilization"] <= 1
+assert 0 <= constants["tax_rate"] <= 1
+assert 0 <= base_contract["share"] <= 1
+assert all(0 <= base[key_i] <= 1 for key_i in ["tailings_recovery", "third_party_recovery"])
+```
+
+As we well know, Python dictionaries store name and value pairs. The `constants` object gathers common parameters; `base`, the upgraded operating conditions; and `base_contract`, the decisions of the agreement. The `reference` object starts from the same base and replaces only the four inputs of the reference operation. We are not modifying the file when we build those objects.
+
+We display the inputs to check that we are using the intended units and period. This review happens before calculating revenue or simulating risk:
+
+```{python}
+# We display the upgraded-operation and reference-operation inputs on screen.
+pd.DataFrame(
+    {
+        "Upgraded operation": base,
+        "Reference operation": reference,
+    },
+)
+```
+
+The upgraded operation uses 18000 kt of tailings and 800 kt of complementary feed, with weight recoveries of 9.5% and 62%. The reference operation uses 500 kt of complementary feed and a tailings recovery of 8.5%, with higher conversion costs. The upgraded scenario combines physical and economic changes; it does not consist simply of changing the split.
+
+The experiment's parameters are now defined. The next block contains only reusable functions:
+
+```{python}
+def mass_and_revenue(inputs):
+    """Compute mass and revenue for a single point or for arrays of scenarios
+    of equal length."""
+
+    # The utilization factor only affects the tailings stream.
+    wet_tailings = (
+        constants["utilization"]
+        * inputs["tailings_kt"]
+        * inputs["tailings_recovery"]
+    )
+
+    wet_third_party = inputs["third_party_kt"] * inputs["third_party_recovery"]
+    wet_total = wet_tailings + wet_third_party
+
+    # All sales are calculated on a dry basis; freight is converted
+    # to that basis.
+    dry_factor = 1 - constants["moisture"]
+    price62 = np.asarray(inputs["price65"]) - constants["price_spread"]
+
+    # We build the FOB price.
+    fob = (
+        inputs["price65"] + price62 / 62
+        - inputs["freight_wmt"] / dry_factor
+        - constants["quality_penalty"]
+    )
+
+    return {
+        "wet_tailings": wet_tailings,
+        "wet_third_party": wet_third_party,
+        "wet_total": wet_total,
+        "long_tailings": wet_tailings * dry_factor * constants["long_ton_factor"],
+        "long_third_party": wet_third_party * dry_factor * constants["long_ton_factor"],
+        "fob": fob,
+        "revenue": fob * dry_factor * wet_total / 1000,
+    }
+```
+
+The mass-balance engine returns a dictionary with intermediate quantities. Now we apply it once to the base scenario and display its output; defining a function by itself does not run the balance:
+
+```{python}
+# We display the mass-balance result and the revenue for the
+# base scenario.
+pd.Series(mass_and_revenue(base), name="Upgraded scenario")
+```
+
+The total wet product results from adding 1504.8 kt coming from tailings and 496.0 kt coming from third parties, for a total of 2000.8 kt/year. With a reference price of 115 USD/dry t, the wet freight of 20 USD/t is equivalent to approximately 22.22 USD/dry t. The FOB price comes out at 94.44 USD/dry t. The gap between the reference and the effective unit revenue is already significant before we discuss any contractual fee.
+
+The output dictionary keeps both the masses of equation (1) and the price and revenue of equation (4). This is deliberate: If a final figure looks odd, we can ask whether the quantity sold changed, the effective price changed, or both. Returning only the revenue would make it harder to locate the origin of a discrepancy.
+
+It is also worth distinguishing a **scalar** from an **array** at a practical level in this exercise. A scalar is a single value, such as the freight of the base point. An array contains many ordered values, such as the prices of several scenarios. In the simulation, position $j$ of every array must correspond to the same scenario. It would not be valid to sort the prices from lowest to highest and keep the costs in their previous order: We would destroy the association between the inputs of each simulated future.
+
+The `mass_and_revenue()` function accepts single numbers or arrays of values (that is, it is a function that supports vectorization). If `price65` contains ten thousand prices, the operations are applied to all of them.
+
+### Costs and distributable cash flow
+
+An **effective conversion cost** gathers what it costs to produce a tonne of concentrate from a given stream under an operating scenario. In the steady-state formulation, conversion costs are applied to wet product. In contrast, the purchase of pre-concentrate is paid on its feed, before recovering product. Using the recovered mass for the purchase would assume that the discarded fraction arrives for free.
+
+We define $K_{0}$ as the costs before the JV's private fees:
+
+$$
+K_{0}=G+\frac{c_{R}B_{R}+c_{M}B_{M}+p_{M}Q_{M}}{1000}
+\tag{5}
+$$
+
+Here $G$ is the annual administrative and sales expense in MUSD. The port and tailings-dam payments are calculated on the total wet product:
+
+$$
+A_{P}=\frac{t_{P}B}{1000} \quad ;\quad A_{T}=\frac{t_{T}B}{1000} \quad ;\quad K=K_{0}+A_{P}+A_{T}
+\tag{6}
+$$
+
+The port margin in this equation is an additional payment to the owner of the infrastructure. It is not the comprehensive fee for all port services. Some handling costs are already built into the conversion. Adding a comprehensive fee on top of those costs could count them twice.
+
+::: {.callout-note}
+## How is the upgraded cost built?
+
+The effective costs of 39 and 21 USD/wet t summarize a specific operation of the didactic scenario. To understand what they hide, we can separate an annual fixed cost $F$ and a part proportional to production. If $a$ gathers certain services per tonne, the effective burden per tonne is $g(B)=a+1000F/B$. From the reference cost we remove $g(B_{\mathrm{ref}})$, apply a unit saving $d_i$, and add back $g(B_{\mathrm{upg}})$:
+
+$$
+c_{i}^{\mathrm{upg}}=c_{i}^{\mathrm{ref}}-g(B_{\mathrm{ref}})-d_{i}+g(B_{\mathrm{upg}})
+\tag{7}
+$$
+
+The equation lets us reconstruct a target cost if we know its components, but it does not prove that this target is achievable. For example, if the crew and fixed services cost 18 MUSD/year, producing 1800 kt spreads 10 USD of that expense per tonne; producing 2250 kt reduces it to 8 USD/t. The unit improvement of 2 USD does not imply that the annual fixed expense has decreased. It is a dilution of costs over more product.
+
+In the main simulation we will perturb the effective costs directly, as a reduced model of annual uncertainty. That does not automatically keep $F$ constant as production varies. If we want to optimize capacity or separate fixed and variable costs, we must return to this decomposition and simulate its components. They are two different models of behavior away from the base point.
+:::
+
+The purchase of pre-concentrate deserves an additional remark. Increasing that feed can add sales, but it also adds the payment for buying material that is not fully converted into product. If the recovery drops, the acquisition cost is spread over fewer sellable tonnes. The purchase price and the recovery are not two independent comments about the business: They meet at the margin of that stream.
+
+In the absence of capacity limits, an approximation to the pre-tax margin per additional wet tonne of pre-concentrate is the following. Each tonne fed produces $r_{M}$ wet tonnes of concentrate, which become $(1-h)r_{M}$ sellable dry tonnes. Subtracting conversion, fees, and purchase, we obtain:
+
+$$
+\triangle m_{M}=r_{M}\left[ (1-h)P_{\mathrm{FOB}}-c_{M}-t_{P}-t_{T} \right] -p_{M}
+\tag{8}
+$$
+
+The expression is in USD per wet tonne of feed. If it is negative, increasing the purchase destroys margin within this model, even though sales go up. If it is positive, we still need to check capacity, working capital, and blend quality. A marginal economic opportunity is not the same as an unlimited operating instruction.
+
+The same caution applies to recovery. A higher weight recovery could alter the product grade, demand more energy, or increase the entrainment of impurities. Our model lets us vary that recovery while keeping the other parameters fixed as a first sensitivity; a real intervention must represent those consequences before attributing the whole sales improvement to additional cash.
+
+**EBITDA** is revenue minus the operating costs included in the model, before depreciation, interest, and taxes. **Depreciation** spreads the accounting value of certain assets across periods; it reduces the accounting result, but it is not a cash outflow of the year. When we subtract it, we obtain the **EBIT**, or earnings before interest and taxes.
+
+$$
+E=R-K\quad ;\quad E_{\mathrm{op}}=E-D\quad ;\quad T=\max (0,\tau E_{\mathrm{op}})
+\tag{9}
+$$
+
+$D$ is the annual depreciation and $\tau$ the assumed tax rate. The maximum prevents a negative result from generating an immediate tax refund. We are not modeling tax-loss carryforwards or tax consolidation across entities.
+
+The net income is $U=E_{\mathrm{op}}-T$. To move to **free cash flow**, abbreviated as FCF, we add back the depreciation, subtract the sustaining investments, and deduct the increase in working capital:
+
+$$
+\begin{array}{lll}V&=&U+D-I-\triangle W\\ &=&E-T-I-\triangle W\end{array}
+\tag{10}
+$$
+
+Here $I$ represents CAPEX, that is, investment in assets (short for capital expenditure); $W$ is the net working capital. In steady state we fix $I=6$ MUSD/year and $\triangle W=0$. This $V$ is the plant cash available for the split defined in the model.
+
+The recipients of the fees also have income. In our representation, the port corresponds to Company B and the tailings dam to Company A. After the assumed tax on that private income:
+
+$$
+Y_{A}=sV+(1-\tau )A_{T}\quad ;\quad Y_{B}=(1-s)V+(1-\tau )A_{P}
+\tag{11}
+$$
+
+A 50/50 split of $V$ does not mean that each party receives half of $Y_{A}+Y_{B}$. The private payments can be different. Nor can we interpret a negative $V$ as a dividend: It implies a financing need that the model assigns proportionally. If the agreement limits those contributions, called *cash calls*, an additional rule is needed to identify who covers the difference.
+
+We can check the split without depending on a specific percentage. When we add the cash flows of both companies, the coefficients $s$ and $1-s$ cancel:
+
+$$
+Y_{A}+Y_{B}=V+(1-\tau )(A_{T}+A_{P})
+\tag{12}
+$$
+
+Equation (12) is a **conservation rule** within the perimeter we defined. The plant's cash flow has already deducted the fees, while the companies' cash flows recover their private collections after the assumed tax. If the sum changes when we change only $s$, there is either an implementation error or an additional rule that we have not yet made explicit.
+
+The identity does not claim that the business has no external costs. Power, personnel, the purchase of feed, and CAPEX still consume resources. Nor does it claim that any fee is neutral after taxes: That depends on whether the plant can use the corresponding deduction, and we will revisit it when we study the derivatives of the contractual terms.
+
+The following functions keep the operating result separate from the cash flow. Then we assemble the JV and return all the relevant quantities, not only the final result:
+
+```{python}
+def cash_waterfall(revenue, total_cost, capex=None, delta_nwc=0.0):
+    """Convert revenue and costs into cash, with no immediate tax credit
+    for losses."""
+    # We compute EBITDA and EBIT before taxes and CAPEX.
+    # We check whether CAPEX was provided; if not, we use the default
+    # value.
+    if capex is None:
+        capex = constants["capex_m"]
+
+    ebitda = revenue - total_cost
+    ebit = ebitda - constants["depreciation_m"]
+
+    # A negative EBIT does not generate a tax refund in this annual
+    # model.
+    tax = np.maximum(0.0, constants["tax_rate"] * ebit)
+
+    return {"ebitda": ebitda, "ebit": ebit, "tax": tax,
+            "fcf": ebitda - tax - capex - delta_nwc}
+
+
+def operating_cost(inputs, mass):
+    """Add conversion on product and purchase on feed, in
+    MUSD/year."""
+
+    return constants["sga_m"] + (
+        inputs["tailings_cost"] * mass["wet_tailings"]
+        + inputs["third_party_cost"] * mass["wet_third_party"]
+        + inputs["purchase_wmt"] * inputs["third_party_kt"]
+    ) / 1000
+
+
+def simulate_jv(inputs, contract):
+    """Evaluate a fixed contract and keep the cash traceability of
+    both parties."""
+    # We compute the mass and the associated revenue.
+    mass = mass_and_revenue(inputs)
+    port = contract["port_wmt"] * mass["wet_total"] / 1000
+    dam = contract["dam_wmt"] * mass["wet_total"] / 1000
+    cost = operating_cost(inputs, mass) + port + dam
+    cash = cash_waterfall(mass["revenue"], cost)
+
+    # Returning each fee to its recipient keeps it from being lost in
+    # the joint accounting. Therefore, we assign each fee
+    # to its corresponding recipient.
+    net_factor = 1 - constants["tax_rate"]
+    partner_a = contract["share"] * cash["fcf"] + net_factor * dam
+    partner_b = (1 - contract["share"]) * cash["fcf"] + net_factor * port
+
+    return {
+        **mass,
+        **cash,
+        "cost": cost,
+        "port": port,
+        "dam": dam,
+        "partner_a": partner_a,
+        "partner_b": partner_b,
+        "combined": partner_a + partner_b,
+    }
+```
+
+The functions above separate the operating cost, the financial waterfall, and the contractual split. The next block processes the base point and selects the metrics we need to review:
+
+```{python}
+base_result = simulate_jv(base, base_contract)
+pd.Series(
+    {
+        key_i: base_result[key_i] for key_i in [
+            "revenue",
+            "cost",
+            "ebitda",
+            "tax",
+            "fcf",
+            "partner_a",
+            "partner_b",
+        ]
+    },
+    name="MUSD/year",
+)
+```
+
+We obtain an EBITDA of approximately 62.55 MUSD/year and an FCF of 44.41 MUSD/year. The totals by party are approximately 24.46 for Company A and 31.21 for Company B. The sum exceeds the FCF because it recovers the private payments that had already been deducted as plant costs. Adding them again to the operating revenue, in contrast, would double count value.
+
+The difference between companies does not indicate an error in the 50/50 either. Both receive half of 44.41, but B collects a larger private fee. To interpret a participation percentage we must always specify the base on which it is applied.
+
+To visualize this distinction we will build a cash *waterfall* (or *bridge chart*). Each intermediate bar adds or removes a quantity; the last one shows the balance. It is an explanatory figure, although we will still provide its code and representation.
+
+First we prepare the cash changes and their cumulative balances. `steps` contains signed movements; `levels` records where each movement starts and ends. None of these calculations draws the figure:
+
+```{python}
+# We prepare the cash changes and their cumulative levels for the waterfall.
+steps = [
+    base_result["revenue"],
+    -operating_cost(base, base_result),
+    -base_result["port"] - base_result["dam"],
+    -base_result["tax"],
+    -constants["capex_m"],
+]
+
+# Labels and cumulative levels for the waterfall.
+labels = ["Revenue", "Operation\nand purchases", "Private\nfees", "Tax", "CAPEX", "FCF"]
+levels = np.r_[0.0, np.cumsum(steps)]
+```
+
+With those balances available, the next block deals exclusively with drawing the bars, their labels, and their units.
+
+```{python}
+#| label: fig-cascada-caja-contrato
+#| fig-cap: "From revenue to the distributable cash flow of the upgraded JV. The private payments reduce the plant's cash before returning, net of the assumed tax, to their respective recipients."
+
+# We generate our figure.
+fig, ax = plt.subplots(figsize=(9, 5))
+for index_i, change_i in enumerate(steps):
+    ax.bar(
+        index_i,
+        abs(change_i),
+        bottom=min(levels[index_i:index_i + 2]),
+        color="#0072B2" if change_i > 0 else "#D55E00",
+    )
+
+    ax.text(
+        index_i,
+        max(levels[index_i:index_i + 2]) + 4,
+        f"{change_i:.1f}",
+        ha="center",
+        fontsize=10,
+    )
+
+ax.bar(5, base_result["fcf"], color="#009E73")
+ax.text(
+    5,
+    base_result["fcf"] + 4,
+    f"{base_result['fcf']:.1f}",
+    ha="center",
+)
+
+# We label the axes and finish.
+ax.set(xticks=range(6), xticklabels=labels, ylabel="MUSD/year", ylim=(0, 220))
+fig.subplots_adjust(left=0.10, bottom=0.18, right=0.98, top=0.97)
+plt.tight_layout()
+```
+
+### A tiered contract as a comparison alternative
+
+The partnership must be compared against an explicit alternative. In the reference structure, Company B receives the plant's cash flow and Company A collects three items: A lease on the product coming from tailings, a participation linked to a price index, and a payment for third-party product. The lease does not apply to the total production, unlike the JV.
+
+The contractual index $J$ is built as:
+
+$$
+J=50\frac{P_{62}-8}{70}
+\tag{13}
+$$
+
+It is a contractual transformation of the price, not the same FOB we use for sales. The 8 corresponds to the transport discount specific to this index, different from the commercial freight of the product. The 50 is its starting level and the 70 its normalization reference. Keeping that distinction avoids unintentionally altering the payment rules.
+
+The rate $a(J)$ depends on the tier in which the index falls. The participation per long ton is $a(J)(J-12)$. The rate is applied to the **entire excess over 12**, not only to the portion inside the tier. That is why jumps appear.
+
+| Index interval $J$ | Rate $a(J)$ |
+|:---|:---|
+| $0<J\leq40$ | 0.0% |
+| $40<J\leq60$ | 4.0% |
+| $60<J\leq80$ | 8.0% |
+| $80<J\leq100$ | 18.0% |
+| $100<J\leq125$ | 25.0% |
+| $125<J\leq150$ | 30.0% |
+| $150<J\leq999$ | 34.0% |
+
+The third-party payment $b(J)$ is 2, 2.5, 3, and 3.8 USD/long ton in the intervals $(0,60]$, $(60,100]$, $(100,150]$, and $(150,999]$, respectively. The total payment before tax is:
+
+$$
+A_{A}^{\mathrm{ref}}=\frac{t_{T}B_{R}+a(J)(J-12)T_{R}+b(J)T_{M}}{1000}
+\tag{14}
+$$
+
+It is deducted from the plant's costs before calculating its FCF. Therefore, the results of the parties are $Y_{A,\mathrm{ref}}=(1-\tau)A_A^{\mathrm{ref}}$ and $Y_{B,\mathrm{ref}}=V_{\mathrm{ref}}$.
+
+::: {.callout-note}
+## An example of crossing a tier
+
+Right at $J=80$ the rate is 8%; immediately above, it is 18%. The participation goes from approximately $0.08(80-12)=5.44$ to $0.18(80-12)=12.24$ USD/long ton. The jump is 6.80 USD/long ton, even though the index barely changes. Multiplied by $T_R/1000$, it gives the increase in annual payment in MUSD. The difference comes from applying a new rate to the entire accumulated base, not from selling much more product.
+:::
+
+The implementation must preserve the open and closed endpoints. The `searchsorted(..., side="left")` function of <strong><font color="darkmagenta">Numpy</font></strong> places an equality in the tier that ends at that threshold. Outside the tabulated domain we will halt the calculation: It would not be reasonable to silently extrapolate an unknown contractual rate:
+
+```{python}
+def legacy_terms(price65):
+    """Obtain the reference contract's rates with upper endpoints
+    included."""
+    # We compute the contractual index from the adjusted price.
+    index = 50.0 * (
+        np.asarray(price65) - constants["price_spread"] - 8.0
+    ) / 70.0
+
+    # We verify that the index lies within the tabulated contractual
+    # domain.
+    if np.any((index <= 0) | (index > 999)):
+        raise ValueError(
+            "The index is outside the tabulated contractual domain."
+        )
+
+    # We look up the rates and fees that correspond to the index.
+    rates = np.array([0.0, 0.04, 0.08, 0.18, 0.25, 0.30, 0.34])
+    fees = np.array([2.0, 2.5, 3.0, 3.8])
+
+    # side="left" keeps the lower tier when the index equals the threshold.
+    rate = rates[np.searchsorted([40, 60, 80, 100, 125, 150], index, side="left")]
+    fee = fees[np.searchsorted([60, 100, 150], index, side="left")]
+
+    return rate * (index - 12.0), fee
+
+def simulate_legacy(inputs, dam_wmt=1.5):
+    """Evaluate the reference payments and the processing company's residual cash."""
+    # We compute the mass and the revenue from the inputs.
+    mass = mass_and_revenue(inputs)
+    participation, fee = legacy_terms(inputs["price65"])
+    payment = (
+        dam_wmt * mass["wet_tailings"]
+        + participation * mass["long_tailings"]
+        + fee * mass["long_third_party"]
+    ) / 1000
+
+    # We compute the costs and build the full waterfall.
+    cost = operating_cost(inputs, mass) + payment
+    cash = cash_waterfall(mass["revenue"], cost)
+    partner_a = (1 - constants["tax_rate"]) * payment
+
+    return {
+        **mass,
+        **cash,
+        "cost": cost,
+        "partner_a": partner_a,
+        "partner_b": cash["fcf"],
+        "combined": partner_a + cash["fcf"],
+    }
+```
+
+The function returns the same final metrics as the JV, which lets us compare structures without changing the definitions. The reference production is still different from the upgraded one; later we will separate the operational effect from the contractual one.
+
+Before simulating, we check four results of the base point and one accounting identity. The tolerance allows for the rounding of the control values, not material differences in the model:
+
+```{python}
+# We define the expected values for the base point.
+expected = {
+    "ebitda": 62.5491187096774,
+    "fcf": 44.41183903225805,
+    "partner_b": 31.209519516129028,
+    "partner_a": 24.456819516129027
+}
+
+# For each expected metric, we verify that the base result
+# matches within the tolerance.
+for metric_i, target_i in expected.items():
+    np.testing.assert_allclose(
+        base_result[metric_i],
+        target_i,
+        atol=1e-5,
+        rtol=0,
+    )
+
+# Then, we verify that the split identity holds.
+np.testing.assert_allclose(
+    base_result["combined"], base_result["fcf"]
+    + (1 - constants["tax_rate"])
+    * (base_result["port"] + base_result["dam"])
+)
+
+print("Base point and split identity verified.")
+```
+
+The control values can be reconstructed with an independent calculator. With the scenario defined, the wet product is 2000.8 kt/year; its dry mass is 1800.72 kt/year. The FOB price is approximately 94.4391 USD/dry t and revenue is 170.0583 MUSD/year. Costs add up to 107.5092 MUSD/year. From an EBITDA of 62.5491 we subtract an accounting depreciation of 14; the 25% tax on the positive result is 12.1373. Finally, subtracting 6 of CAPEX leaves 44.4118 MUSD/year of distributable cash.
+
+This calculation does not reuse the `simulate_jv()` function to build the expected result. That independence is important: Comparing a function against itself, even if it is called from another block, would not detect a wrong formula. For more complex scenarios it is also worth keeping partial balances, because two sign errors could cancel out in the total and stay hidden in a single comparison.
+
+In addition to these manual checks, we reconcile the engine with the formulas stored in the spreadsheet. To **reconcile** means to compare results that represent the same concept, period, and unit, identify the difference, and demand an explicit tolerance. It is not enough for the totals to look alike after rounding them.
+
+In the file, `A` and `B` identify the cash flows by company; in Python we use `partner_a` and `partner_b`. The correspondence is declared only once. The remaining keys are shared between both representations:
+
+```{python}
+# We define a dictionary that maps the Python metrics to the
+# corresponding ones in the spreadsheet.
+metric_mapping = {
+    "wet_tailings": "wet_tailings",
+    "wet_third_party": "wet_third_party",
+    "wet_total": "wet_total",
+    "fob": "fob",
+    "revenue": "revenue",
+    "cost": "cost",
+    "port": "port",
+    "dam": "dam",
+    "ebitda": "ebitda",
+    "ebit": "ebit",
+    "tax": "tax",
+    "fcf": "fcf",
+    "partner_a": "A",
+    "partner_b": "B",
+    "combined": "combined",
+}
+
+# We build a DataFrame that compares the results in
+# Python against the spreadsheet.
+regime_comparison = pd.DataFrame(
+    {
+        "Python": {key_i: base_result[key_i] for key_i in metric_mapping},
+        "Spreadsheet": {
+            key_i: workbook_outputs.loc[row_i, "Régimen"]
+            for key_i, row_i in metric_mapping.items()
+        },
+    },
+)
+
+# We build the column with the difference between the two.
+regime_comparison["Difference"] = (
+    regime_comparison["Python"]
+    - regime_comparison["Spreadsheet"]
+)
+
+# We verify that the differences are null within the specified tolerance.
+np.testing.assert_allclose(
+    regime_comparison["Python"],
+    regime_comparison["Spreadsheet"],
+    atol=1e-8,
+    rtol=0,
+)
+```
+
+The `regime_comparison` object keeps both sources and their difference without rounding the calculations. Now we show a financial selection; the previous check also included masses, FOB price, and infrastructure payments, each in its corresponding unit:
+
+```{python}
+regime_comparison.loc[["revenue", "cost", "ebitda", "tax", "fcf", "partner_a", "partner_b"]]
+```
+
+The differences are null at the required precision. If you change an input of the file, this reconciliation must keep passing after recalculating and saving the spreadsheet. The manual checks above, in contrast, document specifically the published base point: You must review them if you decide to build a different case. Later we will repeat the reconciliation over all the years, where the change in working capital appears.
+
+An industrial replica needs more than this local test. It must reconcile revenue, costs, taxes, and payments by entity against the independent reference calculation, including prices just before, exactly at, and just after each tier. It must also include cases with negative EBIT. Matching at a single price does not verify a tiered contractual function.
+
+### Price curve
+
+A deterministic curve keeps every input fixed except one. It does not deliver probabilities, but it lets us recognize thresholds, slope changes, and regions where one alternative outperforms another. For this case we will compare five structures. The reference contract keeps its tiered formula. The JVs let us separate the effect of improving the operation, changing only the share, or renegotiating a full package of terms. In all the percentages we will write A's share first and then B's.
+
+: Economic modes that describe the possible contractual alternatives to consider in this exercise {#tbl-financial-modes}
+
+| Mode | Operation | Share A/B | Port | Tailings dam |
+|:------|:---|:---|:---|:---|
+| Reference contract. | Reference. | Tiered payment and residual cash. | According to its formula. | According to its formula. |
+| JV with reference operation. | Reference. | 50/50. | 6.0 | 1.5 |
+| Upgraded JV 50/50. | Upgraded. | 50/50. | 6.0 | 1.5 |
+| Upgraded JV 60/40. | Upgraded. | 60/40. | 6.0 | 1.5 |
+| Alternative 60/40 package. | Upgraded. | 60/40. | 4.5 | 2.5 |
+
+The fees in the JV rows are in USD/wet t. They are economic modes of the example, not a legal classification of partnerships. The upgraded JV 60/40 isolates the change in share; the last package modifies three decisions at once. Its difference with respect to the upgraded JV cannot be attributed entirely to the 60/40. This precaution seems small, but it avoids misleading conclusions when composite scenarios are presented:
+
+```{python}
+# We define the alternative contracts and generate the price curve
+# for each mode.
+alternative_contract = {"share": 0.60, "port_wmt": 4.5, "dam_wmt": 2.5}
+share_only_contract = {**base_contract, "share": 0.60}
+prices = np.linspace(40.0, 220.0, 1801)
+curves = {
+    "Reference contract": simulate_legacy({**reference, "price65": prices}),
+    "JV with reference operation": simulate_jv(
+        {**reference, "price65": prices}, base_contract),
+    "Upgraded JV 50/50": simulate_jv({**base, "price65": prices}, base_contract),
+    "Upgraded JV 60/40": simulate_jv({**base, "price65": prices}, share_only_contract),
+    "Alternative 60/40 package": simulate_jv(
+        {**base, "price65": prices}, alternative_contract),
+}
+```
+
+Each entry of `curves` contains one result per price. We will plot the cash flows of the two parties in separate rows with the same horizontal axis. That way we can check whether an apparent improvement for one party coincides with an unviable zone for the other:
+
+```{python}
+#| label: fig-curvas-precio-contratos
+#| fig-cap: "Annual cash flows by party under different prices, with all other assumptions fixed. The steps come from the contractual rates; the JV curves reflect participation in gains and losses."
+# Color map to use.
+colors = ["#555555", "#D55E00", "#0072B2", "#8B4DA8", "#009E73"]
+
+# We initialize our figure.
+fig, axes = plt.subplots(nrows=2, ncols=1, figsize=(9, 8), sharex=True)
+for ax_i, metric_i, title_i in zip(
+    axes,
+    ["partner_a", "partner_b"],
+    ["Company A", "Company B"]
+    ):
+    for (label_j, result_j), color_j in zip(curves.items(), colors):
+        ax_i.plot(
+            prices,
+            result_j[metric_i],
+            label=label_j,
+            color=color_j,
+            linewidth=1.8,
+        )
+
+    ax_i.axhline(0, color="black", linewidth=0.8)
+
+    # We label each panel and its corresponding vertical axis.
+    ax_i.set_title(title_i, loc="left", fontsize=14, fontweight="bold", pad=10)
+    ax_i.set_ylabel("MUSD/year", fontsize=12, labelpad=10)
+
+# We label the figure globally and finish.
+axes[0].legend(fontsize=10, loc="upper left", frameon=True)
+axes[1].set_xlabel("65% Fe price (USD/dry metric t)", fontsize=12, labelpad=10)
+fig.subplots_adjust(left=0.11, right=0.98, bottom=0.09, top=0.96, hspace=0.25)
+plt.tight_layout()
+```
+
+The reference curve of Company A keeps growing in the high tiers. What can be approximated as a limit is its relative share of the combined value, not necessarily its absolute income. To tell both things apart, we define the effective share $\rho=Y_{A}/(Y_{A}+Y_{B})$. It has a simple reading as a split of a gain only when the denominator is positive and both parties have non-negative cash flows. Near a zero denominator, the ratio becomes unstable; with one party in a loss it can exceed 100%.
+
+We can also study the **marginal** share; that is, what fraction of an additional dollar of combined value a party receives when the price changes. Within a regular tier:
+
+$$
+\rho_{\mathrm{marginal}} =\frac{dY_{A}/dP_{65}}{d(Y_{A}+Y_{B})/dP_{65}}
+\tag{15}
+$$
+
+In a JV, with production and fees fixed and both entities under the assumed tax regime, the price increase is split according to $s$. In the tiered contract, the slope depends on the rate in force. At the jumps the ordinary derivative does not exist; a difference quotient that crosses a tier mixes a discontinuity with a slope. For that reason we will not use an indiscriminate numerical derivative to claim what marginal percentage the contract delivers.
+
+The most direct comparison is the difference $\triangle Y_{A}(P)=Y_{A,\mathrm{JV}}(P)-Y_{A,\mathrm{ref}}(P)$. A positive value favors the JV for that party. A regular crossing through zero represents indifference, but a jump can change the sign without passing through zero. Any automatic search for thresholds must separate the intervals of continuity.
+
+::: {.callout-warning}
+
+## A payment floor does not guarantee a floor we can collect
+
+The reference can keep paying Company A while Company B has negative cash flow. That outcome is a contractual result conditioned on operational continuity and compliance. It is not a collection guarantee. If the plant stops, or if the counterparty cannot finance its losses, we must build that response into the model. A distribution of payments that are legally due is not yet a distribution of payments actually received.
+:::
+
+The next figure separates the effective percentage from the absolute value of switching contracts. In the upper panel we omit regions where the combined value is at most 5 MUSD/year or where one of the parties is in the red. That display threshold avoids amplifying a ratio whose denominator is tiny; it does not remove those scenarios from the risk analysis.
+
+We prepare the admissible percentages and the cash-flow difference separately. The sentinel value `NaN` marks regions we will not draw as percentages, while the original economic values stay intact in `curves`:
+
+```{python}
+# We compute the effective share and the cash-flow difference for each
+# scenario.
+participation_curves = {}
+
+for label_i, result_i in curves.items():
+    valid_i = (
+        (result_i["combined"] > 5)
+        & (result_i["partner_a"] >= 0)
+        & (result_i["partner_b"] >= 0)
+    )
+
+    ratio = np.full_like(prices, np.nan)
+    np.divide(
+        100 * result_i["partner_a"],
+        result_i["combined"],
+        out=ratio,
+        where=valid_i,
+    )
+
+    participation_curves[label_i] = ratio
+
+difference = (
+    curves["Upgraded JV 50/50"]["partner_a"]
+    - curves["Reference contract"]["partner_a"]
+)
+```
+
+The previous arrays feed two panels that share the same price axis. The drawing does not recompute any contractual rule:
+
+```{python}
+#| label: fig-participacion-y-ventaja-contrato
+#| fig-cap: "Top, effective share of the combined cash flow where both parties receive non-negative cash and the total exceeds 5 MUSD/year. Bottom, absolute advantage of the upgraded JV for Company A relative to the reference, without excluding losses."
+# We build our figure.
+fig, axes = plt.subplots(nrows=2, ncols=1, figsize=(9, 8), sharex=True)
+
+for (label_i, ratio_i), current_color_i in zip(participation_curves.items(), colors):
+    axes[0].plot(prices, ratio_i, color=current_color_i, label=label_i)
+
+axes[1].plot(prices, difference, color="#0072B2")
+axes[1].axhline(0, color="black", linewidth=0.8)
+
+# We label the axes and make the final adjustments.
+axes[0].set_title(
+    "Effective share of positive cash",
+    loc="left",
+    fontsize=14,
+    fontweight="bold",
+    pad=10,
+)
+
+axes[0].set_ylabel(
+    "Company A share (%)",
+    fontsize=12,
+    labelpad=10,
+)
+
+axes[0].legend(fontsize=9, loc="lower right")
+axes[1].set_title(
+    "Absolute advantage of the upgraded 50/50 JV",
+    loc="left",
+    fontsize=14,
+    fontweight="bold",
+    pad=10,
+)
+
+axes[1].set_xlabel(
+    "65% Fe price (USD/dry metric t)",
+    fontsize=12,
+    labelpad=10,
+)
+
+axes[1].set_ylabel(
+    "Difference (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+fig.subplots_adjust(left=0.13, right=0.98, bottom=0.09, top=0.96, hspace=0.30)
+plt.tight_layout()
+```
+
+The drops in the relative advantage coincide with the stepwise increases in the reference payment. They are not sudden deteriorations in the JV's operation. Identifying them matters when we negotiate a continuous formula against an alternative with thresholds.
+
+We can also flip the question: For a given price and given fees, what share leaves Company A indifferent? If $V\neq0$, we set $sV+(1-\tau)A_T=Y_{A,\mathrm{ref}}$ and solve:
+
+$$
+s^*(P)=\frac{Y_{A,\mathrm{ref}}(P)-(1-\tau)A_T(P)}{V(P)}
+\tag{16}
+$$
+
+If $V>0$, any share $s\geq s^*$ matches or beats the reference. If $V<0$, the inequality flips: $s\leq s^*$, because raising the share assigns more losses. With $V=0$, the percentage does not change the cash flow and we must compare the private income directly against the reference. A result outside $[0,1]$ indicates that the break-even point cannot be reached with an admissible split at those fees; we should not clip it and present it as a solution.
+
+This calculation lets us review share proposals without losing sight of the economic region. A resulting 60/40 split can raise value at high prices and worsen the financing need at low prices. To judge the package we need to weigh those scenarios and define how much risk we are willing to accept.
+
+Equation (16) lets us plot the **minimum admissible share** whenever the distributable cash is positive. We will compare the fees of the base JV with those of the alternative package. For each price we keep the same upgraded operation and the same contractual reference; only the pair of fees changes. This way we can tell a 60% offer apart from a reduction in the percentage needed to match the alternative.
+
+If $s^*<0$ and $V>0$, Company A's private payments already exceed the reference and the minimum admissible share is zero. If $s^*>1$, not even assigning all the distributable cash to Company A reaches the reference contract. We will keep the algebraic threshold unmodified and store the minimum admissible share separately. Cases with $V\leq0$ will not be drawn as a minimum percentage: They require the reverse inequality or the direct comparison we just explained.
+
+```{python}
+# We define the fee packages.
+tariff_packages = {
+    "Base fees": base_contract,
+    "Alternative fees": alternative_contract,
+}
+
+minimum_shares = {}
+
+# We iterate over each fee package and compute the threshold and the
+# minimum share.
+for label_i, contract_i in tariff_packages.items():
+    current_result_i = simulate_jv({**base, "price65": prices}, contract_i)
+    numerator_i = (
+        curves["Reference contract"]["partner_a"]
+        - (1 - constants["tax_rate"])
+        * current_result_i["dam"]
+    )
+
+    threshold = np.full_like(prices, np.nan)
+    np.divide(
+        numerator_i,
+        current_result_i["fcf"],
+        out=threshold,
+        where=current_result_i["fcf"] > 0,
+    )
+
+    admissible_i = np.where(
+        (current_result_i["fcf"] > 0) & (threshold <= 1),
+        np.maximum(0, threshold),
+        np.nan,
+    )
+
+    minimum_shares[label_i] = {
+        "threshold": threshold,
+        "minimum": admissible_i,
+        "fcf": current_result_i["fcf"],
+    }
+
+# We identify the prices where both packages have non-positive cash.
+both_nonpositive = np.logical_and.reduce(
+    [item_i["fcf"] <= 0 for item_i in minimum_shares.values()]
+)
+```
+
+The results distinguish three situations: A sufficient percentage within the contractual domain, a requirement above 100%, and a non-positive cash regime. We draw the 50% and 60% proposals as horizontal reference lines; they are percentages of distributable cash, not percentages of Company A's total income:
+
+```{python}
+#| label: fig-participacion-minima-paquetes
+#| fig-cap: "Minimum share for A to match the reference contract with positive distributable cash, under two fee packages. The horizontal lines represent 50% and 60% proposals. Triangles indicate thresholds above 100%; the gray band identifies prices where both packages have non-positive distributable cash."
+# We start our figure.
+fig, ax = plt.subplots(figsize=(9, 6))
+ax.fill_between(
+    prices,
+    0,
+    100,
+    where=both_nonpositive,
+    color="#777777",
+    alpha=0.13,
+    label="Non-positive cash in both packages",
+)
+
+for (label_i, item_i), color_i in zip(minimum_shares.items(), ["#0072B2", "#009E73"]):
+    ax.plot(
+        prices,
+        100 * item_i["minimum"],
+        color=color_i,
+        linewidth=2,
+        label=label_i,
+    )
+
+    above_i = np.flatnonzero(item_i["threshold"] > 1)[::30]
+    ax.scatter(
+        prices[above_i],
+        np.full(len(above_i), 100),
+        marker="^",
+        s=25,
+        color=color_i,
+    )
+
+# We draw the reference lines for the 50/50 and 60/40 proposals and
+# label the title and the axes.
+ax.axhline(50, color="#D55E00", linestyle="--", label="50/50 proposal")
+ax.axhline(60, color="#8B4DA8", linestyle="--", label="60/40 proposal")
+
+ax.set_xlabel(
+    "65% Fe price (USD/dry t)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.set_ylabel(
+    "Minimum share of A (%)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.set_ylim(-3, 104)
+ax.legend(loc="upper right", fontsize=10)
+fig.subplots_adjust(left=0.12, right=0.98, bottom=0.14, top=0.97)
+```
+
+The vertical distance between a proposal and its minimum curve measures the slack in share for Company A, within the regime drawn. It does not measure Company B's benefit, nor does it prove that the package is acceptable to both sides. The jumps reflect tier changes in the reference contract. A minimum can rise abruptly even when the JV's operation does not change.
+
+The non-positive cash band does not mean that no percentage can improve a party's total cash flow either. Its private payments still exist. What it means is that raising its share stops being a way to assign it more positive cash. This distinction keeps us from reading a loss region with the wrong negotiation rule.
+
+## Representing uncertainty and understanding risk
+
+### From point assumptions to a distribution of futures
+
+As discussed in [the corresponding blog entry (in Spanish)](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-al-calculo-de-probabilidades/#variables-aleatorias), a **random variable** represents a quantity whose value we do not know yet and for which we specify a probability distribution. A realization is one possible value of that variable. A scenario combines coherent realizations of all the uncertain inputs.
+
+**Monte Carlo** simulation consists of generating many of those scenarios, evaluating the model in each one, and summarizing the outputs. If $\xi$ gathers price, feed, recovery, and costs, the cash flow for a contractual decision $x$ is $Y_{A}(x,\xi)$. The simulated average approximates its expected value:
+
+$$
+\widehat{\mu}_{A} (x)=\frac{1}{N} \sum_{j=1}^{N} Y_{A}(x,\xi_{j} )
+\tag{17}
+$$
+
+The statistical basis is the [**law of large numbers**](/apuntes/calculo-incertidumbre-y-optimizacion/distribuciones-especificas-de-probabilidad/#ley-de-los-grandes-números) (in Spanish): Under appropriate conditions, the average of independent realizations of a random variable approaches its expected value as the sample size grows. In our case the output must have a finite expected value; to use the usual standard-error formula we also need a finite variance. The distributions in this exercise meet those conditions for the operations we are applying.
+
+The law does not say that all outcomes become similar as $N$ grows. The distribution of bad and good years remains wide. What stabilizes is our estimate of a property of that distribution. Going from 20,000 to 40,000 scenarios does not make the plant any less risky: It lets us describe its risk with less numerical noise.
+
+The difference shows up most clearly in a **probability of loss**. If $I_{j}$ equals 1 when a scenario's cash flow is negative and 0 otherwise, the average of those indicators estimates the probability. Its approximate standard error under independence is:
+
+$$
+\widehat p=\frac{1}{N}\sum_{j=1}^{N}\mathbf{1}\{Y_j<0\}\quad; \quad
+\operatorname{SE}(\widehat p)\approx\sqrt{\frac{\widehat p(1-\widehat p)}{N}}
+\tag{18}
+$$
+
+The symbol $\mathbf{1}\{\cdot\}$ denotes the **indicator function**. It does not measure how much is lost, only whether the event occurs. That is why we will need another metric for severity. Moreover, the approximation can be uninformative for very rare events with few observed cases: Seeing no losses in a finite sample does not actually prove that their probability is zero.
+
+The expected value is an average under the chosen distribution; it is neither the most likely year nor a kind of promise or commitment. When there are tiered taxes, products between variables, and stepwise payments, evaluating the model at the average inputs does not necessarily reproduce the average output either.
+
+Before choosing distributions we will separate two groups. The iron price, the annual recovery, and certain costs are uncertainties of an exogenous nature. The share percentage and the fees are decisions we want to evaluate. We can explore a negotiation band, but we must not draw the fees of each candidate at random and then claim that we optimized a fixed decision. Here each contract stays fixed during its evaluation.
+
+There are three sources of uncertainty that we should keep apart. The first is the variation of the future, such as a price we do not know yet. The second is uncertainty about the parameters we use to describe that future, such as a volatility estimated from only a few years of data. The third is model uncertainty: We may have omitted a physical relationship, a closure decision, or a clause that changes the result.
+
+The main simulation represents the first source conditional on fixed parameters. The stress test explores part of the second and third, but does not exhaust them. If we present a Monte Carlo interval as if it included all of them, we would be attributing to the calculation a certainty it does not have.
+
+The time scale matters too. A daily price can vary widely within a year without its annual average having the same dispersion. Because our engine represents annual results, the distributions must describe compatible annual inputs. Directly using the volatility of daily changes as proxies for the variability of annual levels would mix different objects. Before fitting a distribution we need to define what observation a row of our data represents.
+
+The **coefficient of variation**, $\mathrm{CV}=\sigma/\mu$, measures relative dispersion: It divides the standard deviation by the mean. A CV of 25% with a mean of 100 implies a standard deviation of 25, not an interval that forces the price to stay between 75 and 125.
+
+| Input | Distribution used in the exercise | Center or parameters | Dispersion |
+|:---|:---|:---|:---|
+| Tailings recovery | Beta | Mean 0.095 | CV 0.15 |
+| Third-party recovery | Beta | Mean 0.62 | CV 0.18 |
+| Tailings feed | Normal truncated at zero | Location 18000 kt/year | Scale equal to 12% of the location |
+| Third-party feed | Beta-PERT | Minimum 100, mode 800, maximum 1600 kt/year | Concentration 4 |
+| 65% Fe price | Lognormal conditioned on a price above 20 | Mean of the original distribution 115 | Original CV 0.30 |
+| Wet freight | Lognormal | Mean 20 USD/t | CV 0.20 |
+| Effective conversion costs | Lognormal | Means of the upgraded scenario | CV 0.18 |
+
+The coefficients of variation are dispersion parameters adopted for the study; the PERT band is an assumption about material availability. An expert band and a statistical estimate do not carry the same quality of evidence. To calibrate a new application, we must separate realized observations, budgets, and projections, check their periods and units, and compute the dispersion from a comparable sample. A column that contains future years should not be treated entirely as observed history.
+
+Having the right support is not enough for a distribution either. The truncated normal feed avoids negative masses, but it does not incorporate a maximum plant capacity. In this exercise we leave that capacity without an explicit constraint; if a binding capacity is known, we must incorporate it before accepting high-feed scenarios. A total supply interruption may require a point probability at zero, which a continuous PERT distribution cannot provide.
+
+::: {.callout-note}
+## Resources to reproduce the distributions
+
+The [documentation of the distributions in <strong><font color="darkmagenta">Scipy</font></strong>](https://docs.scipy.org/doc/scipy/reference/stats.html) describes the objects used here. The `ppf()` method computes percentiles; that is, values associated with cumulative probabilities. In the [truncated normal](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.truncnorm.html), the bounds are expressed in standardized units relative to `loc` and `scale`, not directly in tonnes. The complete references have been added to the [blog's bibliography](/bibliografia.qmd#simulacion-y-diseno-de-contratos).
+:::
+
+The chosen distribution must answer two questions: Which values are possible and how is probability spread among them. The **support** answers the first. The density, the percentiles, and the parameters answer the second. A normal distribution has unbounded support on both sides, so it can assign negative recoveries or recoveries above one. Notice that even if those probabilities are small, this does not make the choice physically exact.
+
+A **percentile** lets us walk through the distribution by means of probabilities. If the 0.1 percentile of the price is 75, then roughly 10% of the probability sits at prices less than or equal to 75. To generate a realization we can draw a uniform probability $U$ between 0 and 1 and evaluate $F^{-1}(U)$, where $F$ is the cumulative distribution function. This construction will be useful both to simulate independent marginals and to introduce dependence without changing them.
+
+1. **Bounded distributions for recoveries:** A beta distribution has support between 0 and 1. If we want mean $\mu$ and variance $v=(\mu\mathrm{CV})^2$, its shape parameters follow from:
+
+    $$
+    \kappa =\frac{\mu (1-\mu )}{v} -1\quad ;\quad \alpha =\mu \kappa \quad ;\quad \beta =(1-\mu )\kappa
+    \tag{19}
+    $$
+
+    We require $0<v<\mu(1-\mu)$. Not every combination of mean and dispersion can correspond to a bounded fraction. The function will check that condition.
+
+2. **Positive distributions for prices and costs:** A lognormal variable is one whose logarithm follows a normal distribution. If $X$ must have mean $\mu$ and a known CV, the parameters of $\log X$ are:
+
+    $$
+    \sigma_{\log}^{2} =\log (1+\mathrm{CV}^{2} )\quad ;\quad \mu_{\log} =\log (\mu )-\frac{\sigma_{\log}^{2}}{2}
+    \tag{20}
+    $$
+
+    The logarithm does not have mean $\log(\mu)$ except in the degenerate case with no dispersion. Omitting the second term would shift the mean of the original variable.
+
+3. **A band with a most likely value:** The Beta-PERT distribution rescales a beta to the interval $[a,b]$, using a mode $m$ and a concentration $\lambda$. With $\lambda=4$:
+
+    $$
+    \alpha =1+4\frac{m-a}{b-a} \quad ;\quad \beta =1+4\frac{b-m}{b-a} \quad ;\quad \mathrm{E} [X]=\frac{a+4m+b}{6}
+    \tag{21}
+    $$
+
+    For our pre-concentrate feed, the mean is approximately 816.67 kt/year and the mode is 800. This difference is part of the assumption, not an error of the generator.
+
+```{python}
+def beta_from_mean_cv(mean, cv):
+    """
+    Build a beta distribution from a mean and a dispersion that are
+    physically admissible.
+    """
+    # We compute the variance from the mean and the coefficient of variation.
+    variance = (mean * cv) ** 2
+
+    if not 0 < mean < 1 or not 0 < variance < mean * (1 - mean):
+        raise ValueError("Mean and dispersion are incompatible with a beta.")
+
+    # The concentration controls the dispersion without shifting the mean.
+    concentration = mean * (1 - mean) / variance - 1
+
+    return stats.beta(mean * concentration, (1 - mean) * concentration)
+
+def lognormal_from_mean_cv(mean, cv):
+    """
+    Transform moments of the original variable into parameters of its
+    logarithm.
+    """
+    # The following parameters belong to log(X), not to X.
+    sigma = np.sqrt(np.log1p(cv ** 2))
+    mu = np.log(mean) - sigma ** 2 / 2
+
+    return stats.lognorm(s=sigma, scale=np.exp(mu))
+
+
+def pert(low, mode, high):
+    """
+    Represent an expert interval and a mode through a rescaled beta.
+    """
+    # We build the PERT distribution from the parameters of the interval
+    # and the mode.
+    if not low < mode < high:
+        raise ValueError("The mode must lie within the interval.")
+
+    alpha = 1 + 4 * (mode - low) / (high - low)
+    beta = 1 + 4 * (high - mode) / (high - low)
+
+    return stats.beta(alpha, beta, loc=low, scale=high - low)
+```
+
+We have defined three distribution constructors. Now we hand them the parameters of each input to build `marginals`, without generating any random scenarios yet:
+
+```{python}
+# We build the marginal distributions from the base parameters and the
+# constructors we just defined.
+marginals = {
+    "tailings_recovery": beta_from_mean_cv(
+        base["tailings_recovery"],
+        0.15,
+    ),
+    "third_party_recovery": beta_from_mean_cv(
+        base["third_party_recovery"],
+        0.18,
+    ),
+    "tailings_kt": stats.truncnorm(
+        -1 / 0.12,
+        np.inf,
+        loc=base["tailings_kt"],
+        scale=base["tailings_kt"] * 0.12,
+    ),
+    "third_party_kt": pert(100, base["third_party_kt"], 1600),
+    "price65": lognormal_from_mean_cv(base["price65"], 0.30),
+    "freight_wmt": lognormal_from_mean_cv(base["freight_wmt"], 0.20),
+    "tailings_cost": lognormal_from_mean_cv(base["tailings_cost"], 0.18),
+    "third_party_cost": lognormal_from_mean_cv(base["third_party_cost"], 0.18),
+}
+```
+
+The `marginals` object stores one distribution per variable. They are called **marginal distributions** because they describe each input separately; we have not yet specified how they relate to one another. To begin with, we will assume independence. That is a hypothesis of the experiment, not a demonstrated property of the operation.
+
+The relationship $P_{62}=P_{65}-12$ does not admit just any price either. To keep the contractual index positive, we will condition on $P_{65}>20$. If $F$ is the original distribution and $U$ is uniform between 0 and 1, then $F^{-1}(F(20)+(1-F(20))U)$ generates that conditioned distribution. This renormalizes probabilities; it does not artificially pile up a mass at the boundary the way clipping values with the `maximum()` function would.
+
+```{python}
+def sample_inputs(size, seed):
+    """
+    Generate independent scenarios, keeping the inputs that are not drawn
+    fixed.
+    """
+    # We set the random seed to guarantee reproducibility of the experiment.
+    rng = np.random.default_rng(seed)
+
+    # We define the uncertain inputs from the marginal distributions.
+    inputs = dict(base)
+
+    # We iterate over each uncertain input and generate samples from its
+    # marginal distribution.
+    for name_i, distribution_i in marginals.items():
+        uniform_i = rng.uniform(size=size)
+
+        if name_i == "price65":
+            # We compute the cumulative probability up to the lower bound.
+            lower_probability_i = distribution_i.cdf(20.0)
+            uniform_i = lower_probability_i + (1 - lower_probability_i) * uniform_i
+
+        uniform_i = np.clip(uniform_i, 1e-12, 1 - 1e-12)
+        inputs[name_i] = distribution_i.ppf(uniform_i)
+
+    return inputs
+```
+
+The function returns a dictionary with one array per uncertain input. The next block fixes the sample size, generates scenarios, and evaluates the base contract over them.
+
+```{python}
+sample_size = 20000
+training_inputs = sample_inputs(sample_size, seed=20261116)
+simulated = simulate_jv(training_inputs, base_contract)
+print(f"Original probability of P65 <= 20: {marginals['price65'].cdf(20):.3e}")
+```
+
+The seed lets us reproduce the sample: With the same code and generator we obtain the same numbers. It does not prove that the distribution is correct. The 62% Fe price is derived inside the engine, so it is never drawn as if it were independent of the 65% price.
+
+The probability excluded by the bound is tiny under these parameters. Even so, stating the domain explicitly is preferable to introducing impossible prices into a contract that does not define how to treat them. A distribution with a lot of mass outside the domain would call for reformulating the scenario, not simply discarding an important part of its results.
+
+### Reading risk and sensitivity
+
+To summarize a cash distribution we will compute its mean, its 0.1 and 0.9 percentiles, and the frequency of negative values. A **0.1 percentile** is a threshold below which roughly 10% of the outcomes fall. Do not confuse it with the average of that group.
+
+We will also compute the **mean of the lower 10% tail**, which we will denote $\mathrm{LCVaR}_{0.10}$. We use this notation to remind ourselves that we are looking at low earnings, not positive losses in an upper tail. A definition that works even when there are point masses is:
+
+$$
+\mathrm{LCVaR}_{q} (Y)=\frac{1}{q} \int_{0}^{q} F_{Y}^{-1}(u)\, du
+\tag{22}
+$$
+
+In a sample with $qN$ an integer, it is enough to sort and average the $qN$ smallest values. A result of $-20$ MUSD means that the worst 10% has, on average, that cash requirement. It does not mean that the maximum loss is capped at 20:
+
+```{python}
+def lower_tail_mean(values, fraction=0.10):
+    """
+    Average exactly the lower fraction of a sample, without sorting the
+    rest.
+    """
+    # We convert the values to a Numpy array to make them easier to handle.
+    values = np.asarray(values)
+
+    # We check that the fraction is valid and that the array is not empty.
+    if not 0 < fraction <= 1 or values.ndim != 1 or values.size == 0:
+        raise ValueError(
+            "A nonempty vector and a fraction between 0 and 1 are required."
+        )
+
+    # We compute the number of elements that correspond to the lower
+    # fraction.
+    count = fraction * len(values)
+
+    # We check that the number of elements is an integer, as the
+    # definition requires.
+    if not np.isclose(count, round(count)):
+        raise ValueError(
+            "Choose a sample size such that qN is an integer."
+        )
+
+    # We partition the array to get the smallest elements without sorting
+    # the whole sample.
+    count = int(round(count))
+
+    return np.partition(values, count - 1)[:count].mean()
+
+def summarize(values):
+    """
+    Summarize profitability, loss frequency, lower tail, and numerical
+    error.
+    """
+    # Once again we convert the values to a Numpy array to make them easier
+    # to handle.
+    values = np.asarray(values)
+
+    return {
+        "Mean": values.mean(), "P10": np.quantile(values, 0.10),
+        "P90": np.quantile(values, 0.90),
+        "Probability of loss": np.mean(values < 0),
+        "Mean of the worst 10%": lower_tail_mean(values),
+        "Standard error of the mean": values.std(ddof=1) / np.sqrt(len(values)),
+    }
+```
+
+We can now compute the same metrics for any vector of outcomes. We apply that definition, without modifying it between entities, to the plant's cash flow and to that of both companies:
+
+```{python}
+pd.DataFrame(
+    {
+        label_i: summarize(simulated[key_i]) for label_i, key_i in
+        [
+            ("Plant FCF", "fcf"),
+            ("Company A", "partner_a"),
+            ("Company B", "partner_b"),
+        ]
+    },
+).T
+```
+
+In this sample, the plant's mean FCF is approximately 42.99 MUSD/year, versus 44.41 in the deterministic calculation. Its simulated probability of loss is close to 18.6%, and the mean of the worst 10% reaches approximately -36.97 MUSD/year. A positive average therefore coexists with significant financing needs in adverse scenarios.
+
+Company A shows a mean close to 23.76 MUSD/year and a probability of loss of 16.4%; for B those values are approximately 30.56 and 10.1%. The private payments change the exposure of each entity. If we looked only at the plant's FCF, we would lose precisely the difference that matters for designing the contract.
+
+The probabilities in this table are on a scale from zero to one. They are simulated frequencies under the assumptions of this section. They must not be swapped for figures from another experiment that drew only the price, or that also drew the fees. Different sets of uncertainties produce different distributions.
+
+The last column measures the **error associated with the Monte Carlo simulation**: The numerical uncertainty of the average due to using a finite sample. For independent scenarios its magnitude is approximated by $s_Y/\sqrt{N}$. Cutting that error in half requires roughly quadrupling $N$. It does not fix a mis-modeled cost, an omitted correlation, or a wrong distribution.
+
+The FCF distribution shows where the plant's cash concentrates and what part of the sample requires financing. Later we will return to the same scenarios to place them on the plane of both companies' cash flows and overlay the negotiation alternatives:
+
+```{python}
+#| label: fig-distribucion-caja-y-partes
+#| fig-cap: "Distribution of the plant's FCF under the fixed contract. The vertical line separates the scenarios that generate cash from those that require financing."
+# We build our figure.
+fig, ax = plt.subplots(figsize=(9, 5))
+ax.hist(simulated["fcf"], bins=65, color="#0072B2", alpha=0.8)
+ax.axvline(0, color="#D55E00", linewidth=1.5)
+
+# We label the axes and make the final adjustments.
+ax.set_title(
+    "Distribution of the plant's FCF under the fixed contract",
+    fontsize=14,
+    fontweight="bold",
+    loc="left",
+    pad=10,
+)
+
+ax.set_xlabel(
+    "Plant FCF (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.set_ylabel(
+    "Scenarios",
+    fontsize=12,
+    labelpad=10,
+)
+
+fig.subplots_adjust(left=0.12, right=0.98, bottom=0.16, top=0.97)
+```
+
+A high price tends to lift the cash of both parties; a low one can hurt both. That shared exposure can coexist with opposing interests when negotiating fees. Market variation moves the business; the split moves the allocation of a given business.
+
+::: {.callout-note}
+## The same mean can hide different decisions
+
+Consider two hypothetical contracts for the same party. The first pays 10 MUSD with certainty. The second delivers 30 MUSD half of the time and requires contributing 10 MUSD the other half. Both have an expected value of 10 MUSD, but only the second requires the capacity to finance losses. If that capacity does not exist, the equality of means is of little use for deciding.
+:::
+
+The lower tail answers a concrete financing question. Instead of asking for the worst observed value, which can change a lot when we add scenarios, we ask for the average outcome within an unfavorable fraction defined in advance. The choice of 10% is not universal: An organization may want to look at 5%, 1%, or a set of stress scenarios. What matters is to keep the definition fixed when comparing contracts and to have enough observations in that region.
+
+We must also distinguish **sensitivity** from **control**. A price can be the variable with the largest effect and, at the same time, be outside the negotiation. A fee can have a smaller effect on total cash and still be directly negotiable. Sensitivity tells us where the result changes; decision design identifies which levers we can pull and which consequences we accept.
+
+### Comparing the arrangements by return and risk
+
+The price curves showed the behavior of each arrangement with the operation held fixed. Now we need to compare complete distributions. A **ranking** requires declaring its criterion: We will order by each party's mean cash flow, from highest to lowest, and show next to it its P10–P90 band and its probability of loss. The order can change when we switch companies or give priority to the lower tail.
+
+For the comparison to be interpretable, each alternative will face the same prices and freight rates and the same relative level of operational demand. This technique is called **common random numbers**: We pair the scenarios instead of drawing a different market for each contract. If a scenario sits at the P10 of recovery in the upgraded operation, we will also use the P10 of the reference recovery, but with its own distribution.
+
+In the reference operation we will keep the coefficient of variation associated with recovery, replacing its mean with 8.5%. We will scale the supplementary feed and the costs by the ratio of their base points. This preserves the relative shape of those distributions but moves their levels to the corresponding scenario. It is an explicit comparative assumption, not an additional historical calibration. The quantile transformation of the recovery respects its support between zero and one:
+
+```{python}
+def reference_scenarios(improved_inputs):
+    """
+    Pair the reference operation with the scenarios of the upgraded one.
+    """
+    result = dict(improved_inputs)
+    # Recovery: Same quantile and same CV, with another physically valid
+    # mean.
+    quantiles = (
+        marginals["tailings_recovery"]
+        .cdf(improved_inputs["tailings_recovery"])
+    )
+
+    result["tailings_recovery"] = beta_from_mean_cv(
+        reference["tailings_recovery"], 0.15
+    ).ppf(np.clip(quantiles, 1e-12, 1 - 1e-12))
+
+    # Positive magnitudes: Same proportional shock on different levels.
+    for key_i in ["third_party_kt", "tailings_cost", "third_party_cost"]:
+        result[key_i] = improved_inputs[key_i] * reference[key_i] / base[key_i]
+
+    return result
+```
+
+The `reference_scenarios()` function preserves the correspondence between futures. Now we evaluate exactly the five arrangements from the business curves and compute their metrics with the `summarize()` function. The fees are fixed decisions within each arrangement; they are not drawn as if they were market risk:
+
+```{python}
+# We simulate the reference scenarios from the training inputs.
+reference_draws = reference_scenarios(training_inputs)
+
+# We build the business samples from the reference scenarios.
+business_samples = {
+    "Reference contract": simulate_legacy(reference_draws),
+    "JV with reference operation": simulate_jv(
+        reference_draws,
+        base_contract,
+    ),
+    "Upgraded JV 50/50": simulated,
+    "Upgraded JV 60/40": simulate_jv(
+        training_inputs,
+        share_only_contract,
+    ),
+    "Alternative 60/40 package": simulate_jv(
+        training_inputs,
+        alternative_contract,
+    ),
+}
+
+# We compute each company's ranking from the simulated results.
+business_rankings = {}
+for party_i in ["partner_a", "partner_b"]:
+    table_i = pd.DataFrame({
+        label_j: summarize(result_j[party_i])
+        for label_j, result_j in business_samples.items()
+    }).T
+
+    table_i = table_i.sort_values("Mean", ascending=False)
+    table_i.insert(0, "Rank", np.arange(1, len(table_i) + 1))
+    business_rankings[party_i] = table_i
+
+# Both panels will use the same monetary scale so that we can compare
+# widths.
+all_limits = np.concatenate(
+    [
+        table_i[["P10", "P90"]].to_numpy().ravel()
+        for table_i in business_rankings.values()
+    ],
+)
+
+# We define the scale limits for the ranking charts.
+rank_left, rank_right = min(-5, all_limits.min() - 5), all_limits.max() + 9
+```
+
+Each table contains one company's ranking. A thick line will represent the interval between its 10th and 90th percentiles, and a diamond will represent the mean. **The band is not a confidence interval for the mean**: It describes the dispersion of economic outcomes. The right-hand column will show the simulated frequency of negative cash flow, computed over the full 20,000 scenarios:
+
+```{python}
+#| label: fig-ranking-modalidades-jv
+#| fig-cap: "Ranking of arrangements by mean cash flow for each company. Diamonds show means; bands, P10–P90; and the right-hand column, probabilities of loss. Each panel has its own order. The alternatives face paired scenarios and JV percentages are expressed as A/B."
+# We define the colors for each business arrangement.
+business_colors = dict(zip(curves, colors))
+
+# We start our figure.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 9),
+    sharex=True,
+)
+
+parties = ["partner_a", "partner_b"]
+companies = ["Company A", "Company B"]
+
+for ax_i, party_i, title_i in zip(axes, parties, companies):
+    table_i = business_rankings[party_i]
+    ax_i.axvspan(rank_left, 0, color="#B33939", alpha=0.08)
+    ax_i.axvline(0, color="#444444", linewidth=1)
+    for position_j, (label_j, row_j) in enumerate(table_i.iterrows()):
+        color_j = business_colors[label_j]
+        ax_i.hlines(
+            position_j,
+            row_j["P10"],
+            row_j["P90"],
+            color=color_j,
+            linewidth=10,
+            alpha=0.32,
+        )
+
+        ax_i.scatter(
+            row_j["Mean"],
+            position_j,
+            marker="D",
+            color=color_j,
+            edgecolor="white",
+            s=65,
+            zorder=3,
+        )
+
+        ax_i.annotate(
+            f"{row_j['Mean']:.1f}",
+            (row_j["Mean"], position_j),
+            xytext=(0, 11),
+            textcoords="offset points",
+            ha="center",
+            fontsize=9,
+        )
+
+        ax_i.text(
+            1.03,
+            position_j,
+            f"{row_j['Probability of loss']:.1%}",
+            transform=ax_i.get_yaxis_transform(),
+            va="center",
+            fontsize=9,
+        )
+
+    ax_i.set_yticks(
+        range(len(table_i)),
+        [f"{i_j + 1}. {label_j}" for i_j, label_j in enumerate(table_i.index)],
+    )
+
+    ax_i.tick_params(axis="y", labelsize=10)
+    ax_i.set_ylim(len(table_i) - 0.5, -0.65)
+    ax_i.set_xlim(rank_left, rank_right)
+    ax_i.set_title(
+        title_i,
+        loc="left",
+        fontsize=14,
+        fontweight="bold",
+        pad=10,
+    )
+
+    ax_i.text(
+        1.03,
+        1.02,
+        "Loss\nprob.",
+        transform=ax_i.transAxes,
+        fontsize=9,
+    )
+
+# Final labeling.
+axes[1].set_xlabel(
+    "Cash flow received (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+fig.subplots_adjust(left=0.32, right=0.88, bottom=0.08, top=0.94, hspace=0.32)
+```
+
+A's ordering must not be read as a recommendation for B. Switching only from 50/50 to 60/40 gives A a larger fraction of both the plant's gains and its deficits. The alternative package also changes the fees, so its effect combines the split and the private transfers. Comparing it with the 60/40 JV at constant fees lets us separate the two mechanisms.
+
+In this sample, the alternative package tops A's ranking with a mean cash flow of approximately 30.1 MUSD/year, but it delivers to B about 24.3 MUSD/year, versus 30.6 for the upgraded 50/50 JV. For B, that 50/50 takes first place by mean. The 60/40 JV at constant fees lowers its probability of loss to approximately 8.3%, at the cost of a lower mean. Therefore, even for a single company, ordering by mean or ordering by loss frequency leads to different preferences.
+
+To assess severity as well as frequency, we keep a table with the mean of the worst 10%. An option can have a high mean and still demand more financing precisely when the operation is stressed:
+
+```{python}
+pd.concat(
+    {
+        "Company A": business_rankings["partner_a"],
+        "Company B": business_rankings["partner_b"]},
+        names=["Party", "Arrangement"]
+    )[
+        [
+            "Rank",
+            "Mean",
+            "P10",
+            "P90",
+            "Probability of loss",
+            "Mean of the worst 10%",
+        ]
+    ]
+```
+
+This comparison keeps the assumption that the reference contract's payments are honored even when the processing company needs to contribute cash. A reduced probability of loss for its recipient describes the payment formula; it does not eliminate counterparty risk. Nor have we selected an optimal contract yet: The ranking shows preferences under one criterion, whereas the negotiation must incorporate the acceptance conditions of both parties.
+
+To explore which inputs matter most we will build a **one-at-a-time sensitivity analysis**: We vary one input between its 10th and 90th percentiles while the others stay at the base point. The tornado chart orders the output swings. It does not decompose the variance or measure interactions, because it does not combine inputs simultaneously:
+
+```{python}
+# We initialize a list in which we will store our results.
+sensitivity_rows = []
+
+# We define readable labels for each input variable.
+labels = {
+    "tailings_recovery": "Tailings recovery",
+    "third_party_recovery": "Third-party recovery",
+    "tailings_kt": "Tailings feed",
+    "third_party_kt": "Third-party feed",
+    "price65": "Iron price",
+    "freight_wmt": "Freight",
+    "tailings_cost": "Tailings conversion cost",
+    "third_party_cost": "Third-party conversion cost",
+}
+
+# We iterate over each input variable and compute the effect of moving it
+# between its P10 and P90 percentiles.
+for name_i, distribution_i in marginals.items():
+    low_i, high_i = distribution_i.ppf([0.10, 0.90])
+    low_result_i = simulate_jv(
+        {**base, name_i: low_i},
+        base_contract,
+    )["fcf"]
+
+    high_result_i = simulate_jv(
+        {**base, name_i: high_i},
+        base_contract,
+    )["fcf"]
+
+    sensitivity_rows.append(
+        {
+            "Variable": labels[name_i],
+            "P10 input": low_result_i,
+            "P90 input": high_result_i,
+            "Swing": abs(high_result_i - low_result_i),
+        },
+    )
+
+# We create a DataFrame with the results and compute the minimum of each
+# row to use it as the base of the tornado chart.
+sensitivity = pd.DataFrame(sensitivity_rows).sort_values("Swing")
+left = sensitivity[["P10 input", "P90 input"]].min(axis=1)
+```
+
+Now we know the result of moving each input on its own. For costs, the high percentile of the input tends to produce the low output cash flow; that is why we keep both extremes without assuming they always follow the same order:
+
+```{python}
+#| label: fig-tornado-contrato
+#| fig-cap: "Sensitivity of the FCF between the P10 and P90 of each input, with the others held fixed. The swing measures a one-at-a-time effect within that band, not a percentage of explained variance."
+# We start our figure.
+fig, ax = plt.subplots(figsize=(9, 5))
+ax.barh(
+    sensitivity["Variable"],
+    sensitivity["Swing"],
+    left=left,
+    color="#0072B2",
+)
+
+ax.axvline(
+    base_result["fcf"],
+    color="#D55E00",
+    linestyle="--",
+    label="Base point",
+)
+
+# We label the axes and close the figure.
+ax.set_xlabel(
+    "Plant FCF (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.legend(loc="lower right", fontsize=10)
+fig.subplots_adjust(left=0.35, right=0.98, bottom=0.14, top=0.97)
+```
+
+If the price dominates these swings, we have a signal of commercial exposure. We cannot conclude that the other variables lack economic importance, nor that the price explains a given percentage of the variance. For that we would need a global analysis that is coherent with the dependence between inputs.
+
+## Designing a negotiation under uncertainty (data-driven)
+
+### What changes the value and what changes the split?
+
+There is a structural difference between improving recovery and raising a fee. A higher recovery changes the mass sold and its associated costs. Its value depends on the incremental margin; it can even be unfavorable if producing more costs more than it brings in. A private fee redistributes cash between the plant and whoever collects it, but its aggregate effect depends on the tax treatment.
+
+To see this, let us write $k=B/1000$, which converts a fee in USD/wet t into MUSD/year. As long as the EBIT is strictly positive and the change does not cross the tax threshold:
+
+$$
+\frac{\partial V}{\partial t_T}=-(1-\tau)k
+\tag{23}
+$$
+
+Substituting into each party's cash flow:
+
+$$
+\frac{\partial Y_{A}}{\partial t_T}=(1-s)(1-\tau)k
+\quad; \quad
+\frac{\partial Y_{B}}{\partial t_T}=-(1-s)(1-\tau)k
+\tag{24}
+$$
+
+The sum of both derivatives is zero. For the port the roles are swapped:
+
+$$
+\frac{\partial Y_{A}}{\partial t_P}=-s(1-\tau)k
+\quad; \quad
+\frac{\partial Y_{B}}{\partial t_P}=s(1-\tau)k
+\tag{25}
+$$
+
+However, when the EBIT is negative, the plant does not get an immediate tax shield for paying a higher fee. In that regime $\partial V/\partial t_T=-k$, while the recipient still receives $(1-\tau)k$ in our model. Therefore:
+
+$$
+\frac{\partial(Y_{A}+Y_{B})}{\partial t_T}=-\tau k
+\tag{26}
+$$
+
+The fee stops being a pure transfer of combined value. The model generates a tax friction by taxing the recipient without immediately recognizing the payer's loss. Modeling accumulated tax losses can change the intertemporal effect; it is not fixed by ignoring the maximum in the tax function.
+
+The share $s$, for its part, is applied after computing $V$:
+
+$$
+\frac{\partial Y_A}{\partial s}=V\quad; \quad\frac{\partial Y_B}{\partial s}=-V
+\tag{27}
+$$
+
+This one is an exact transfer within the model, even when $V<0$. But its direction changes: Raising the share of a negative cash flow increases the required contribution. One percentage point is worth $0.01V$, not $0.01$ times EBITDA or an amount that is universal for all prices.
+
+::: {.callout-note}
+
+## The value of a share point
+
+If the distributable flow of a scenario is $V=40$ MUSD/year, raising the share from 50% to 51% increases Company A's cash flow by 0.40 MUSD/year. In a scenario with $V=-30$, that same percentage point demands an additional 0.30 MUSD/year. The right to the upside and the exposure to funding losses are two sides of the same rule.
+:::
+
+We can verify both tax regimes with a small perturbation of the tailings-dam fee. This check tests an economic property, and not merely that the function runs:
+
+```{python}
+# We define a small perturbation size for the tailings-dam fee.
+step = 1e-4
+
+# We iterate over different prices to verify the effect of the
+# deposition fee.
+for price_i in [60.0, 100.0]:
+    inputs_i = {**base, "price65": price_i}
+    before_i = simulate_jv(inputs_i, base_contract)
+    after_i = simulate_jv(
+        inputs_i,
+        {**base_contract, "dam_wmt": base_contract["dam_wmt"] + step},
+    )
+
+    observed_i = (after_i["combined"] - before_i["combined"]) / step
+    expected_slope_i = (
+        0.0 if before_i["ebit"] > 0 else
+        -constants["tax_rate"] * before_i["wet_total"] / 1000
+    )
+
+    np.testing.assert_allclose(
+        observed_i, expected_slope_i, atol=1e-7,
+    )
+
+print("Combined fee effect verified under both tax regimes.")
+```
+
+The derivatives above are local. We compute them holding the other inputs fixed and without crossing a regime change. They do not allow us to extrapolate a fee indefinitely, nor to ignore the ability to pay of whoever faces it. When an increase pushes EBIT from positive to negative, we must evaluate the full function on both sides of the threshold.
+
+We can understand the plant's threshold by solving for the price that makes $E_{\mathrm{op}}=0$. If production and costs stay fixed, revenue must cover costs plus depreciation. Because the 62% price is obtained by subtracting a fixed difference $d=P_{65}-P_{62}$, the threshold is
+
+$$
+P_{65}^{\mathrm{EBIT} =0}=\frac{\frac{1000\left( K+D \right)}{B\left( 1-h \right)} +\frac{d}{62} +\frac{f}{1-h} +\pi}{1+\frac{1}{62}}
+\tag{28}
+$$
+
+Every term in the numerator is in USD per dry tonne. The denominator appears because raising the 65% price by one dollar also raises the value-in-use adjustment by $1/62$. This threshold is not necessarily the zero-cash price: Depreciation is not CAPEX, and the companies also receive private payments. We can have positive EBIT and insufficient cash if the year's investment is high.
+
+### Placing alternatives and trajectories on the negotiation plane
+
+Derivatives explain directions of change. Now we take them to the plane that matters at the negotiating table: **Cash flow received by A on the horizontal axis and cash flow received by B on the vertical axis**. Each scenario of the base JV produces a pair of coordinates. Coloring each point by the plant's distributable FCF lets us tell whether the two companies receive more simply because the business generates more cash.
+
+The cloud of points shows the set of possible outcomes under uncertainty. We could call it an opportunity map of the business, but it is not yet a **Pareto efficient frontier**. On a frontier of that kind we compare decisions and discard the dominated ones; here we are comparing futures of a fixed contract. We cannot pick a high-price point as if it were a negotiable clause.
+
+On that same plane we will place proposals evaluated **at the deterministic operating point**. The gray lines pass through the base JV: Up and to the right, both parties improve relative to that point; down and to the left, both get worse; in the other quadrants, one party's gain has a counterpart on the other side. That comparison is pointwise. The location of a proposal among many favorable scenarios does not show that it has a high probability of improving both parties.
+
+The following catalog keeps single-lever proposals and one composite package. The 10.5% recovery represents a hypothetical operational improvement. It does not yet include any additional investment needed to achieve it; before treating it as a realizable alternative, we would have to budget that investment and verify metallurgical feasibility:
+
+```{python}
+# We define the negotiation options.
+negotiation_options = {
+    "0": ("Base JV", {}, {}),
+    "1": ("Dam fee at 2.75", {}, {"dam_wmt": 2.75}),
+    "2": ("Port at 4.0", {}, {"port_wmt": 4.0}),
+    "3": ("Port at 8.0", {}, {"port_wmt": 8.0}),
+    "4": ("Tailings recovery at 10.5%", {"tailings_recovery": 0.105}, {}),
+    "5": ("A/B share of 60/40", {}, {"share": 0.60}),
+    "6": ("Alternative 60/40 package", {}, alternative_contract),
+}
+
+# We simulate each option and compute the changes relative to the base point.
+option_rows = []
+for option_id_i, (label_i, input_changes_i, contract_changes_i) in negotiation_options.items():
+    current_result_i = simulate_jv(
+        {**base, **input_changes_i},
+        {**base_contract, **contract_changes_i},
+    )
+
+    option_rows.append(
+        {
+            "ID": option_id_i,
+            "Alternative": label_i,
+            "A": current_result_i["partner_a"],
+            "B": current_result_i["partner_b"],
+            "Plant FCF": current_result_i["fcf"],
+            "Combined": current_result_i["combined"],
+        },
+    )
+
+# We convert the list of results into a DataFrame and compute the changes
+# relative to the base point.
+option_points = pd.DataFrame(option_rows).set_index("ID")
+option_points["Change A"] = option_points["A"] - base_result["partner_a"]
+option_points["Change B"] = option_points["B"] - base_result["partner_b"]
+```
+
+The variable `option_points` holds the coordinates and the economic changes, without drawing anything yet. We display the table so that the short labels on the chart do not hide what changes in each proposal. The port and dam values are in USD per wet tonne of product:
+
+```{python}
+option_points[["Alternative", "A", "B", "Plant FCF", "Change A", "Change B"]]
+```
+
+A **negotiation trajectory** evaluates an ordered sequence of decisions while keeping the other inputs fixed. It does not represent the passage of time. We will draw A's share from 40% to 60% and recovery from 8.5% to 10.5%. The fee points will also be marked: Under the tax regime of the base point, they line up with the direction of redistribution, even though they change the plant's distributable cash:
+
+```{python}
+# We simulate the trajectories of share and tailings recovery.
+share_path = simulate_jv(
+    base,
+    {**base_contract, "share": np.linspace(0.40, 0.60, 101)},
+)
+
+recovery_path = simulate_jv(
+    {**base, "tailings_recovery": np.linspace(0.085, 0.105, 101)},
+    base_contract,
+)
+
+# We show a reproducible subsample of the scenario cloud.
+cloud_positions = np.arange(0, sample_size, 10)
+cloud_a = simulated["partner_a"][cloud_positions]
+cloud_b = simulated["partner_b"][cloud_positions]
+cloud_fcf = simulated["fcf"][cloud_positions]
+zoom_a = np.r_[
+    option_points["A"],
+    share_path["partner_a"],
+    recovery_path["partner_a"],
+]
+
+zoom_b = np.r_[
+    option_points["B"],
+    share_path["partner_b"],
+    recovery_path["partner_b"],
+]
+
+zoom_limits = (
+    zoom_a.min() - 2,
+    zoom_a.max() + 2,
+    zoom_b.min() - 2,
+    zoom_b.max() + 2,
+)
+```
+
+We now have two different objects in a common coordinate system: A cloud of 2000 scenarios selected from the simulation and deterministic trajectories that pass through the base point. The zoom keeps the same color scale as the overview panel. The numbers identify the rows of the table above; the arrows point in the direction in which each lever increases:
+
+```{python}
+#| label: fig-nube-alternativas-trayectorias
+#| fig-cap: "A/B cash-flow plane. Top: 2000 scenarios of the base JV colored by plant FCF, together with the location of the deterministic point. Bottom: zoom with numbered alternatives and trajectories of share and recovery. The alternative points are evaluated with all other assumptions held fixed; they are not means of the cloud nor points of a Pareto frontier."
+# We initialize our figure.
+fig, axes = plt.subplots(nrows=2, ncols=1, figsize=(9, 10))
+
+# We define the style of the point cloud.
+cloud_style = {
+    "c": cloud_fcf,
+    "cmap": "cividis_r",
+    "vmin": cloud_fcf.min(),
+    "vmax": cloud_fcf.max(),
+    "edgecolors": "none",
+}
+
+for ax_i in axes:
+    scatter_i = ax_i.scatter(
+        cloud_a,
+        cloud_b,
+        s=12,
+        alpha=0.65,
+        **cloud_style,
+    )
+
+    ax_i.axvline(
+        base_result["partner_a"],
+        color="#666666",
+        linestyle="--",
+        linewidth=1,
+    )
+
+    ax_i.axhline(
+        base_result["partner_b"],
+        color="#666666",
+        linestyle="--",
+        linewidth=1,
+    )
+
+    ax_i.set_xlabel(
+        "Cash flow received by A (MUSD/year)",
+        fontsize=12,
+        labelpad=10,
+    )
+
+    ax_i.set_ylabel(
+        "Cash flow received by B (MUSD/year)",
+        fontsize=12,
+        labelpad=10,
+    )
+
+axes[0].scatter(
+    base_result["partner_a"],
+    base_result["partner_b"],
+    color="black",
+    marker="*",
+    s=100,
+    label="Deterministic base point",
+    zorder=4,
+)
+
+x0, x1, y0, y1 = zoom_limits
+axes[0].plot(
+    [x0, x1, x1, x0, x0],
+    [y0, y0, y1, y1, y0],
+    color="#444444",
+    linewidth=1.2,
+)
+
+axes[0].set_title(
+    "Base-contract scenarios and zoom window",
+    loc="left",
+    fontsize=14,
+    fontweight="bold",
+    pad=10,
+)
+
+axes[0].legend(loc="upper left", fontsize=10)
+axes[1].set(xlim=(x0, x1), ylim=(y0, y1))
+axes[1].set_title(
+    "Alternatives and trajectories from the base point",
+    loc="left",
+    fontsize=14,
+    fontweight="bold",
+    pad=10,
+)
+
+for path_i, label_i, color_i, style_i in [
+    (share_path, "A's share: 40% to 60%", "#8B4DA8", "--"),
+    (recovery_path, "Recovery: 8.5% to 10.5%", "#007C68", "-"),
+]:
+    axes[1].plot(
+        path_i["partner_a"],
+        path_i["partner_b"],
+        color=color_i,
+        linestyle=style_i,
+        linewidth=2,
+        label=label_i,
+    )
+
+    axes[1].annotate(
+        "",
+        xy=(path_i["partner_a"][-1], path_i["partner_b"][-1]),
+        xytext=(path_i["partner_a"][-15], path_i["partner_b"][-15]),
+        arrowprops={"arrowstyle": "->", "color": color_i, "lw": 2},
+    )
+
+for option_id_i, row_i in option_points.iterrows():
+    axes[1].scatter(
+        row_i["A"],
+        row_i["B"],
+        s=65,
+        marker="D" if option_id_i != "0" else "*",
+        color="black" if option_id_i == "0" else "#C44E00",
+        edgecolor="white",
+        zorder=5,
+    )
+
+    axes[1].annotate(
+        option_id_i,
+        (row_i["A"], row_i["B"]),
+        xytext=(7, 6),
+        textcoords="offset points",
+        fontsize=10,
+        fontweight="bold",
+    )
+
+# We make the final adjustments.
+axes[1].legend(loc="upper right", fontsize=10)
+fig.subplots_adjust(left=0.13, right=0.97, bottom=0.17, top=0.96, hspace=0.38)
+color_axis = fig.add_axes([0.22, 0.055, 0.66, 0.018])
+cb = fig.colorbar(
+    scatter_i,
+    cax=color_axis,
+    orientation="horizontal",
+)
+
+cb.set_label(
+    "Plant FCF (MUSD/year)",
+    fontsize=12,
+)
+```
+
+The share trajectory has slope -1 because every additional dollar assigned to A is subtracted from B. The sum is conserved even when FCF is negative, although the economic meaning of increasing the share then changes. At the base point, the fee proposals also redistribute combined value; equations (24) and (25) explain their direction.
+
+The recovery trajectory moves toward higher cash flows for both parties under the margins of this operating point. That displacement has a physical mechanism: More sellable product. We cannot generalize its direction to any price, nor ignore the investment needed to achieve it. As for the cloud, it has a positive trend because favorable market conditions can benefit both companies at the same time. That trend does not prove that a contractual proposal creates value.
+
+The color of the cloud represents the **plant's FCF**, not the sum of the companies' cash flows. The sum recovers the private payments after the assumed tax, as equation (12) shows. Two conditions with different FCF can have the same combined value: It is enough to shift cash from the plant into a fee under the pure-transfer tax regime. The orange markers identify proposals, without encoding their FCF by color; their values are in the table.
+
+So far we have located individual proposals. To measure how attractive they are under uncertainty, we evaluate them again on paired scenarios, as we did with the ranking of business models. In addition to their mean flows, we will compute how often both parties improve **in the same scenario** relative to the base contract. Comparing each proposal against the mean of the base would answer a different question and lose that pairing.
+
+For the recovery proposal, we shift its beta distribution to a mean of 10.5%, preserving the CV and the quantiles of each scenario. We do not mechanically add one percentage point to every realization, because that operation could violate the physical limit of one. Fee and share changes, by contrast, are applied as fixed decisions to the whole sample.
+
+```{python}
+option_risk_rows = []
+recovery_quantiles = (
+    marginals["tailings_recovery"]
+    .cdf(training_inputs["tailings_recovery"])
+)
+
+for option_id_i, (current_label_i, current_input_changes_i, current_contract_changes_i) in negotiation_options.items():
+    inputs = dict(training_inputs)
+
+    if "tailings_recovery" in current_input_changes_i:
+        inputs["tailings_recovery"] = beta_from_mean_cv(
+            current_input_changes_i["tailings_recovery"],
+            0.15
+        ).ppf(np.clip(recovery_quantiles, 1e-12, 1 - 1e-12))
+
+    current_result_i = simulate_jv(inputs, {**base_contract, **current_contract_changes_i})
+    delta_a_i = current_result_i["partner_a"] - simulated["partner_a"]
+    delta_b_i = current_result_i["partner_b"] - simulated["partner_b"]
+
+    # The tolerance prevents numerical rounding from counting as a strict improvement.
+    both_improve_i = (delta_a_i > 1e-8) & (delta_b_i > 1e-8)
+    option_risk_rows.append(
+        {
+            "ID": option_id_i,
+            "Alternative": current_label_i,
+            "Mean A": current_result_i["partner_a"].mean(),
+            "Mean B": current_result_i["partner_b"].mean(),
+            "Mean change A": delta_a_i.mean(),
+            "Mean change B": delta_b_i.mean(),
+            "Joint improvement prob.": both_improve_i.mean(),
+        },
+    )
+
+option_risk = pd.DataFrame(
+    option_risk_rows
+).set_index("ID").sort_values("Mean A", ascending=False)
+
+option_risk.insert(
+    0,
+    "Rank by mean A",
+    np.arange(1, len(option_risk) + 1),
+)
+```
+
+The table keeps the identifiers of the plane and adds an order by mean A flow. The probability of joint improvement is on a scale from zero to one. For the base alternative it is zero by construction: Comparing it with itself does not produce a strict improvement:
+
+```{python}
+option_risk
+```
+
+A pure redistribution cannot strictly improve both parties in the same scenario, even if one party ranks it first. An operational improvement can do so if it adds enough margin; even then, its probability of joint improvement is not a probability of positive profitability. Both parties could improve relative to a deep loss and still end up with negative cash flow. The grid we build next will add explicit loss and participation constraints, and it will let us obtain an efficient frontier of decisions.
+
+In the experiment, the recovery proposal improves both parties simultaneously in about 92.3% of the scenarios, before incorporating the cost of enabling that improvement. The pure change to 60/40 does so in 0%: One party's gain has an exact counterpart for the other. The composite package reaches about 0.9%, consistent with the fact that its fee changes can alter the tax friction in some states. We should not attribute that small modeled value creation to the share percentage alone.
+
+A response surface helps us see two simultaneous decisions. We will use exactly the same random scenarios for every combination of fees, applying the common random numbers technique we used in the ranking of business models:
+
+```{python}
+port_grid = np.linspace(start=3, stop=9, num=17)
+dam_grid = np.linspace(start=1, stop=4, num=17)
+mean_surface = np.empty((len(dam_grid), len(port_grid)))
+
+for row_i, dam_i in enumerate(dam_grid):
+    for col_j, port_j in enumerate(port_grid):
+        result_ij = simulate_jv(
+            training_inputs,
+            {"share": 0.5, "port_wmt": port_j, "dam_wmt": dam_i},
+        )
+
+        mean_surface[row_i, col_j] = np.mean(result_ij["partner_a"])
+```
+
+The matrix keeps an explicit order: Rows for the dam fee and columns for the port margin. It is not a smoothing of a scattered cloud, but the evaluation of every combination on the same sample:
+
+```{python}
+#| label: fig-superficie-tarifas-contrato
+#| fig-cap: "Mean cash flow of Company A as both fees vary with a fixed 50% share. All points share the same scenarios, so the differences come from the contract."
+# We initialize the figure.
+fig, ax = plt.subplots(figsize=(9, 6))
+contours = ax.contourf(
+    port_grid,
+    dam_grid,
+    mean_surface,
+    levels=12,
+    cmap="cividis",
+)
+
+lines = ax.contour(
+    port_grid,
+    dam_grid,
+    mean_surface,
+    levels=6,
+    colors="white",
+    linewidths=0.7,
+)
+
+ax.clabel(lines, fmt="%.1f", fontsize=9)
+ax.plot(
+    base_contract["port_wmt"],
+    base_contract["dam_wmt"],
+    "o",
+    color="#D55E00",
+    markersize=7,
+    label="Base contract",
+)
+
+ax.set_xlabel(
+    "Port margin (USD/wet t)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.set_ylabel(
+    "Tailings-dam fee (USD/wet t)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.legend(loc="upper right", fontsize=10)
+cb = fig.colorbar(
+    contours,
+    ax=ax,
+    orientation="horizontal",
+    pad=0.20,
+)
+cb.set_label(
+    "Mean cash flow of Company A (MUSD/year)",
+    fontsize=12,
+)
+
+fig.subplots_adjust(left=0.12, right=0.97, bottom=0.10, top=0.97)
+```
+
+The surface shows where one party's result improves, but it does not yet tell us which combination the other party would accept. Nor does it prove that the highest fee is realizable. Those conditions must enter as optimization constraints.
+
+### Formulation and solution of the contract search
+
+Let $x=(s,t_P,t_T)$ be the decision variable that represents the contract to be negotiated. Its **search domain** is the set of combinations that describe the **negotiation space**. The feasible set will be the subset that also meets the risk and participation constraints. For our exercise, we take $0.40\leq s\leq0.60$, $3\leq t_P\leq9$ and $1\leq t_T\leq4$. Notice that these bands are design conditions of the experiment, not unavoidable technical limits.
+
+We will seek to maximize the expected cash flow of Company A, subject to three conditions:
+
+- Company B must keep at least the expected cash flow of the base JV.
+- Its probability of loss may increase by at most 0.02. That is, two percentage points.
+- The lower-tail mean of Company A cannot deteriorate by more than 2 MUSD/year relative to the base.
+
+These tolerances are explicit preferences chosen to teach the procedure. They are not inferred automatically from the model, nor do they represent acceptance by the organizations. The objective and the constraints can change depending on the negotiating mandate.
+
+Let $x_{0}$ denote the base contract, $\mu_{B,0}$ its expected cash flow for Company B, $p_{B,0}$ its probability of loss and $\ell_{A,0}$ its lower-tail mean for Company A. The problem is:
+
+$$
+\begin{aligned}\max_{x\in \mathcal{X}} \quad&\mathrm{E} [Y_{A}(x,\xi )]\\ \mathrm{s.t.} :\quad&\mathrm{E} \left[ Y_{B}\left( x,\xi \right) \right] \geq \mu_{B,0}\\ &P\left( Y_{B}\left( x,\xi \right) <0 \right) \leq p_{B,0} +0.02\\ &\mathrm{LCVaR}_{0.10} \left( Y_{A}\left( x,\xi \right) \right) \geq \ell_{A,0} -2\end{aligned}
+\tag{29}
+$$
+
+The formulation forces us to make an **ethical and economic design choice** explicit: We are optimizing for Company A and using limits to represent the minimum conditions of Company B. We are not claiming that both companies have identical preferences, nor that A's optimum is automatically an acceptable agreement. A **bilateral negotiation** may choose another point of the feasible region, incorporate other rights or use a joint objective.
+
+We could, for example, maximize a weighted sum of the expected flows. In that case the weights would represent priorities, but a sum would not protect the party with the smaller weight on its own. The participation constraints are still necessary if we want to avoid solutions that greatly improve Company A at the expense of making Company B unviable.
+
+The **reserve value** of a party is what it can obtain from its available alternative if it does not accept the agreement. In the exercise we use the base JV as a numerical reference because we want to isolate changes of conditions on the same operation. In a real negotiation, the reserve value could depend on terminating a contract, operating on one's own, looking for another partner or shutting down a facility. It must be built with the same care as the alternative we intend to recommend.
+
+The second condition is a **probabilistic constraint**: It limits the frequency of an adverse outcome. The third controls its severity for the other party. Two contracts can have the same probability of loss and losses of very different magnitudes.
+
+Here the comparison baseline is the upgraded 50/50 JV, so we isolate the negotiation over a common operation. If the real alternative is to continue under the reference contract, we must replace each party's reserves with the results of that alternative. That requires modeling the scenarios of both operations over comparable uncertainties and considering the continuity of a plant with negative cash flow. Renaming the baseline is not enough.
+
+To solve the problem we replace expectations and probabilities with their estimators over a common sample. This is usually called a **sample average approximation**. The objective stops being an unknown expectation and becomes a computable average:
+
+$$
+\widehat x_{N} \in \underset{x \in \mathcal{X}_{N}}{\operatorname{arg\,max}} \frac{1}{N}\sum_{j=1}^{N}Y_{A}(x,\xi_{j})
+\tag{30}
+$$
+
+Here $\mathcal{X}_{N}$ represents the grid contracts that satisfy the estimated constraints. Recall that the notation $\operatorname{arg\,max}$ returns a decision that maximizes the objective, not the maximum value of the cash flow. It is important to keep that nuance: The result we bring to the table is a combination of share and fees, accompanied by its evaluation.
+
+The probabilistic condition is approximated with a frequency, so it changes in jumps of $1/N$. The tax function also has kinks. A grid search avoids demanding smooth derivatives from a problem that does not have them everywhere. Its price is limited resolution and a computational cost that grows quickly as we add decisions.
+
+We will evaluate a finite grid. A **grid search** enumerates combinations and computes their metrics. It is transparent and lets us inspect the whole region, although it does not guarantee the continuous optimum between points. With few decisions it is a useful first method before turning to more sophisticated algorithms. However, we must be careful when defining the number of points to evaluate and the geometry of the search, assuming uniformity. It is, quite literally, a brute-force approximation:
+
+```{python}
+# We compute the base metrics for partners A and B.
+base_metrics_a = summarize(simulated["partner_a"])
+base_metrics_b = summarize(simulated["partner_b"])
+
+# We build a dictionary with the acceptance limits for each relevant
+# metric.
+limits = {
+    "partner_b_mean": base_metrics_b["Mean"],
+    "partner_b_loss": base_metrics_b["Probability of loss"] + 0.02,
+    "partner_a_tail": base_metrics_a["Mean of the worst 10%"] - 2.0,
+}
+```
+
+The limits above express the minimum acceptance conditions. We now define a function that computes exactly the metrics needed to test each contract against those limits:
+
+```{python}
+def evaluate_contract(inputs, contract):
+    """
+    Return the metrics needed to decide whether a contract is admissible.
+    """
+    # We simulate the contract with the inputs provided.
+    result = simulate_jv(inputs, contract)
+
+    return {
+        **contract, "partner_a_mean": np.mean(result["partner_a"]),
+        "partner_b_mean": np.mean(result["partner_b"]),
+        "partner_b_loss": np.mean(result["partner_b"] < 0),
+        "partner_a_tail": lower_tail_mean(result["partner_a"]),
+        "combined_mean": np.mean(result["combined"]),
+    }
+```
+
+The evaluation function makes the selection metrics explicit. Now we enumerate contracts, keep the feasible ones and choose the one that maximizes the objective within the grid:
+
+```{python}
+# We generate all possible candidates within the defined grid.
+# Every candidate uses exactly the same sample of exogenous variables.
+candidate_rows = []
+for share_i in np.linspace(0.40, 0.60, 9):
+    for port_j in np.linspace(3.0, 9.0, 13):
+        for dam_k in np.linspace(1.0, 4.0, 13):
+            contract_ijk = {"share": share_i, "port_wmt": port_j, "dam_wmt": dam_k}
+            candidate_rows.append(evaluate_contract(training_inputs, contract_ijk))
+
+# We bring everything into a DataFrame.
+candidates = pd.DataFrame(candidate_rows)
+
+# We flag which candidates are feasible under the defined constraints.
+# A row is feasible only if it satisfies all three constraints simultaneously.
+candidates["feasible"] = (
+    (candidates["partner_b_mean"] >= limits["partner_b_mean"] - 1e-10)
+    & (candidates["partner_b_loss"] <= limits["partner_b_loss"] + 1e-10)
+    & (candidates["partner_a_tail"] >= limits["partner_a_tail"] - 1e-10)
+)
+
+feasible = candidates.loc[candidates["feasible"]]
+
+# We filter the feasible candidates.
+if feasible.empty:
+    raise RuntimeError(
+        "No candidate satisfies the constraints of the sample."
+    )
+
+# We maximize the objective only after filtering out the inadmissible alternatives.
+best_row = feasible.loc[feasible["partner_a_mean"].idxmax()]
+best_contract = {key_i: float(best_row[key_i]) for key_i in base_contract}
+
+# We print a summary of the candidates evaluated and the feasible ones.
+print(f"Candidates evaluated: {len(candidates)}; feasible: {len(feasible)}")
+
+# We also show the comparison with the base contract.
+pd.DataFrame(
+    data=[evaluate_contract(training_inputs, base_contract), best_row],
+    index=["Base", "Selected on training sample"]
+).drop(columns="feasible", errors="ignore")
+```
+
+With this seed, 421 of the 1521 candidates satisfy the training constraints. The selected one has a 45% share for A, a port margin of 3.0 and a tailings-dam fee of 1.75 USD/wet t. The expected cash flow of Company A goes from about 23.76 to 23.99 MUSD/year, while that of Company B goes from 30.56 to 30.62 MUSD/year.
+
+There is an explanation for why the share of Company A comes out at 45% instead of 60%: We are changing fees, loss exposure and tax friction simultaneously, while protecting the mean of Company B. A larger share does not automatically maximize the attractiveness of a complete package. Nor is this a universal recommendation of 45/55; the result belongs to these bands, constraints and distributions.
+
+The selected port margin coincides with the lower limit of the grid. That observation deserves attention: The result may be conditioned by a boundary we imposed as a negotiating assumption. Widening it would only make sense if there were a commercial justification. The algorithm does not, by itself, authorize us to demand a lower fee.
+
+The table identifies a concrete candidate, not just a direction of improvement. Because the base contract belongs to the grid and satisfies the limits by construction, we always have a fallback alternative. The numerical tolerance of $10^{-10}$ prevents rejecting an equality because of rounding; it is not an economic margin of noncompliance.
+
+We can also look at the **Pareto frontier**. A contract is dominated if another one improves or matches the expected cash flow of both parties and strictly improves at least one. The frontier gathers the nondominated candidates in those two metrics. Not all of its points necessarily meet additional risk constraints; here we will compute it only among the feasible candidates:
+
+```{python}
+# We sort the feasible candidates by the expected cash flow of Company
+# B and then of Company A. This lets us identify the Pareto frontier
+# efficiently.
+ordered = feasible.sort_values(
+    by=["partner_b_mean", "partner_a_mean"],
+    ascending=False,
+)
+
+# We initialize the list of frontier indices and the best A cash flow
+# found so far.
+frontier_rows = []
+best_partner_a_so_far = -np.inf
+for index_i, row_i in ordered.iterrows():
+    if row_i["partner_a_mean"] > best_partner_a_so_far + 1e-10:
+        frontier_rows.append(index_i)
+        best_partner_a_so_far = row_i["partner_a_mean"]
+
+# We build the Pareto frontier DataFrame from the selected indices.
+frontier = feasible.loc[frontier_rows].sort_values("partner_b_mean")
+```
+
+Sorting first by the result of Company B lets us discard points that do not improve on what has already been reached for Company A. This frontier describes alternative decisions, unlike the random cloud of a fixed contract that we saw earlier. We keep A on the horizontal axis and B on the vertical one, but now each coordinate is an expected cash flow computed over all the scenarios, not the realization of one year nor the deterministic result of a proposal:
+
+```{python}
+#| label: fig-frontera-negociacion-contratos
+#| fig-cap: "Grid contracts on the plane of expected cash flows. The frontier connects nondominated feasible candidates; the points represent decisions evaluated under the same scenarios."
+# We initialize our figure.
+fig, ax = plt.subplots(figsize=(9, 5))
+ax.scatter(
+    candidates["partner_a_mean"],
+    candidates["partner_b_mean"],
+    s=12,
+    color="#888888",
+    alpha=0.25,
+    label="All candidates",
+)
+
+ax.scatter(
+    feasible["partner_a_mean"],
+    feasible["partner_b_mean"],
+    s=16,
+    color="#0072B2",
+    alpha=0.65,
+    label="Feasible on the sample"
+)
+
+ax.plot(
+    frontier["partner_a_mean"],
+    frontier["partner_b_mean"],
+    color="#009E73",
+    linewidth=2,
+    label="Frontier of feasible candidates"
+)
+
+ax.scatter(
+    base_metrics_a["Mean"],
+    base_metrics_b["Mean"],
+    marker="s",
+    s=70,
+    color="black",
+    label="Base",
+    zorder=4
+)
+
+ax.scatter(
+    best_row["partner_a_mean"],
+    best_row["partner_b_mean"],
+    marker="*",
+    s=180,
+    color="#D55E00",
+    label="Selected",
+    zorder=5
+)
+
+# We label the axes and finish.
+ax.set_xlabel(
+    "Expected cash flow of Company A (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.set_ylabel(
+    "Expected cash flow of Company B (MUSD/year)",
+    fontsize=12,
+    labelpad=10,
+)
+
+ax.legend(fontsize=10, frameon=True, loc="best")
+fig.subplots_adjust(left=0.13, right=0.98, bottom=0.15, top=0.97)
+```
+
+If small simultaneous improvements appear when we change fees, we must interpret them in light of the tax regime: Reducing taxed transfers when the plant is operating at a loss can raise the combined value of the model. That does not mean a fee creates production. An improvement in recovery or efficiency has a different mechanism and must be evaluated together with its implementation cost.
+
+### Out-of-sample validation
+
+When we examine many contracts on one sample and pick the best, we may select one that is favored by the noise of that sample. It is the equivalent of fitting a decision too tightly to the scenarios at hand. For that reason we will set aside a second, independent sample to evaluate the alternative we have already chosen. This is similar to what happens when we train machine learning models and then evaluate their performance on a test set, in order to avoid both overfitting and data leakage.
+
+Within this second sample we will keep using common random numbers: The base contract and the candidate face the same scenario $\xi_{j}$. The paired difference is $D_j=Y_{A}(x,\xi_j)-Y_A(x_0,\xi_j)$. Its standard error is $s_D/\sqrt{N}$, not the sum of the errors of two independent samples. If the results are highly correlated, pairing lets us estimate small differences with more precision.
+
+```{python}
+# We build the validation sample and simulate the contracts on it.
+validation_inputs = sample_inputs(40000, seed=42)
+validation_base = simulate_jv(validation_inputs, base_contract)
+validation_best = simulate_jv(validation_inputs, best_contract)
+
+# We bring everything into a DataFrame.
+validation_table = pd.DataFrame({
+    "Base A": summarize(validation_base["partner_a"]),
+    "Candidate A": summarize(validation_best["partner_a"]),
+    "Base Company B": summarize(validation_base["partner_b"]),
+    "Candidate Company B": summarize(validation_best["partner_b"]),
+}).T
+
+# And we display the table.
+validation_table
+```
+
+We must read this table together with the constraints. A high mean alone does not validate the contract. We will compute margins relative to the base on the new sample: A nonnegative margin satisfies the estimated condition. For the probability of loss we keep the two percentage points of tolerance, and for the tail the 2 MUSD/year:
+
+```{python}
+# We generate a series with the margins relative to the base.
+validation_margins = pd.Series(
+    {
+        "Company B mean over base (MUSD/year)": np.mean(
+            validation_best["partner_b"] - validation_base["partner_b"]
+        ),
+        "Company B probability slack": np.mean(
+            validation_base["partner_b"] < 0
+        ) + 0.02 - np.mean(validation_best["partner_b"] < 0),
+        "Company A tail slack (MUSD/year)": lower_tail_mean(
+            validation_best["partner_a"]
+        ) - lower_tail_mean(validation_base["partner_a"]) + 2.0,
+    },
+)
+
+# We print these margins.
+print(validation_margins.to_string())
+
+# We iterate over the metrics of each company to compute the improvement
+# and its confidence interval.
+pairing = [("partner_a", "Company A"), ("partner_b", "Company B")]
+for metric_i, label_i in pairing:
+    # We compute the paired differences between the candidate and the base contract.
+    differences_i = validation_best[metric_i] - validation_base[metric_i]
+
+    # We compute the mean and the standard error of the paired differences.
+    mean_i = differences_i.mean()
+    error_i = differences_i.std(ddof=1) / np.sqrt(len(differences_i))
+
+    # We print the improvement and its confidence interval.
+    print(
+        f"Improvement {label_i}: {mean_i:.4f}; approximate 95% CI "
+        f"[{mean_i - 1.96 * error_i:.4f}, {mean_i + 1.96 * error_i:.4f}] MUSD/year"
+    )
+
+# And we also print whether the margin condition holds pointwise for
+# all scenarios.
+print(
+    "Pointwise out-of-sample compliance:",
+    bool((validation_margins >= 0).all())
+)
+```
+
+On the independent sample, the estimated improvement for Company A is about 0.223 MUSD/year, with an interval from 0.196 to 0.249. For Company B, the improvement is about 0.073 MUSD/year and its interval runs from 0.049 to 0.096. The mean differences are positive under this experiment, and the candidate satisfies all three conditions pointwise.
+
+However, the probability of loss of Company B increases from 10.17% to 11.96%, close to the maximum allowed of 12.17%. Its mean of the worst 10% deteriorates from about -9.50 to -12.79 MUSD/year. The constraint controlled the frequency of losses of Company B, not their severity. Preserving its mean does not remove that tail deterioration: If it matters to the negotiating mandate, it must be added as a constraint before choosing again.
+
+For Company A, the lower-tail mean improves from about -16.19 to -11.51 MUSD/year. The candidate reduces part of its downside exposure in exchange for a smaller share in favorable scenarios. Reading these results together explains the decision better than mentioning only the increase in the mean.
+
+The interval is an approximation for the mean of the differences under the model and independent sampling. It does not incorporate uncertainty about the chosen distributions. If the interval for the improvement of Company B crossed zero, the sample would not show that its mean is preserved at that level of precision, even if the point estimate were positive.
+
+A nearly active constraint demands a safety margin. In a final design it is advisable to require slack during selection and to estimate uncertainty for the probability of loss and the tail mean as well, for example through resampling of paired scenarios. If the validation fails, we must not keep looking at samples until we find a favorable one: We revise the design with a development sample and set aside another independent test for the new decision.
+
+The advantage of pairing scenarios can be expressed with a variance identity. If $Y^{(1)}$ and $Y^{(0)}$ are the candidate and base cash flows under the same future, then:
+
+$$
+\operatorname{Var}(Y^{(1)}-Y^{(0)})= \operatorname{Var}(Y^{(1)})+\operatorname{Var}(Y^{(0)}) -2\operatorname{Cov}(Y^{(1)},Y^{(0)})
+\tag{31}
+$$
+
+Recall that **covariance** measures whether the deviations of two variables tend to move together. In this business, a good market usually benefits both contracts, so the covariance can be large and positive. When we subtract the paired results, much of the common noise disappears. If we generated different futures for each contract, we would lose that advantage.
+
+The technique does not force the candidate to improve. What it does is let us observe a small difference without confusing it with the enormous dispersion of the market. Nor does it guarantee a variance reduction in every problem: Its effectiveness depends on the sign and magnitude of that covariance.
+
+The independent simulation validates the evaluation of the candidate, but it does not prove that it is still the best on the grid, nor that the grid contains the best continuous contract. To study the resolution, we can reduce the step around the promising candidates and check whether the additional improvements are relevant compared with the error derived from the Monte Carlo simulation.
+
+### Testing the independence assumptions
+
+So far we have assumed statistical independence among the inputs. In a real operation there may be costs that rise together, and prices and freight exposed to the same cycle. Correlations matter because two simultaneous adverse conditions can increase the severity of losses.
+
+One way to explore that fragility is a **Gaussian copula**. We build correlated normal variables, convert them to cumulative probabilities and apply the quantile of each marginal. That way we preserve the individual distributions while modifying their dependence. The correlation we set corresponds to the intermediate normals; it does not necessarily match the final linear correlation of prices and costs.
+
+To generate correlated normals we will use the **Cholesky factorization**: If a symmetric matrix $R$ is positive definite, there exists a triangular matrix $A$ such that $R=AA^\top$. With independent normal rows $Z$ of dimension $n$, the product $ZA^\top$ has covariance matrix $R$. Here $n$ is the number of uncertain inputs, so $R$ and $A$ are matrices of dimension $n\times n$.
+
+We will not estimate correlations from an insufficient sample, nor present them as facts. We will run a stress test with a latent correlation of 0.6 between price and freight and 0.8 between the two conversion costs. The purpose is to observe whether the conclusion depends too much on independence:
+
+```{python}
+def sample_correlated(size, seed):
+    """
+    Preserve the marginals and modify their dependence through latent normals.
+    """
+    # We define the variable names and the initial correlation matrix
+    # as the identity.
+    names = list(marginals)
+    correlation = np.eye(len(names))
+
+    # We set the desired correlations between specific pairs of variables.
+    for first_i, second_i, rho_i in [
+        ("price65", "freight_wmt", 0.6),
+        ("tailings_cost", "third_party_cost", 0.8)
+    ]:
+        i, j_i = names.index(first_i), names.index(second_i)
+        correlation[i, j_i] = correlation[j_i, i] = rho_i
+
+    # The factorization also verifies that the dependence matrix is admissible.
+    factor = np.linalg.cholesky(correlation)
+
+    # We generate the correlated latent variables and convert them to uniforms.
+    rng = np.random.default_rng(seed)
+    latent = rng.normal(size=(size, len(names))) @ factor.T
+    uniforms = stats.norm.cdf(latent)
+    inputs = dict(base)
+
+    # We transform the uniforms into quantiles of the corresponding
+    # marginal distributions.
+    for col_i, name_i in enumerate(names):
+        probability_i = uniforms[:, col_i]
+
+        if name_i == "price65":
+            lower_i = marginals[name_i].cdf(20.0)
+            probability_i = lower_i + (1 - lower_i) * probability_i
+
+        inputs[name_i] = marginals[name_i].ppf(
+            np.clip(probability_i, 1e-12, 1 - 1e-12)
+        )
+
+    return inputs
+```
+
+The stress function changes the dependence among inputs. We apply it with a new seed and evaluate the two contracts without optimizing their conditions again:
+
+```{python}
+# We generate the inputs under the new dependence and evaluate the contracts.
+stress_inputs = sample_correlated(40000, seed=20261118)
+stress_base = simulate_jv(stress_inputs, base_contract)
+stress_best = simulate_jv(stress_inputs, best_contract)
+
+# We display a summary of the results.
+pd.DataFrame(
+    {
+        label_i: summarize(result_i[metric_i])
+        for label_i, result_i, metric_i in [
+            ("Base A", stress_base, "partner_a"),
+            ("Candidate A", stress_best, "partner_a"),
+            ("Base Company B", stress_base, "partner_b"),
+            ("Candidate Company B", stress_best, "partner_b"),
+        ]
+    }
+).T
+```
+
+Positively related price and freight can partially offset each other in the FOB price, because one adds and the other subtracts. In contrast, costs of both streams rising together can aggravate an adverse tail. There is no universal rule saying that adding correlation always makes the business worse.
+
+We keep the selected candidate fixed: This table is a robustness test, not a new optimization. If its advantages or slacks change materially, the dependence deserves to be built into the design before a decision is made. It is also worth stressing the mean price, the dispersion of costs, the delivery of the improvements and the physical capacity constraints.
+
+## Building the value of the complete contract
+
+### What can we discount and what must we simulate?
+
+A representative year helps us understand the mechanisms, but a long-term negotiation requires a calendar. The **present value** discounts future flows to express them on a single date. If $i$ is an annual discount rate and $Y_{A,t}$ the cash flow at the end of year $t$:
+
+$$
+\operatorname{PV}_{A}=\sum_{t=1}^{H}\frac{Y_{A,t}}{(1+i)^t}
+\tag{32}
+$$
+
+To obtain a net present value we must also include the initial outlays attributable to that party. The rate and the cash flow must correspond to the same perspective, currency and real or nominal convention. We must not discount, without review, a cash flow after debt service with a rate chosen for an unlevered asset cash flow.
+
+If a contractual improvement delivers the same increment $\triangle Y_{A}$ every year, with no ramp-up and no growth, we can factor it out:
+
+$$
+\triangle\operatorname{PV}_{A}=\triangle Y_{A}\frac{1-(1+i)^{-H}}{i}
+\tag{33}
+$$
+
+The factor multiplies an annuity; it does not reproduce the life of the contract by itself. For $i=0$, the limit is $H$. An expected annual difference can also be multiplied by that factor to compute an expected present value if the expected flows are constant and the rate is deterministic. The distribution of that present value requires knowing the dependence across years:
+
+```{python}
+def annuity_factor(rate, years):
+    """Compute the present-value factor of payments at the end of each year."""
+    return years if rate == 0 else (1 - (1 + rate) ** (-years)) / rate
+```
+
+With the annuity factor defined, we process the mean out-of-sample difference and express it as a present value under an illustrative horizon:
+
+```{python}
+# We compute the expected annual increment and its illustrative present value.
+increment = np.mean(validation_best["partner_a"] - validation_base["partner_a"])
+
+# We print the computed results.
+print(f"Expected annual increment: {increment:.3f} MUSD")
+print(
+    f"PV of illustrative annuity, 20 years at 8%: "
+    f"{increment * annuity_factor(0.08, 20):.3f} MUSD"
+)
+```
+
+That value is an annuity approximation, not the full valuation of the partnership. To incorporate the ramp-up we must model, at the very least, annual production, CAPEX, working capital and the agreed financial transfers.
+
+### The cash calendar, debt and continuity
+
+**Net working capital** represents resources tied up in the operation. An approximation based on collection and payment days is:
+
+$$
+W_{t}=R_{t}\frac{d_{c}}{365} -K_{t}\frac{d_{p}}{365} \quad ;\quad \triangle W_{t}=W_{t}-W_{t-1}
+\tag{34}
+$$
+
+If the operation grows and accounts receivable increase, part of the profit is not yet available as cash. We need an initial $W_0$: We cannot automatically assign a zero change to the first year. This approximation does not include explicit inventories and must use a cost base that is compatible with the payments that actually generate accounts payable.
+
+The following function converts annual series of revenue and costs into cash. The arrays have one position per year and the subtraction is applied to consecutive years. The first working-capital balance is compared against the initial condition received as an argument:
+
+```{python}
+def annual_cash_flow(
+    revenue,
+    cost,
+    capex,
+    opening_nwc,
+    collection_days=60,
+    payment_days=60,
+):
+    """
+    Compute a cash trajectory that includes the initial working-capital
+    condition.
+    """
+    # We broadcast revenue, costs and CAPEX into compatible arrays.
+    revenue, cost, capex = np.broadcast_arrays(revenue, cost, capex)
+
+    # We verify that the arrays are one-dimensional.
+    if revenue.ndim != 1:
+        raise ValueError("A one-dimensional annual trajectory is expected.")
+
+    # We compute net working capital (NWC) as the difference between
+    # accounts receivable and accounts payable.
+    nwc = revenue * collection_days / 365 - cost * payment_days / 365
+
+    # The first difference uses the initial position, not an assumed zero change.
+    delta_nwc = np.diff(np.r_[opening_nwc, nwc])
+    cash = cash_waterfall(revenue, cost, capex=capex, delta_nwc=delta_nwc)
+
+    return pd.DataFrame(
+        {
+            "revenue": revenue,
+            "cost": cost,
+            "capex": capex,
+            "nwc": nwc,
+            "delta_nwc": delta_nwc,
+            **cash,
+        },
+    )
+```
+
+This function keeps the depreciation constant, as in the main model. A complete valuation must replace it with an asset schedule and model closure, working-capital recovery and residual value where they apply. Stopping production does not automatically eliminate all fixed costs either.
+
+To illustrate the working-capital effect exclusively, we will hold the base EBITDA for five years, start from $W_0=0$ and use the same CAPEX. That isolates the difference between operating profit and cash in the first year:
+
+```{python}
+# We define the annual projection with zero initial working capital.
+annual_example = annual_cash_flow(
+    np.full(5, base_result["revenue"]), np.full(5, base_result["cost"]),
+    np.full(5, constants["capex_m"]), opening_nwc=0.0,
+)
+
+# We index the years from 1 to 5.
+annual_example.index = pd.Index(np.arange(1, 6), name="Year")
+
+# And we display the relevant columns.
+annual_example[["ebitda", "nwc", "delta_nwc", "fcf"]]
+```
+
+EBITDA stays the same, but the initial cash drops because we must fund working capital. In the following years the working-capital level still exists; it simply stops growing. Confusing the level with the change would have us discounting the same amount every year.
+
+### Reconstruction and reconciliation of the twenty years of the original spreadsheet
+
+Let us now return to the projection in the file. Each annual column must use its own feed, recovery, price, investment and payment terms. It is not appropriate to multiply the steady-state result by twenty, nor to replace the trajectory with its average: The tax on positive results and the financing of working capital depend on what happens in each period.
+
+We will build a function that receives a table with one year per row and one assumption per column. Unlike the steady-state engine, all of its parameters come from that table. This lets us change, for example, the moisture of a single year without modifying a global dictionary. We will keep visible the same steps already explained: Mass, price, costs, result, working capital and distribution:
+
+```{python}
+def project_contract(annual_inputs):
+    """
+    Rebuild the JV trajectory from assumptions ordered by year.
+    """
+    # We initialize the results table.
+    x = annual_inputs
+    result = pd.DataFrame(index=x.index)
+
+    # We carry out the physical balance and the wet-to-dry price conversion.
+    result["wet_tailings"] = (
+        x["utilization"] * x["tailings_kt"] * x["tailings_recovery"]
+    )
+    result["wet_third_party"] = (
+        x["third_party_kt"] * x["third_party_recovery"]
+    )
+    result["wet_total"] = (
+        result["wet_tailings"] + result["wet_third_party"]
+    )
+    result["dry_total"] = result["wet_total"] * (1 - x["moisture"])
+    result["fob"] = (
+        x["price65"]
+        + (x["price65"]
+        - x["price_spread"])
+         / 62
+        - x["freight_wmt"]
+        / (1 - x["moisture"])
+        - x["quality_penalty"]
+    )
+    result["revenue"] = result["dry_total"] * result["fob"] / 1000
+
+    # We compute the total operating costs, including port, deposition
+    # and other variable costs.
+    result["port"] = x["port_wmt"] * result["wet_total"] / 1000
+    result["dam"] = x["dam_wmt"] * result["wet_total"] / 1000
+    result["cost"] = (
+        x["sga_m"]
+        + result["port"]
+        + result["dam"]
+        + (
+            x["tailings_cost"]
+            * result["wet_tailings"]
+            + x["third_party_cost"]
+            * result["wet_third_party"]
+            + x["purchase_wmt"]
+            * x["third_party_kt"]
+        ) / 1000
+    )
+    result["ebitda"] = result["revenue"] - result["cost"]
+    result["ebit"] = result["ebitda"] - x["depreciation_m"]
+    result["tax"] = np.maximum(0, result["ebit"] * x["tax_rate"])
+    result["capex"] = x["capex_m"]
+
+    # We compute working capital and its change.
+    result["nwc"] = (
+        result["revenue"]
+        * x["collection_days"]
+        / 365
+        - result["cost"]
+        * x["payment_days"]
+        / 365
+    )
+    result["delta_nwc"] = result["nwc"].diff()
+    result.loc[result.index[0], "delta_nwc"] = (
+        result["nwc"].iloc[0] - x["opening_nwc"].iloc[0]
+    )
+
+    # We compute the free cash flow and its distribution between the
+    # parties.
+    result["fcf"] = (
+        result["ebitda"]
+        - result["tax"]
+        - result["capex"]
+        - result["delta_nwc"]
+    )
+    result["A"] = (
+        x["share"]
+        * result["fcf"]
+        + (1 - x["tax_rate"])
+        * result["dam"]
+    )
+    result["B"] = (
+        (1 - x["share"]) * result["fcf"]
+        + (1 - x["tax_rate"]) * result["port"]
+    )
+    result["combined"] = result["A"] + result["B"]
+
+    # We use real spot rates for each maturity, with cash flows at the end of
+    # each year.
+    result["discount_factor"] = (
+        (1 + x["discount_rate"])
+        ** (-x.index.to_numpy(dtype=float))
+    )
+    result["pv_A"] = result["A"] * result["discount_factor"]
+    result["pv_B"] = result["B"] * result["discount_factor"]
+
+    return result
+```
+
+The function returns a table with the cash components for each period. The `diff()` method computes the difference between consecutive balances; the first row requires explicit treatment because it does not yet have a previous year within the table. The initial working capital comes from the assumptions of the first year.
+
+The spreadsheet's discount rate is 8% real for all maturities. If it is modified by column, the formula interprets it as the equivalent annual rate from the start to that maturity, also called the **spot rate**. It does not represent a succession of one-year rates that must be compounded with one another. Keeping that interpretation clear avoids mixing two different discount curves.
+
+We prepare the data and run the projection:
+
+```{python}
+# We define the projection years and prepare the annual data.
+projection_years = list(range(1, 21))
+annual_inputs = workbook_inputs.loc[:, projection_years].T
+annual_inputs.index.name = "Year"
+annual_projection = project_contract(annual_inputs)
+annual_expected = (
+    workbook_outputs
+    .loc[annual_projection.columns, projection_years]
+    .T
+)
+annual_difference = annual_projection - annual_expected
+
+# We check that the annual projection matches the expected results.
+np.testing.assert_allclose(
+    annual_projection,
+    annual_expected,
+    atol=1e-8,
+    rtol=0,
+)
+
+# We check the conservation controls stored in the spreadsheet for all years.
+np.testing.assert_allclose(
+    workbook_outputs.loc[["check_mass", "check_allocation"], projection_years],
+    0,
+    atol=1e-8,
+    rtol=0,
+)
+```
+
+The check covers all years and all columns returned by `project_contract()`, including the initial financing, the subsequent changes and the present values. The balance differences in the spreadsheet complement that comparison; they do not replace the independent calculation in Python.
+
+We present the first five years and the discounted totals per company in blocks of results. The present values are added because they are already expressed at the same date; the working-capital balances must not be added as if they were flows.
+
+```{python}
+annual_projection.loc[1:5, ["revenue", "ebitda", "capex", "delta_nwc", "fcf", "A", "B"]]
+```
+
+The first year generates 47.75 MUSD of EBITDA, but it requires about 7.85 MUSD to fund working capital. After taxes and investment, 25.46 MUSD of distributable cash remain. In year 5 a larger sustaining investment appears. These mechanisms explain why a trajectory can have very different cash from twenty repetitions of the steady-state year:
+
+```{python}
+annual_projection[["pv_A", "pv_B"]].sum().rename("Present value of the horizon (MUSD)")
+```
+
+The flows of the horizon have present values of about 215.01 MUSD for Company A and 278.85 MUSD for Company B. These amounts exclude the initial acquisition, debt and terminal value; nor is working capital released at the end, because we assume the operation continues. Therefore, they do not represent enterprise value or a return on invested capital. They represent exactly the discounted sum of the flows modeled over twenty years.
+
+The following figure lets us recognize the periodic investment and the effect of working capital without mixing a balance with its change. Each panel keeps the same annual positions:
+
+```{python}
+#| label: fig-proyeccion-planilla-contrato
+#| fig-cap: "Deterministic projection of the financial file. Distributable cash is EBITDA less taxes, investments and working-capital changes. The larger investments every five years and the initial funding alter the cash calendar."
+# We initialize our figure.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 7),
+    sharex=True,
+)
+
+# First panel.
+axes[0].plot(
+    projection_years,
+    annual_projection["ebitda"],
+    label="EBITDA",
+    color="#2563A6",
+)
+
+axes[0].plot(
+    projection_years,
+    annual_projection["fcf"],
+    label="Distributable cash",
+    color="#A63D40",
+)
+
+# Labeling of the first panel.
+axes[0].set_title(
+    "Operating result and cash",
+    fontsize=13,
+    fontweight="bold",
+    loc="left",
+    pad=10,
+)
+
+axes[0].set_ylabel(
+    "MUSD/year",
+    fontsize=12,
+    labelpad=10,
+)
+
+axes[0].set_ylim(20, 82)
+
+axes[0].legend(loc="upper right", ncol=2, fontsize=9)
+
+# Second panel.
+axes[1].bar(
+    np.array(projection_years) - 0.18, annual_projection["capex"],
+    width=0.36,
+    label="CAPEX",
+    color="#2563A6",
+)
+
+axes[1].bar(
+    np.array(projection_years) + 0.18, annual_projection["delta_nwc"],
+    width=0.36,
+    label="Working-capital change",
+    color="#B06D20",
+)
+
+axes[1].axhline(0, color="black", linewidth=0.7)
+
+# Labeling of the second panel.
+axes[1].set_title(
+    "Additional cash uses",
+    fontsize=13,
+    fontweight="bold",
+    loc="left",
+    pad=10,
+)
+
+axes[1].set_ylabel(
+    "MUSD/year",
+    fontsize=12,
+    labelpad=10,
+)
+
+axes[1].set_xlabel(
+    "Contract year",
+    fontsize=12,
+    labelpad=10,
+)
+
+axes[1].set_xticks([1, 5, 10, 15, 20])
+axes[1].set_ylim(-4, 15)
+axes[1].legend(loc="upper left", ncol=2, fontsize=10)
+fig.subplots_adjust(hspace=0.28)
+```
+
+A negative working-capital change returns cash: The operation needs fewer tied-up resources than the year before. That does not turn a drop in revenue into an improvement of the business. We must interpret that release together with the operating margin and future investment needs.
+
+### Extending the model to financing and continuity
+
+If one party funds the other during the ramp-up, we also need a debt schedule. For a balance $B_{t-1}^{d}$, contractual rate $i_d$ and maximum debt service $a_t$, an illustrative amortization rule is:
+
+$$
+\begin{array}{l}I_{t}^{d}=i_{d}B_{t-1}^{d}\\ A_{t}^{d}=\min \left( B_{t-1}^{d},\max (0,a_{t}-I_{t}^{d}) \right)\\ B_{t}^{d}=B_{t-1}^{d}-A_{t}^{d}\end{array}
+\tag{35}
+$$
+
+This rule assumes that interest is paid in full; if the maximum is not enough to cover it, a default or capitalization rule must be defined. The principal paid is a financial transfer, not an operating cost. If the loan is between the two parties, the payment by one must appear as a receipt for the other, with the corresponding tax treatment of interest. If it is external debt, the cash leaves the group. This distinction prevents us from discounting the same financing twice.
+
+Operational continuity adds another decision. If the plant faces a low price, it could operate at a loss for a few months, reduce feed, enter maintenance or shut down. Each response has costs, lead times and constraints. A rule of the type “if cash is negative, replace it with zero” leaves out those mechanisms and can overvalue a contractual protection.
+
+One progressive way to extend the engine is to incorporate an operating state per year: Active, shut down or restarting. That state determines which costs still exist, which revenues disappear and how much it costs to produce again. Afterward we evaluate how deficits are funded within each state. That way a suspension clause stops being a phrase and becomes a rule that modifies cash trajectories.
+
+The time perspective also affects incentives. A fee that captures a lot of value today can make it harder for the plant to fund maintenance and reduce its production tomorrow. A sustainable contract must check that the payment schedule leaves resources to meet the obligations of the asset, in addition to delivering an attractive distribution to its participants.
+
+Finally, the annual scenarios need **temporal dependence**. Drawing twenty independent prices produces a very different diversification from keeping a depressed market for several years. A trajectory model can include persistence in the logarithm of the price, cycles or regimes, but its parameters require evidence and validation. We must not lift a one-year distribution to a twenty-year value distribution through a multiplication without stating what we are assuming.
+
+## Final remarks and conclusions
+
+We started from an editable financial spreadsheet, rebuilt its results in Python and reconciled both the steady-state year and its projection. That traceability lets us tell a change of assumptions from an implementation error.
+
+The useful result of this work is not only the contract selected by a grid. It is the ability to explain what each condition changes, in which scenarios a loss appears and who funds it.
+
+A defensible proposal must show the reconciled base point, its price curves and the differences relative to an explicit alternative. The ranking lets us compare business models with a declared criterion; the cloud of flows shows the joint exposure; and the trajectories distinguish operational improvements from changes in distribution. The Pareto frontier answers a later question: Which feasible decisions remain undominated in the chosen metrics. After that, it must present the risk metrics of each party, the constraints that motivated the selection and the independent evaluation of the candidate. Operational improvements also require a feasibility justification and an implementation schedule: A recovery increase written in a dictionary is not the same as an improvement available at no cost.
+
+Downside protections also have a price. A guaranteed minimum for one party must be funded by someone. A cap on contributions requires defining whether the other party covers the deficit, whether a reserve is used, whether debt comes in or whether the operation is suspended. Cutting a loss at the model's output without recording its counterpart creates fictitious cash.
+
+In a real application, I would personally pay special attention to five aspects:
+
+- **Physical consistency:** Moisture bases, weight recoveries, quality, capacity and feed availability.
+- **Accounting consistency:** Costs already incorporated, recipients of fees, taxes, CAPEX and initial working-capital conditions.
+- **Negotiation alternative:** What happens if the JV is not agreed and how long each structure can operate under low prices.
+- **Quality of the uncertainty:** Observed data versus projections, dependence among inputs and temporal persistence.
+- **Stability of the decision:** Out-of-sample slack, search resolution and sensitivity to alternative assumptions.
+
+The lesson of the case is that the contract is best understood when we follow the journey of a tonne and of a dollar all the way to the end. The simulation lets us observe futures that a single column of assumptions hides; the optimization forces us to declare what we want to improve and what we are willing to accept. The natural next step, to take this tool to a full negotiation, is to incorporate annual trajectories, operational continuity and contractual protections with their explicit funding. The engine we built here identifies the places where those rules must enter.
+
+The first conclusion is physical: There is no reliable contract optimization if we cannot first explain how a fed mass becomes a sellable mass. Units, moisture, recovery and quality condition the revenue available to everyone. The contract distributes the consequences of that process; it does not replace its balance.
+
+The second conclusion is economic: A share percentage does not summarize the whole agreement. Two companies with 50% of the distributable cash flow can receive different total amounts because of private fees. Moreover, a larger share means absorbing a larger fraction of the losses when the cash flow is negative. That is why it is advisable to present the nominal share, the absolute cash and the exposure to additional contributions together.
+
+The third conclusion is probabilistic: Risk is described with more than one number. The mean helps compare expected profitability; the probability of loss reports frequency; the lower tail reports severity. None substitutes for the others. A candidate can improve the mean of one party and preserve that of the other, yet shift deeper losses onto it in adverse years. That consequence must remain visible, even if it was not part of the original constraints.
+
+The fourth conclusion concerns design: Optimizing requires declaring a preference and a comparison alternative. The best contract within a grid is not a universal optimum. It is the best for a certain objective, certain negotiation bands and certain constraints estimated under a model. Changing the reserve value, adding a tail protection or recognizing implementation costs can change the decision.
+
+The fifth conclusion is methodological: Validation must accompany the whole journey. First we check the physical and accounting identities. Then we verify the steps and the tax regimes. Finally we evaluate the decision on scenarios that did not take part in its selection and stress the assumptions that could change it. That sequence lets us tell a reproducible calculation from a decision that still needs additional evidence.
+
+I would especially like the reader to leave with one question to use beyond this example: **What would have to happen for the contract that looks attractive today to stop being so, and who would pay for that difference?** When we can answer it with consistent masses, rules and flows, the simulation stops being a collection of histograms and becomes a tool for conversation among engineering, operations and business. The annual development and the funded protections are the natural continuation of this work; the conclusions of the steady-state year should accompany us as hypotheses to be tested, not as definitive answers.
