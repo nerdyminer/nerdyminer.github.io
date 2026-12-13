@@ -123,6 +123,7 @@ def infer_level(path: Path) -> str:
         "broadcasting-y-agregacion",
         "comparacion-ordenamiento-y-reemplazo",
         "introduccion-rapida-a-pandas",
+        "introduccion-a-matplotlib",
         "tipos-de-datos-en-pandas",
         "manipulacion-de-series",
         "introduccion-a-scikit-learn",
@@ -135,7 +136,7 @@ def infer_level(path: Path) -> str:
 
 def infer_route(path: Path) -> str:
     rel = path.relative_to(ROOT).as_posix()
-    if any(key in rel for key in ("numpy", "pandas")):
+    if any(key in rel for key in ("numpy", "pandas", "matplotlib")):
         return "Python para analizar datos"
     if any(key in rel for key in (
         "estructuras-lineales",
@@ -178,7 +179,11 @@ def infer_sequence(path: Path, meta: dict[str, str], route: str) -> int:
     offset = int(offset_match.group()) if offset_match else 50
 
     if route == "Python para analizar datos":
-        return (0 if "numpy" in rel else 100) + offset
+        if "numpy" in rel:
+            return offset
+        if "matplotlib" in rel:
+            return 200 + offset
+        return 100 + offset
     if route == "Matemáticas para modelar":
         if "estructuras-lineales" in rel:
             return offset
