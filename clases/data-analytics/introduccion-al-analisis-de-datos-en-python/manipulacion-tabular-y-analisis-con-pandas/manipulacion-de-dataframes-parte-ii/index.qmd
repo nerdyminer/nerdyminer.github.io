@@ -1,0 +1,3038 @@
+---
+title: "Manipulación de DataFrames - Parte II"
+subtitle: "Filtrado, gráficos, agrupación y cambios de forma"
+section_href: "/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/"
+toc: true
+toc-depth: 4
+page-layout: article
+jupyter: nerdyminer
+number-offset: 7
+resources:
+  - datasets/ciclos_de_acarreo.csv
+  - datasets/sag_mill_data.csv
+  - datasets/mineralogy_log.csv
+  - datasets/mrds_chile.sqlite
+  - datasets/blocks_inventory_2d.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que disponemos de una tabla en la cual cada fila corresponde a un ciclo de acarreo. Si nos interesa estudiar la dispersión de los tiempos de viaje desde un banco en particular, nos convendrá conservar los registros individuales. Si, en cambio, deseamos comparar los tiempos medios de viaje desde cada banco al chancador y al botadero, bien podríamos disponer las cotas de los bancos en las filas de una tabla y los destinos en sus columnas. En esta segunda entrada dedicada a la manipulación de DataFrames estudiaremos cómo seleccionar y graficar registros mediante <strong><font color='darkmagenta'>Pandas</font></strong>, construir variables indicadoras, agrupar las observaciones haciendo uso de `groupby()` y confeccionar tablas dinámicas y de contingencia. Veremos también cómo pasar de una tabla ancha a una larga y viceversa, mediante operaciones de *melting*, apilamiento y pivoteo.
+:::
+
+::: {.class-keywords}
+[Pandas]{.class-keyword}
+[DataFrames]{.class-keyword}
+[`loc[]` e `iloc[]`]{.class-keyword}
+[`query()`]{.class-keyword}
+[Reindexación]{.class-keyword}
+[Gráficos]{.class-keyword}
+[Variables dummy]{.class-keyword}
+[`groupby()`]{.class-keyword}
+[Tablas dinámicas]{.class-keyword}
+[Tabulación cruzada]{.class-keyword}
+[`melt()`]{.class-keyword}
+[`stack()` y `unstack()`]{.class-keyword}
+[Índices jerárquicos]{.class-keyword}
+:::
+
+::: {.callout-note}
+## Sobre las fuentes de las clases de <font color='darkmagenta'>Pandas</font>
+
+Esta clase forma parte de una serie inspirada en el libro *Effective Pandas 2: Opinionated Patterns for Data Manipulation*, de Matt Harrison (2024), al que damos todo el crédito. El recorrido por <strong><font color='darkmagenta'>Pandas</font></strong> sigue la misma estructura del libro y adopta su filosofía de trabajo, en particular el encadenamiento de métodos, la elección cuidadosa de tipos de datos y la preferencia por operaciones vectorizadas por sobre los ciclos. Lo que aportamos es una versión en torno a ejemplos mineros: Leyes, tonelajes, señales de molienda, ciclos de acarreo y registros de mantenimiento. Recomendamos su lectura a quien quiera profundizar. La referencia completa está disponible en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Introducción
+
+En la [primera parte dedicada a los DataFrames](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-dataframes-parte-i/) estudiamos cómo se alinean las filas y las columnas de dos DataFrames al efectuar operaciones aritméticas entre ellos. Comparamos, además, el tiempo que nos tomó recorrer las filas con el que requerimos para operar directamente sobre las columnas y revisamos cómo cargar estas últimas, especificar sus tipos de datos y limpiar su contenido.
+
+Retomemos los tiempos de ciclo. A fin de comparar los viajes al chancador con los viajes al botadero podríamos comenzar por seleccionar los registros correspondientes a cada destino, ya sea mediante sus etiquetas, sus posiciones o una condición impuesta sobre la columna de destinos. Si adicionalmente nos interesara distinguir los viajes conforme al banco de procedencia del material, tendríamos que repetir la selección para cada banco. Veremos cómo efectuar estas operaciones para todas las combinaciones de banco y destino, cómo graficar los resultados directamente desde el DataFrame y en qué casos nos convendrá transformar los valores de una columna en etiquetas de las filas o de las columnas de otra tabla.
+
+En la siguiente tabla se resumen los contenidos que retomaremos de las entradas anteriores y las operaciones que estudiaremos en cada caso:
+
+| Tema | Lo que vimos antes | Lo que veremos ahora |
+|---|---|---|
+| Selección | `loc[]`, `iloc[]` y un primer contacto con `query()` | Reindexación, reseteo de índices, selección mixta, funciones como filtros y una comparación detallada entre `query()` y `loc[]` |
+| Gráficos | Líneas, barras, histogramas y cajas sobre series | Gráficos de varias columnas, dispersión, *jittering*, hexágonos, mapas de correlación y distribuciones comparadas |
+| Variables indicadoras | No las habíamos visto | `get_dummies()`, `from_dummies()` y variables indicadoras de múltiples etiquetas |
+| Agrupación | `groupby()` sobre series, con niveles, `pd.Grouper()` y `transform()` | Agregaciones múltiples y personalizadas, claves jerárquicas, funciones como claves, transformaciones y filtrado de grupos |
+| Tablas dinámicas y cruzadas | Una tabla de contingencia en formato largo | `pivot()`, `pivot_table()` y `pd.crosstab()` con márgenes, normalización y mapas de calor |
+| Cambios de forma | `stack()` y `unstack()` sobre series con índices jerárquicos | *Melting*, pivoteo inverso, apilamiento de DataFrames y aplanamiento de índices jerárquicos |
+
+: Contenidos sobre selección, gráficos y cambios de forma revisados en entradas anteriores y profundizados en esta entrada. {#tbl-contenidos-previos-dataframes-ii}
+
+Como muestra la @tbl-contenidos-previos-dataframes-ii, buena parte de esta entrada consiste en llevar a los DataFrames herramientas que ya conocemos de las series, y descubrir qué cambia cuando hay un segundo eje. La pieza que más cambia es el **índice jerárquico**: Las agrupaciones por varias claves, las tablas dinámicas y el apilamiento producen DataFrames con índices de varios niveles en las filas, en las columnas o en ambas. En lugar de dedicarles una sección aparte, los estudiaremos justo donde aparecen, que es donde se entiende para qué sirven.
+
+::: {.callout-important}
+## Un comentario sobre gráficos y visualización
+
+Al igual que en las entradas anteriores, usaremos la API de graficación de <strong><font color='darkmagenta'>Pandas</font></strong>, construida sobre <strong><font color='darkmagenta'>Matplotlib</font></strong>. Esta vez le dedicaremos una sección completa, porque los DataFrames permiten gráficos que una serie no puede producir por sí sola, como la dispersión entre dos columnas. Aun así, nos mantendremos dentro de la API de <strong><font color='darkmagenta'>Pandas</font></strong> y explicaremos sólo lo necesario de <strong><font color='darkmagenta'>Matplotlib</font></strong>. La visualización de datos tendrá su propio espacio más adelante.
+:::
+
+Comenzamos importando las librerías que usaremos durante toda la entrada:
+
+```{python}
+import sqlite3
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+```
+
+Y, como en las entradas anteriores, ajustamos el estilo y la resolución de los gráficos:
+
+```{python}
+# Seteamos algunas opciones de visualización para los gráficos.
+plt.style.use("bmh")
+plt.rcParams["figure.dpi"] = 90
+```
+
+## Operaciones de filtrado e indexación
+
+Antes de transformar una tabla necesitamos saber seleccionar sus partes con precisión. Ya conocemos `loc[]` e `iloc[]`, pero en los DataFrames la selección tiene más matices que en las series, porque hay dos ejes que pueden seleccionarse por etiqueta, por posición o mediante condiciones, y porque el propio índice puede reemplazarse, reordenarse o extenderse. En esta sección recorreremos todas esas operaciones.
+
+Usaremos el archivo <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, que ya conocimos en la [tercera parte dedicada a las series](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-iii/). Contiene 1313 ciclos de acarreo de una flota sintética de ocho camiones, registrados durante tres días. Un **ciclo de acarreo** es el recorrido completo de un camión: Viaja vacío hasta una pala, espera y es cargado, viaja cargado hasta un destino, descarga y queda libre para el siguiente ciclo. Cada fila del archivo es un ciclo, con las siguientes columnas:
+
+- `cycle_id`: Identificador del ciclo.
+- `machine`: Camión que realizó el ciclo, de `T01` a `T08`.
+- `sink`: Destino de la descarga, que puede ser el `Chancador primario`, si el material es mineral, o el `Botadero sur`, si es estéril.
+- `t_empty_start`, `t_load_start`, `t_full_start`, `t_dump_start` y `t_cycle_end`: Instantes UTC en que comienzan, respectivamente, el viaje vacío, el carguío, el viaje cargado y la descarga, y en que termina el ciclo.
+- `source_x`, `source_y` y `source_z`: Coordenadas del punto de carguío, en metros. La cota `source_z` identifica el banco desde el cual se extrae el material.
+- `leg_length_m`: Distancia recorrida en el viaje cargado, en metros.
+- `payload_t`: Carga útil transportada, en toneladas.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+</div>
+
+Leamos el archivo declarando las columnas de fechas, y agreguemos con `assign()` la duración total de cada ciclo, en minutos:
+
+```{python}
+# Definimos las columnas con los instantes de cada fase del ciclo.
+time_columns = [
+    "t_empty_start",
+    "t_load_start",
+    "t_full_start",
+    "t_dump_start",
+    "t_cycle_end",
+]
+
+# Leemos los ciclos y calculamos su duración total.
+cycles = (
+    pd.read_csv(
+        "datasets/ciclos_de_acarreo.csv",
+        parse_dates=time_columns,
+    )
+    .assign(
+        cycle_min=lambda df: (
+            (df["t_cycle_end"] - df["t_empty_start"]).dt.total_seconds() / 60
+        ),
+    )
+)
+
+cycles.head()
+```
+
+El método `dt.total_seconds()` convierte cada duración en segundos, que luego dividimos por 60. La tabla tiene un índice numérico por defecto, de 0 a 1312, que no significa nada en particular. Comenzaremos justamente por ahí: Por el índice.
+
+### El índice como herramienta
+
+En las series aprendimos que el índice no es un simple número de fila, sino la etiqueta de cada observación, y que de él dependen la selección y el alineamiento. En un DataFrame ocurre lo mismo con el índice de filas, y además las etiquetas de las columnas se comportan como un segundo índice. Revisaremos ahora las operaciones que modifican el índice de filas, porque de él dependen todas las selecciones que vienen después.
+
+#### Fijar una columna como índice con `set_index()`
+
+El método `set_index()` convierte una o más columnas en el índice de la tabla. La columna `cycle_id` es la candidata natural, porque identifica cada ciclo de forma única. Verifiquémoslo antes de usarla:
+
+```{python}
+# Verificamos que el identificador de ciclo no tenga repeticiones.
+cycles["cycle_id"].is_unique
+```
+
+El atributo `is_unique` confirma que no hay identificadores repetidos. Ahora sí, fijemos la columna como índice:
+
+```{python}
+# Usamos el identificador de ciclo como índice.
+cycles_by_id = cycles.set_index("cycle_id")
+
+cycles_by_id.iloc[:3, :4]
+```
+
+La columna `cycle_id` desapareció del cuerpo de la tabla y pasó a ser el índice, que ahora lleva su nombre. Un índice no tiene por qué ser único, pero si lo es, cada etiqueta identifica exactamente una fila y la selección con `loc[]` siempre entrega un registro. Si `set_index()` recibe el argumento `verify_integrity=True`, verifica la unicidad por nosotros y lanza un error si encuentra etiquetas repetidas.
+
+Un índice también puede construirse con varias columnas. Fijemos como índice el camión y el identificador del ciclo:
+
+```{python}
+# Construimos un índice de dos niveles: Camión y ciclo.
+cycles_by_truck = cycles.set_index(["machine", "cycle_id"])
+
+cycles_by_truck.iloc[:3, :3]
+```
+
+El resultado es un DataFrame con un **índice jerárquico** de dos niveles, igual a los que construimos con las series. El primer nivel agrupa los ciclos por camión, y el segundo identifica cada ciclo dentro de su camión. Notemos que <strong><font color='darkmagenta'>Pandas</font></strong> no repite en pantalla la etiqueta `T01` en cada fila: Sólo la muestra cuando cambia, para que la jerarquía se lea con facilidad. Volveremos a estos índices muchas veces durante la entrada.
+
+#### Devolver el índice a las columnas con `reset_index()`
+
+El método `reset_index()` hace lo contrario: Devuelve el índice al cuerpo de la tabla como una columna y lo reemplaza por un índice numérico por defecto. Si el índice es jerárquico, cada nivel se convierte en una columna:
+
+```{python}
+# Devolvemos los dos niveles del índice a las columnas.
+cycles_by_truck.reset_index().iloc[:3, :4]
+```
+
+A veces el índice no contiene información útil y sólo queremos descartarlo, por ejemplo después de filtrar filas, cuando las etiquetas quedan salteadas. El argumento `drop=True` reemplaza el índice sin convertirlo en columna:
+
+```{python}
+# Filtramos los ciclos hacia el botadero y renumeramos sus filas.
+dump_cycles = (
+    cycles
+    .loc[cycles["sink"].eq("Botadero sur")]
+    .reset_index(drop=True)
+)
+
+dump_cycles.index[:5]
+```
+
+Sin `reset_index(drop=True)`, el índice conservaría las etiquetas originales de los ciclos al botadero, con saltos entre ellas. Con él, las filas vuelven a numerarse desde 0. Esta combinación de filtrar y renumerar es tan común que conviene tenerla a mano, pero con una advertencia: Si el índice original tenía significado, renumerar lo destruye. En nuestro caso no importa, porque el identificador del ciclo sigue en la columna `cycle_id`.
+
+El argumento `level` permite devolver sólo algunos niveles de un índice jerárquico. Devolvamos el camión a las columnas, conservando el ciclo como índice:
+
+```{python}
+# Devolvemos sólo el nivel del camión a las columnas.
+cycles_by_truck.reset_index(level="machine").iloc[:3, :3]
+```
+
+#### Ordenar por el índice con `sort_index()`
+
+El método `sort_index()` ordena las filas según las etiquetas del índice. Con un índice jerárquico, ordena primero por el nivel externo y luego por los internos. Ordenar el índice no es sólo una cuestión estética: Las selecciones por rangos de etiquetas en índices jerárquicos requieren que el índice esté ordenado, y en tablas grandes las búsquedas sobre un índice ordenado son mucho más rápidas. Ordenemos los ciclos por camión y, dentro de cada camión, de forma descendente por ciclo:
+
+```{python}
+# Ordenamos por camión ascendente y por ciclo descendente.
+(
+    cycles_by_truck
+    .sort_index(ascending=[True, False])
+    .iloc[:3, :3]
+)
+```
+
+El argumento `ascending` acepta una lista con un valor por nivel. El método `sort_values()`, que ya conocemos de las series, ordena en cambio por los valores de una o más columnas, con el argumento `by`:
+
+```{python}
+# Ordenamos los ciclos del más largo al más corto.
+(
+    cycles
+    .sort_values(by="cycle_min", ascending=False)
+    .loc[:, ["cycle_id", "machine", "sink", "cycle_min"]]
+    .head()
+)
+```
+
+Los cinco ciclos más largos duran entre 43 y 48 minutos, cerca del doble de un ciclo típico, que dura unos 26 minutos. Más adelante veremos en qué fase del ciclo se pierde ese tiempo.
+
+### Reindexación
+
+**Reindexar** consiste en conformar una tabla a un nuevo conjunto de etiquetas. El método `reindex()` recibe la lista de etiquetas deseadas y entrega una tabla con exactamente esas filas, en ese orden: Las etiquetas que ya existían conservan sus datos, las que no existían se crean con `NaN` y las que no aparecen en la lista desaparecen. Veamos un ejemplo pequeño con los tres primeros ciclos:
+
+```{python}
+# Seleccionamos tres ciclos y dos columnas.
+small = cycles_by_id.loc[[1, 2, 3], ["machine", "payload_t"]]
+
+# Reindexamos con un orden distinto y una etiqueta inexistente.
+small.reindex([3, 1, 9999])
+```
+
+El ciclo 3 pasó al principio, el ciclo 2 desapareció y el ciclo 9999, que no existe, apareció con `NaN` en todas sus columnas. Comparemos este comportamiento con el de `loc[]`, que también acepta una lista de etiquetas:
+
+```{python}
+# Intentamos seleccionar una etiqueta inexistente con loc[].
+try:
+    small.loc[[3, 1, 9999]]
+except KeyError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Notemos que, aun cuando las etiquetas 3 y 1 pertenecen al índice de `small`, basta que la etiqueta 9999 esté ausente para que `loc[]` lance un `KeyError`. En efecto, al efectuar una **selección** mediante `loc[]` esperamos que todas las etiquetas solicitadas existan. Al utilizar `reindex()`, en cambio, le pedimos a <strong><font color='darkmagenta'>Pandas</font></strong> que ajuste el DataFrame al índice que le entregamos. De ahí que en el primer cálculo hayamos obtenido una fila de `NaN` para el ciclo 9999.
+
+El argumento `fill_value` reemplaza los `NaN` de las filas nuevas por un valor fijo, y `reindex()` también opera sobre las columnas mediante el argumento `columns`, lo que permite reordenarlas y agregar columnas vacías en una sola operación:
+
+```{python}
+# Reordenamos las columnas y agregamos una nueva, rellenando con 0.
+small.reindex(columns=["payload_t", "machine", "fuel_l"], fill_value=0)
+```
+
+**Ejemplo 7.1 – Descargas en el botadero cada 15 minutos:** En un botadero, los camiones descargan el estéril cerca del borde y un bulldozer lo empuja hasta la pendiente. Para planificar el trabajo del bulldozer, una pregunta natural es cuántos camiones descargan en cada intervalo de 15 minutos. Contar las descargas por intervalo parece simple: Basta con truncar el instante de cada descarga al comienzo de su intervalo y contar. Pero si en algún intervalo no hubo descargas, ese intervalo simplemente **no aparecerá** en el conteo, y cualquier gráfico o promedio calculado sobre ese resultado ignorará silenciosamente los intervalos vacíos. Contemos las descargas en el botadero, en hora de Chile continental:
+
+```{python}
+# Contamos las descargas en el botadero cada 15 minutos, en hora local.
+waste_dumps = (
+    cycles
+    .loc[cycles["sink"].eq("Botadero sur"), "t_dump_start"]
+    .dt.tz_localize("UTC")
+    .dt.tz_convert("America/Santiago")
+    .dt.floor("15min")
+    .value_counts()
+    .sort_index()
+)
+
+print(len(waste_dumps))
+waste_dumps.head()
+```
+
+Como vimos en la tercera parte dedicada a las series, `tz_localize()` declara que los instantes están en UTC, `tz_convert()` los lleva a la hora local y `floor("15min")` los trunca al comienzo de su intervalo de 15 minutos. El conteo tiene 210 intervalos, y ya en las primeras filas se ve que faltan algunos: Después de las 20:15 aparece directamente las 20:45. Construyamos el rango completo de intervalos con `pd.date_range()` y conformemos el conteo a ese rango con `reindex()`:
+
+```{python}
+# Construimos el rango completo de intervalos de 15 minutos.
+all_intervals = pd.date_range(
+    start=waste_dumps.index.min(),
+    end=waste_dumps.index.max(),
+    freq="15min",
+)
+
+# Conformamos el conteo al rango completo, con 0 en los intervalos sin descargas.
+waste_dumps_full = waste_dumps.reindex(all_intervals, fill_value=0)
+
+print(len(all_intervals))
+waste_dumps_full.value_counts().sort_index()
+```
+
+El registro abarca 285 intervalos, de modo que 75 de ellos, uno de cada cuatro, no tuvieron descargas y faltaban en el conteo original. La diferencia afecta directamente a cualquier estadígrafo. Comparemos la media de descargas por intervalo calculada sin y con los intervalos vacíos:
+
+```{python}
+# Comparamos la media de descargas por intervalo con y sin los intervalos vacíos.
+pd.Series(
+    {
+        "Sin reindexar": waste_dumps.mean(),
+        "Reindexado": waste_dumps_full.mean(),
+    }
+).round(2)
+```
+
+Observamos que, al reindexar la serie, el número medio de descargas por intervalo disminuyó de 1.62 a 1.19. En ambos casos contabilizamos exactamente las mismas descargas. ¿Qué cambió entonces? Al efectuar el primer cálculo dividimos el número de descargas por el número de intervalos en que se inició al menos una de ellas. Al incluir los intervalos en que contabilizamos cero descargas aumentamos el denominador, de modo que la primera media sobrestima en más de un tercio la que obtuvimos para el período completo. Al repetir el cálculo para el chancador primario, que recibe casi tres veces más descargas, la diferencia es bastante menor, pues son muy pocos los intervalos sin descargas.
+
+Notemos que utilizamos la fecha de inicio de la descarga. Si un camión comenzó a descargar a las `10:14` y terminó a las `10:17`, contabilizaremos la descarga en el intervalo que comienza a las `10:00`, aun cuando durante los dos primeros minutos del intervalo siguiente el camión continuase descargando. Adicionalmente, el bulldozer podría seguir extendiendo el material descargado con anterioridad y parte de la flota podría estar descargando en el chancador. De ahí que debamos distinguir entre el número de descargas iniciadas en cada intervalo de 15 minutos y el tiempo durante el cual estuvieron operativos el botadero y la flota. ◼︎
+
+::: {.callout-note}
+## Reindexar series de tiempo con métodos de relleno
+
+Cuando el índice es temporal y ordenado, `reindex()` acepta el argumento `method`, con los valores `"ffill"` o `"bfill"`, para rellenar las etiquetas nuevas con el último valor anterior o con el siguiente valor posterior. Es útil para llevar una variable de estado, como el estado de un equipo o una consigna de control, a una grilla temporal más fina. Para cantidades que se acumulan, como un conteo o un tonelaje, el relleno correcto suele ser 0, como en el ejemplo anterior. Cuando la grilla es regular, el método `asfreq()`, que conocimos con las series, hace lo mismo con menos código.
+:::
+
+### Selección por etiqueta y por posición
+
+Ya conocemos los dos indexadores básicos: `loc[]` selecciona por etiqueta e `iloc[]` por posición. En un DataFrame, ambos aceptan dos argumentos separados por una coma, el primero para las filas y el segundo para las columnas, y cada uno puede ser una etiqueta (o posición) individual, una lista, un rango o una máscara Booleana. La forma del resultado depende de qué combinación usemos:
+
+```{python}
+# Seleccionamos una celda, una fila, una columna y un bloque.
+cell = cycles_by_id.loc[10, "payload_t"]
+row = cycles_by_id.loc[10]
+column = cycles_by_id.loc[:, "payload_t"]
+block = cycles_by_id.loc[10:12, ["machine", "payload_t"]]
+
+for object_i in [cell, row, column, block]:
+    print(type(object_i).__name__)
+```
+
+Una etiqueta individual en ambos ejes entrega un escalar; una etiqueta individual en un eje y un conjunto en el otro entrega una serie; y conjuntos en ambos ejes entregan un DataFrame. La regla vale también para `iloc[]`, y es útil para predecir con qué objeto trabajaremos después. Si necesitamos un DataFrame aunque seleccionemos una sola fila, basta con entregar una lista de un elemento, por ejemplo `loc[[10]]`.
+
+#### Los rangos de etiquetas incluyen el extremo final
+
+Hay una diferencia entre ambos indexadores que provoca errores frecuentes. Los rangos de posiciones de `iloc[]` siguen la convención de Python y excluyen el extremo final, mientras que los rangos de etiquetas de `loc[]` lo incluyen:
+
+```{python}
+# Comparamos un rango de etiquetas con un rango de posiciones.
+print(cycles_by_id.loc[10:12].index.tolist())
+print(cycles_by_id.iloc[10:12].index.tolist())
+```
+
+`loc[10:12]` entrega los ciclos 10, 11 y 12, mientras que `iloc[10:12]` entrega las posiciones 10 y 11, que corresponden a los ciclos 11 y 12 (el primer ciclo, `cycle_id` 1, ocupa la posición 0). La razón de esta asimetría es práctica: Con etiquetas que no son números, como fechas o nombres, no existe una forma natural de decir "la etiqueta siguiente a la última que quiero", de modo que lo razonable es incluirla. Los rangos de etiquetas funcionan también con columnas, y seleccionan todas las columnas comprendidas entre dos nombres, en el orden de la tabla:
+
+```{python}
+# Seleccionamos todas las columnas desde el inicio del carguío hasta la descarga.
+cycles_by_id.loc[:3, "t_load_start":"t_dump_start"]
+```
+
+#### Acceso a celdas individuales con `at[]` e `iat[]`
+
+Cuando sólo necesitamos una celda, los indexadores `at[]` (por etiqueta) e `iat[]` (por posición) son más rápidos que `loc[]` e `iloc[]`, porque no tienen que considerar listas, rangos ni máscaras:
+
+```{python}
+# Accedemos a una celda por etiqueta y por posición.
+print(cycles_by_id.at[10, "payload_t"])
+print(cycles_by_id.iat[9, cycles_by_id.columns.get_loc("payload_t")])
+```
+
+El método `get_loc()` del índice de columnas entrega la posición de una etiqueta, lo que permite traducir un nombre de columna a una posición para usarlo con `iat[]` o `iloc[]`. La diferencia de velocidad sólo importa dentro de un bucle, y ya sabemos que los bucles sobre filas deben evitarse, de modo que `at[]` e `iat[]` son útiles sobre todo para leer o corregir celdas puntuales.
+
+#### Selección mixta
+
+A veces queremos seleccionar las filas por posición y las columnas por nombre, por ejemplo "las cinco primeras filas de las columnas `machine` y `payload_t`". Ninguno de los dos indexadores acepta mezclas, pero podemos traducir un eje al lenguaje del otro. Una forma es convertir los nombres en posiciones con `get_indexer()`, que es la versión de `get_loc()` para varias etiquetas:
+
+```{python}
+# Traducimos los nombres de columnas a posiciones y usamos iloc[].
+column_positions = cycles_by_id.columns.get_indexer(["machine", "payload_t"])
+
+cycles_by_id.iloc[:5, column_positions]
+```
+
+La otra forma, más legible, es encadenar dos selecciones, una por eje:
+
+```{python}
+# Seleccionamos las columnas por nombre y luego las filas por posición.
+cycles_by_id[["machine", "payload_t"]].iloc[:5]
+```
+
+Encadenar dos selecciones para leer datos es perfectamente válido. Lo que no debemos hacer es encadenar selecciones para asignar valores, porque la asignación ocurriría sobre un objeto intermedio y no sobre la tabla original, como discutimos en la primera parte al hablar de las actualizaciones con `loc[]`.
+
+### Filtrado con máscaras Booleanas
+
+Filtrar consiste en seleccionar las filas que cumplen una condición. Como vimos con las series, la herramienta fundamental es la **máscara Booleana**: Una serie de valores `True` y `False`, alineada con el índice de la tabla, que `loc[]` usa para conservar las filas marcadas con `True`. En un DataFrame, la máscara suele construirse a partir de una o más columnas, y se combina con una selección de columnas en el segundo argumento de `loc[]`:
+
+```{python}
+# Seleccionamos los ciclos con más de 240 toneladas.
+heavy = cycles["payload_t"].gt(240)
+
+cycles.loc[heavy, ["cycle_id", "machine", "sink", "payload_t"]]
+```
+
+Ocho ciclos superan las 240 toneladas, siete de ellos hacia el chancador. Las condiciones se combinan con los operadores `&` (y), `|` (o) y `~` (negación), encerrando cada condición entre paréntesis, porque esos operadores tienen mayor precedencia que las comparaciones. Busquemos los ciclos de más de 40 minutos hacia el chancador que no fueron realizados por los camiones `T01` ni `T02`:
+
+```{python}
+# Combinamos tres condiciones en una sola máscara.
+long_to_crusher = (
+    cycles["sink"].eq("Chancador primario")
+    & cycles["cycle_min"].gt(40)
+    & ~cycles["machine"].isin(["T01", "T02"])
+)
+
+cycles.loc[long_to_crusher, ["cycle_id", "machine", "cycle_min"]]
+```
+
+El método `isin()` produce una máscara que marca los valores contenidos en una lista, y la negación `~` la invierte. Además de `isin()`, conviene recordar `between()`, que marca los valores comprendidos entre dos extremos (incluidos por defecto), y los métodos del accesor `str`, que producen máscaras a partir de textos:
+
+```{python}
+# Seleccionamos los ciclos con carga útil típica desde el banco de cota 290.
+typical_payload = cycles["payload_t"].between(210, 225)
+upper_bench = cycles["source_z"].eq(290)
+
+print((typical_payload & upper_bench).sum())
+
+# Seleccionamos los destinos que contienen la palabra "sur".
+cycles["sink"].str.contains("sur").sum()
+```
+
+#### Máscaras construidas a partir de varias columnas
+
+Una máscara puede depender de varias columnas a la vez, gracias a los métodos de DataFrame que conocimos en la primera parte. Por ejemplo, un ciclo es inconsistente si sus instantes no están en orden cronológico. Podemos verificarlo para las cinco columnas de tiempo a la vez, calculando las diferencias entre columnas consecutivas con `diff(axis=1)`:
+
+```{python}
+# Calculamos las duraciones de cada fase como diferencias entre columnas.
+phase_durations = cycles[time_columns].diff(axis=1).iloc[:, 1:]
+
+# Marcamos los ciclos con alguna duración negativa o nula.
+inconsistent = phase_durations.le(pd.Timedelta(0)).any(axis=1)
+
+inconsistent.sum()
+```
+
+El método `diff(axis=1)` resta a cada columna la columna anterior, de modo que la primera columna queda en `NaT` (el equivalente de `NaN` para fechas y duraciones) y la descartamos con `iloc[:, 1:]`. Luego `le(pd.Timedelta(0))` compara cada duración con una duración nula, y `any(axis=1)` marca las filas en que al menos una comparación es verdadera. Ningún ciclo es inconsistente. La pareja `any()` y `all()`, con el argumento `axis`, es la forma de convertir una máscara bidimensional en una máscara de filas o de columnas.
+
+#### Filtrado de columnas
+
+Las máscaras también pueden seleccionar columnas, si las construimos sobre el índice de columnas y las entregamos en el segundo argumento de `loc[]`. Seleccionemos las columnas cuyo nombre comienza con `t_`:
+
+```{python}
+# Seleccionamos las columnas cuyo nombre comienza con "t_".
+cycles.loc[:, cycles.columns.str.startswith("t_")].head(3)
+```
+
+El método `filter()`, que usamos en la primera parte con el argumento `like`, hace lo mismo de forma más directa, y su argumento `regex` acepta una expresión regular como las que estudiamos en la tercera parte dedicada a las series:
+
+```{python}
+# Seleccionamos las coordenadas del punto de carguío con una expresión regular.
+cycles.filter(regex=r"^source_[xyz]$").head(3)
+```
+
+#### `where()` y `mask()` conservan la forma
+
+Filtrar con `loc[]` elimina las filas que no cumplen la condición. A veces, en cambio, queremos conservar la forma de la tabla y sólo ocultar los valores que no cumplen la condición. Los métodos `where()` y `mask()`, que conocimos con las series, operan también sobre DataFrames: `where()` conserva los valores donde la condición es verdadera y reemplaza el resto por `NaN`, y `mask()` hace lo contrario. Ocultemos las duraciones de fase que superan los 15 minutos:
+
+```{python}
+# Convertimos las duraciones de fase a minutos.
+phase_minutes = phase_durations.apply(lambda col: col.dt.total_seconds() / 60)
+
+# Ocultamos las duraciones mayores a 15 minutos, conservando la forma.
+phase_minutes.mask(phase_minutes.gt(15)).head()
+```
+
+La tabla resultante tiene la misma forma que la original, con `NaN` en las celdas ocultas. Esto es útil cuando la posición de cada valor importa, por ejemplo para calcular la media de cada fase excluyendo los valores extremos sin descartar los ciclos completos.
+
+#### Los valores extremos con `nlargest()` y `nsmallest()`
+
+Una forma particular de filtrar consiste en quedarnos con las filas que tienen los valores más altos o más bajos de una columna, por ejemplo "los cinco ciclos con mayor carga útil". Podríamos ordenar la tabla con `sort_values()` y tomar las primeras filas con `head()`, pero los métodos `nlargest()` y `nsmallest()` lo hacen en un solo paso, y son más rápidos en tablas grandes porque no necesitan ordenar la tabla completa. Su primer argumento es el número de filas y el segundo, la columna o lista de columnas que define el orden:
+
+```{python}
+# Seleccionamos los cinco ciclos con mayor carga útil.
+cycles.nlargest(5, "payload_t").loc[:, ["cycle_id", "machine", "sink", "payload_t"]]
+```
+
+Si entregamos una lista de columnas, la segunda se usa para desempatar las filas con el mismo valor en la primera. Y el argumento `keep` decide qué hacer con los empates en el último puesto: Con `keep="all"`, el resultado incluye todas las filas empatadas, aunque superen el número pedido. Veamos los ciclos con los viajes cargados más cortos:
+
+```{python}
+# Seleccionamos los tres ciclos con el viaje cargado más corto, conservando empates.
+cycles.nsmallest(3, "leg_length_m", keep="all").loc[
+    :,
+    ["cycle_id", "machine", "source_z", "sink", "leg_length_m"],
+]
+```
+
+Los viajes más cortos, de poco más de un kilómetro, salen del banco de cota 290, el más alto, hacia el chancador. Lo veremos con más claridad en la sección de gráficos.
+
+### Funciones como filtros
+
+Hasta ahora, cada máscara se construyó en una línea aparte y se guardó en una variable, para luego entregarla a `loc[]`. Dentro de una cadena de métodos esto es incómodo, porque la tabla intermedia sobre la cual queremos construir la máscara no tiene nombre. La solución es entregar a `loc[]` una función: Si recibe un objeto invocable en lugar de una máscara, `loc[]` lo llama con la tabla como único argumento y usa el resultado como selección. Veamos un ejemplo, filtrando los ciclos cuya duración supera su propio percentil 95, calculado sobre la tabla intermedia:
+
+```{python}
+# Filtramos dentro de una cadena con una función.
+(
+    cycles
+    .loc[cycles["sink"].eq("Chancador primario")]
+    .loc[lambda df: df["cycle_min"].gt(df["cycle_min"].quantile(0.95))]
+    .loc[:, ["cycle_id", "machine", "cycle_min"]]
+    .head()
+)
+```
+
+La función anónima recibe como `df` la tabla que llega a ese eslabón de la cadena, es decir, sólo los ciclos hacia el chancador. Por eso el percentil 95 se calcula sobre esos ciclos y no sobre la tabla completa: Si hubiéramos construido la máscara con `cycles`, el percentil incluiría los ciclos al botadero y la máscara, además, tendría un índice distinto al de la tabla filtrada. La función también puede ser una función con nombre, lo que permite reutilizar criterios de filtrado:
+
+```{python}
+def is_slow_cycle(df, quantile=0.95):
+    """
+    Marca los ciclos cuya duración supera un percentil de la tabla recibida.
+
+    Parámetros:
+    -----------
+    df : DataFrame con la columna cycle_min.
+    quantile : Percentil, entre 0 y 1, que define un ciclo lento.
+
+    Retorna:
+    --------
+    Una serie Booleana alineada con el índice de df.
+    """
+    return df["cycle_min"].gt(df["cycle_min"].quantile(quantile))
+```
+
+La función recibe una tabla y retorna una máscara alineada con su índice, que es exactamente lo que `loc[]` espera. Usémosla para contar los ciclos lentos hacia cada destino, cada uno con su propio umbral:
+
+```{python}
+# Contamos los ciclos lentos de cada destino, con su propio percentil 95.
+pd.Series(
+    {
+        sink_i: cycles.loc[cycles["sink"].eq(sink_i)].loc[is_slow_cycle].shape[0]
+        for sink_i in cycles["sink"].unique()
+    }
+)
+```
+
+Como `is_slow_cycle()` tiene un argumento adicional con valor por defecto, `loc[]` puede llamarla con la tabla como único argumento. En la sección de agrupamiento veremos una forma más elegante de aplicar un criterio dentro de cada grupo, sin escribir un diccionario por comprensión.
+
+### `query()` versus `loc[]`
+
+En la [introducción rápida a Pandas](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/introduccion-rapida-a-pandas/) conocimos el método `query()`, que filtra las filas de un DataFrame a partir de una condición escrita como texto. Dentro de ese texto, los nombres de las columnas se usan directamente como variables:
+
+```{python}
+# Filtramos con una condición escrita como texto.
+cycles.query("sink == 'Chancador primario' and payload_t > 240")
+```
+
+La condición se lee casi como una oración, y admite las palabras `and`, `or` y `not` en lugar de `&`, `|` y `~`, sin necesidad de encerrar cada comparación entre paréntesis. Ahora profundizaremos en su sintaxis y, sobre todo, en cuándo conviene usarlo y cuándo no.
+
+#### La sintaxis de `query()` en detalle
+
+Dentro del texto de una consulta podemos usar:
+
+- **Comparaciones encadenadas**, como en matemáticas: `"210 <= payload_t <= 225"`.
+- **Pertenencia a listas**, con `in` y `not in`: `"machine in ['T01', 'T02']"`.
+- **Comparaciones entre columnas**: `"leg_length_m > 2000 and cycle_min < 25"`.
+- **El índice**, mediante la palabra `index`, o mediante su nombre si lo tiene.
+- **Variables de Python**, anteponiendo `@` a su nombre.
+- **Nombres de columnas que no son identificadores válidos**, encerrándolos entre *backticks*: `` "`nombre con espacios` > 0" ``.
+- **Métodos de las columnas**, como los del accesor `str` o `dt`.
+
+Veamos varias de estas posibilidades en una misma consulta, usando una variable de Python para el umbral de distancia:
+
+```{python}
+# Definimos un umbral de distancia como variable de Python.
+long_leg_m = 2500
+
+# Combinamos comparaciones encadenadas, pertenencia y una variable externa.
+cycles.query(
+    "210 <= payload_t <= 225 "
+    "and machine in ['T03', 'T04'] "
+    "and leg_length_m > @long_leg_m"
+).loc[:, ["cycle_id", "machine", "payload_t", "leg_length_m"]]
+```
+
+La consulta se escribió en tres líneas aprovechando que Python une automáticamente los textos consecutivos. El símbolo `@` le indica a `query()` que `long_leg_m` no es una columna, sino una variable del entorno. Sin él, `query()` buscaría una columna con ese nombre y lanzaría un error. Las consultas también pueden usar el índice y los métodos de las columnas:
+
+```{python}
+# Consultamos por el índice y por un método del accesor dt.
+(
+    cycles_by_id
+    .query("cycle_id > 1300 and t_dump_start.dt.hour >= 12")
+    .loc[:, ["machine", "t_dump_start"]]
+)
+```
+
+Como el índice de `cycles_by_id` se llama `cycle_id`, la consulta puede referirse a él por su nombre, como si fuera una columna más.
+
+#### Ventajas y desventajas
+
+¿Cuál conviene usar? No hay una respuesta única, porque ambos tienen virtudes reales. La siguiente tabla las resume:
+
+| Criterio | `query()` | `loc[]` con máscaras |
+|---|---|---|
+| Legibilidad de condiciones simples | Muy alta, se lee como una oración | Media, con paréntesis y operadores `&`, `|` y `~` |
+| Uso dentro de cadenas de métodos | Natural, porque los nombres de columnas se resuelven sobre la tabla intermedia | Requiere funciones anónimas |
+| Detección de errores | Tardía: Un error de escritura sólo aparece al ejecutar, y el editor no puede revisar el texto | Temprana: El editor reconoce variables y métodos |
+| Selección de columnas | No selecciona columnas; requiere un paso adicional | Selecciona filas y columnas en la misma operación |
+| Asignación de valores | No permite asignar | Permite asignar con `loc[máscara, columna] = valor` |
+| Condiciones complejas o construidas por programa | Incómodo: Hay que construir el texto de la consulta | Natural: Las máscaras son objetos que se combinan y reutilizan |
+| Nombres de columnas con espacios o símbolos | Requiere *backticks* | Sin restricciones |
+
+: Comparación entre `query()` y `loc[]` con máscaras Booleanas para filtrar filas. {#tbl-query-versus-loc}
+
+La @tbl-query-versus-loc sugiere una regla práctica: `query()` brilla en filtros fijos y legibles dentro de cadenas de métodos, como los que escribimos al explorar datos o al construir un reporte, mientras que `loc[]` es preferible cuando el filtro se construye por programa, se reutiliza, se combina con la selección de columnas o precede a una asignación. Ilustremos la desventaja de la detección tardía de errores con una columna mal escrita:
+
+```{python}
+# Escribimos mal el nombre de una columna dentro de la consulta.
+try:
+    cycles.query("payload > 240")
+except pd.errors.UndefinedVariableError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+El error aparece recién al ejecutar la consulta, y su mensaje indica que el nombre `payload` no está definido. Con `loc[]`, el error sería exactamente igual de claro (una `KeyError`), pero un editor de código con análisis estático podría advertirnos antes de ejecutar, porque la columna aparecería como un texto entre corchetes asociado a una tabla, y no como parte de un texto que el editor no interpreta.
+
+::: {.callout-warning}
+## Consultas construidas con textos externos
+
+Como `query()` interpreta un texto como código, nunca debe construirse con textos que provengan de una fuente no confiable, por ejemplo un campo que un usuario completa en una aplicación. Aunque `query()` sólo admite un subconjunto de expresiones de Python, un texto malicioso o simplemente mal formado podría producir resultados inesperados. Para valores externos, la forma segura es pasarlos como variables con `@`, igual que en las consultas con parámetros de <strong><font color='firebrick'>SQL</font></strong> que vimos en la primera parte.
+:::
+
+En cuanto a velocidad, ambas formas son equivalentes en tablas pequeñas y medianas. En tablas de millones de filas, `query()` puede ser más rápido si está instalada la librería <strong><font color='darkmagenta'>Numexpr</font></strong>, que evalúa la expresión completa sin crear las máscaras intermedias. No es nuestro caso, de modo que elegiremos entre `query()` y `loc[]` sólo por legibilidad.
+
+**Ejemplo 7.2 – Esperas en la pala:** La fase de carguío, que va desde que el camión llega a la pala hasta que sale cargado, incluye tanto el carguío propiamente tal como la **espera** del camión cuando la pala está ocupada con otro. Un carguío típico dura entre 5 y 9 minutos, de modo que un carguío mucho más largo sugiere que el camión hizo fila. ¿Cuántos ciclos tuvieron un carguío de más de 15 minutos, y en qué banco ocurrieron? Calculemos primero la duración del carguío y escribamos el filtro con `query()`, que aquí se lee con naturalidad:
+
+```{python}
+# Calculamos la duración del carguío y filtramos los carguíos largos.
+long_loads = (
+    cycles
+    .assign(
+        load_min=lambda df: (
+            (df["t_full_start"] - df["t_load_start"]).dt.total_seconds() / 60
+        ),
+    )
+    .query("load_min > 15")
+    .loc[:, ["cycle_id", "machine", "source_z", "sink", "load_min"]]
+)
+
+print(long_loads.shape[0])
+long_loads.sort_values("load_min", ascending=False).head()
+```
+
+Ahora contemos los carguíos largos de cada banco y comparémoslos con el total de ciclos de ese banco, para no confundir un banco con muchas esperas con un banco simplemente más activo:
+
+```{python}
+# Comparamos los carguíos largos con el total de ciclos de cada banco.
+(
+    pd.DataFrame(
+        {
+            "Carguíos largos": long_loads["source_z"].value_counts(),
+            "Ciclos totales": cycles["source_z"].value_counts(),
+        }
+    )
+    .fillna(0)
+    .assign(
+        **{
+            "Proporción (%)": lambda df: (
+                df["Carguíos largos"] / df["Ciclos totales"] * 100
+            ),
+        }
+    )
+    .round(1)
+)
+```
+
+Construimos el DataFrame a partir de dos conteos, que <strong><font color='darkmagenta'>Pandas</font></strong> alinea por la cota del banco, y rellenamos con 0 los bancos que pudieran no tener carguíos largos. El banco de cota 190 concentra 10 de los 23 carguíos largos, y su proporción, cercana a 3%, duplica la de los demás bancos. Como el nombre de la nueva columna tiene espacios y paréntesis, usamos el desempaquetado de diccionario con `**` que vimos en la primera parte.
+
+De los 23 carguíos que seleccionamos, 10 corresponden entonces al banco de cota 190. Si quisiésemos determinar cuánto de ese tiempo estuvo el camión esperando en la pala, ¿qué otro registro nos sería de utilidad? Conociendo las fechas de inicio y término de cada carguío registradas por la pala, podríamos contrastarlas con las del ciclo del camión. En efecto, dos camiones podrían permanecer el mismo tiempo en el sector de carguío y haber esperado tiempos bastante distintos, dependiendo de la productividad de la pala, de la facilidad con que se carga el material e incluso de si la pala se detuvo con el camión ya posicionado. ◼︎
+
+## Una profundización sobre gráficos
+
+Hasta ahora hemos usado los gráficos de <strong><font color='darkmagenta'>Pandas</font></strong> casi siempre a partir de una serie: Una línea con la evolución de una variable, un histograma con su distribución, un gráfico de barras con un conteo. Un DataFrame abre posibilidades nuevas, porque cada columna puede convertirse en una curva, en una barra o en un eje, y porque dos columnas pueden enfrentarse en un mismo gráfico. En esta sección recorreremos los gráficos más útiles que pueden obtenerse directamente de un DataFrame, sin abandonar la API de <strong><font color='darkmagenta'>Pandas</font></strong>.
+
+### La API de graficación de <font color='darkmagenta'>Pandas</font>
+
+Todos los gráficos de esta sección se construyen con el método `plot()` del DataFrame, que es una puerta de entrada a <strong><font color='darkmagenta'>Matplotlib</font></strong>. Hay dos formas equivalentes de pedir un tipo de gráfico: Mediante el argumento `kind`, por ejemplo `df.plot(kind="bar")`, o mediante el método correspondiente del accesor `plot`, por ejemplo `df.plot.bar()`. Usaremos la segunda, porque el editor puede sugerir los métodos disponibles y sus argumentos. Los tipos más importantes son:
+
+- `line()`: Líneas, una por columna, con el índice en el eje horizontal. Es el tipo por defecto de `plot()`.
+- `bar()` y `barh()`: Barras verticales u horizontales, una serie de barras por columna.
+- `area()`: Áreas apiladas, útiles para mostrar cómo se reparte un total en el tiempo.
+- `scatter()`: Dispersión entre dos columnas.
+- `hexbin()`: Dispersión agregada en hexágonos, para muchos puntos.
+- `hist()`, `box()` y `kde()`: Distribuciones de las columnas.
+
+Todos ellos retornan un objeto **`Axes`** de <strong><font color='darkmagenta'>Matplotlib</font></strong>, que representa el panel donde se dibujó el gráfico, o un arreglo de paneles si el gráfico tiene varios. Hasta ahora hemos guardado ese objeto en la variable `fig` para rotular títulos y ejes con métodos como `set_title()`, y seguiremos haciéndolo. Cuando necesitemos varios paneles, crearemos la grilla con `plt.subplots()` y entregaremos cada panel al argumento `ax` de `plot()`, como hicimos en la primera parte.
+
+Para los gráficos de proceso usaremos el archivo <strong><font color='forestgreen'>`sag_mill_data.csv`</font></strong>, que ya conocimos en la primera parte. Describe un circuito de molienda SAG alimentado desde un stock intermedio, con 40 variables registradas, en su mayoría, cada cuatro horas entre octubre de 2019 y diciembre de 2021. Esta vez usaremos nueve de ellas:
+
+- `pot_sag1`: Potencia del molino, en kW.
+- `rend_sag1`: Tratamiento del molino, en toneladas por hora.
+- `veloc_sag1`: Velocidad de giro del molino, en rpm.
+- `pres_desc_sag1`: Presión de los descansos del molino, en kg/cm². Los **descansos** son los apoyos sobre los cuales gira el molino, y su presión refleja el peso de la carga interna.
+- `calc_jb`: Nivel de llenado de bolas calculado, como fracción del volumen interno del molino.
+- `prop_finos_sag1` y `prop_interm_sag1`: Proporción de mineral fino e intermedio en la alimentación, en porcentaje.
+- `nivel_stock_ios_sensor1` y `nivel_stock_ios_sensor2`: Nivel del stock intermedio medido por dos sensores, en porcentaje.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/sag_mill_data.csv" download="sag_mill_data.csv">Descargar sag_mill_data.csv</a>
+</div>
+
+Leamos estas columnas, indexadas por fecha:
+
+```{python}
+# Definimos las variables de proceso que usaremos.
+process_columns = [
+    "pot_sag1",
+    "rend_sag1",
+    "veloc_sag1",
+    "pres_desc_sag1",
+    "calc_jb",
+    "prop_finos_sag1",
+    "prop_interm_sag1",
+    "nivel_stock_ios_sensor1",
+    "nivel_stock_ios_sensor2",
+]
+
+# Leemos las variables de proceso, indexadas por fecha y en el orden de la lista.
+sag = (
+    pd.read_csv(
+        "datasets/sag_mill_data.csv",
+        index_col="fecha",
+        parse_dates=True,
+        usecols=["fecha", *process_columns],
+    )
+    .loc[:, process_columns]
+)
+
+sag.describe().round(2).T
+```
+
+La lista `["fecha", *process_columns]` usa el operador `*` para desempaquetar la lista de variables dentro de una lista nueva que comienza con la fecha. Como `usecols` conserva el orden del archivo y no el de la lista, reordenamos las columnas con `loc[]`. Trasponer el resumen con `T` deja una variable por fila, lo que facilita su lectura cuando hay muchas columnas.
+
+### Líneas
+
+Un gráfico de líneas sobre un DataFrame dibuja una línea por columna, todas contra el índice. Con registros cada cuatro horas durante más de dos años, una línea con todos los puntos sería ilegible, de modo que primero resumiremos las variables a medias diarias con `resample()`, que conocimos en la tercera parte dedicada a las series y que opera igual sobre todas las columnas de un DataFrame:
+
+```{python}
+# Calculamos las medias diarias de las variables de proceso.
+sag_daily = sag.resample("D").mean()
+
+sag_daily.shape
+```
+
+Grafiquemos ahora la potencia y el tratamiento diarios en un mismo panel. Como ambas variables tienen magnitudes parecidas, del orden de miles, pueden compartir el eje vertical:
+
+```{python}
+#| label: fig-potencia-tratamiento-diarios
+#| fig-cap: "Medias diarias de la potencia (kW) y del tratamiento (t/h) del molino SAG. Cada columna del DataFrame se dibuja como una línea, con el índice temporal en el eje horizontal y una leyenda construida a partir de los nombres de las columnas."
+# Graficamos dos columnas como líneas en un mismo panel.
+fig = sag_daily[["pot_sag1", "rend_sag1"]].plot(
+    figsize=(9, 4),
+    color=["firebrick", "steelblue"],
+    linewidth=1,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Potencia y tratamiento diarios del molino SAG",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Fecha", fontsize=12, labelpad=8)
+fig.set_ylabel("kW o t/h", fontsize=12, labelpad=8)
+fig.legend(["Potencia (kW)", "Tratamiento (t/h)"])
+fig.grid(alpha=0.3)
+```
+
+La @fig-potencia-tratamiento-diarios muestra que la potencia se mantiene relativamente estable, cerca de 3500 kW, salvo por caídas que corresponden a días con detenciones, mientras que el tratamiento oscila con más amplitud. Llama la atención el tramo de varias semanas, entre febrero y marzo de 2021, en que la potencia diaria es 0 mientras el tratamiento sigue registrando valores cercanos a 2000 t/h: Es la misma inconsistencia entre potencia y tratamiento que encontramos en la primera parte, ahora visible a simple vista. Los cortes en las líneas corresponden a días sin registros: <strong><font color='darkmagenta'>Pandas</font></strong> no une los puntos separados por un `NaN`, lo que evita sugerir datos donde no los hay.
+
+Pero compartir el eje vertical entre una potencia y un tratamiento es una pequeña trampa, porque sus unidades no son comparables y que ambas estén "en miles" es una coincidencia. Hay dos alternativas mejores. La primera es un **eje secundario**, que se obtiene con el argumento `secondary_y` y que dibuja las columnas indicadas contra un segundo eje vertical, a la derecha:
+
+```{python}
+#| label: fig-eje-secundario
+#| fig-cap: "Medias diarias de la potencia del molino SAG (eje izquierdo, kW) y de su velocidad de giro (eje derecho, rpm). El argumento `secondary_y` asigna a la velocidad un eje vertical propio, de modo que cada variable conserva su escala."
+# Graficamos la velocidad contra un eje secundario.
+fig = (
+    sag_daily[["pot_sag1", "veloc_sag1"]]
+    .rename(columns={"pot_sag1": "Potencia", "veloc_sag1": "Velocidad"})
+    .plot(
+        figsize=(9, 4),
+        secondary_y="Velocidad",
+        mark_right=False,
+        color=["firebrick", "seagreen"],
+        linewidth=1,
+    )
+)
+
+# Rotulamos la figura y ambos ejes verticales.
+fig.set_title(
+    "Potencia y velocidad diarias del molino SAG",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Fecha", fontsize=12, labelpad=8)
+fig.set_ylabel("Potencia (kW)", fontsize=12, labelpad=8)
+fig.right_ax.set_ylabel("Velocidad (rpm)", fontsize=12, labelpad=8)
+fig.grid(alpha=0.3)
+```
+
+Renombramos las columnas antes de graficar para que la leyenda muestre nombres legibles, y el argumento `mark_right=False` evita que <strong><font color='darkmagenta'>Pandas</font></strong> agregue a la leyenda la marca `(right)` junto a la columna del eje secundario. El atributo `right_ax` da acceso a ese eje para rotularlo. En la @fig-eje-secundario, la velocidad varía mucho más que la potencia, entre 7 y 11 rpm de un día a otro, lo que es coherente con su papel: La velocidad es una variable que la operación ajusta, mientras que la potencia es, en buena medida, una consecuencia de la carga y de la velocidad. Los ejes secundarios deben usarse con moderación: Como cada eje tiene su propia escala, la posición relativa de las dos curvas es arbitraria, y un lector desprevenido puede creer que dos curvas que se cruzan representan magnitudes iguales.
+
+La segunda alternativa, generalmente más honesta, es dibujar un panel por columna con el argumento `subplots=True`, compartiendo el eje horizontal:
+
+```{python}
+#| label: fig-subpaneles-proceso
+#| fig-cap: "Medias diarias de cuatro variables del molino SAG, cada una en su propio panel. El argumento `subplots=True` asigna un panel a cada columna, con un eje vertical propio, y comparte el eje temporal para facilitar la comparación entre paneles."
+# Graficamos cuatro columnas, cada una en su propio panel.
+axes = sag_daily[["pot_sag1", "rend_sag1", "veloc_sag1", "pres_desc_sag1"]].plot(
+    subplots=True,
+    figsize=(9, 8),
+    sharex=True,
+    legend=False,
+    color="steelblue",
+    linewidth=1,
+)
+
+# Definimos el título de cada panel.
+panel_titles = [
+    "Potencia (kW)",
+    "Tratamiento (t/h)",
+    "Velocidad (rpm)",
+    "Presión de descansos (kg/cm²)",
+]
+
+# Rotulamos el eje horizontal del último panel.
+axes[-1].set_xlabel("Fecha", fontsize=12, labelpad=8)
+
+# Rotulamos cada panel.
+for ax_i, title_i in zip(axes, panel_titles):
+    ax_i.set_title(title_i, fontsize=12, fontweight="bold", loc="left")
+    ax_i.grid(alpha=0.3)
+```
+
+Con `subplots=True`, el método `plot()` retorna un arreglo de paneles, uno por columna, que recorremos con un bucle para rotularlos. Desactivamos la leyenda con `legend=False`, porque el título de cada panel ya identifica la variable. La @fig-subpaneles-proceso permite comparar la forma de las cuatro series sin que ninguna escala se imponga sobre las otras. Las detenciones aparecen como caídas abruptas en la potencia y en la presión de descansos, aunque no siempre en los mismos días, y el tratamiento y la velocidad oscilan con mucha más amplitud que las otras dos variables. ¿Se mueven juntas algunas de estas variables? Mirando los paneles es difícil decirlo con seguridad, y por eso más adelante resumiremos esas relaciones con un número: La correlación.
+
+### Barras y áreas
+
+Un gráfico de barras sobre un DataFrame dibuja, para cada fila, un grupo de barras, una por columna. Es la forma natural de comparar varias cantidades entre categorías. Volvamos a los ciclos de acarreo y contemos los ciclos de cada camión hacia cada destino. El método `value_counts()` de un DataFrame cuenta las combinaciones de valores de sus columnas, y `unstack()` lleva el destino a las columnas:
+
+```{python}
+# Contamos los ciclos de cada camión hacia cada destino.
+trips_by_truck = (
+    cycles[["machine", "sink"]]
+    .value_counts()
+    .unstack()
+)
+
+trips_by_truck
+```
+
+El resultado tiene un camión por fila y un destino por columna. Más adelante veremos que esta operación es una **tabulación cruzada**, y que <strong><font color='darkmagenta'>Pandas</font></strong> tiene una función específica para ella. Con la tabla en esta forma, el gráfico de barras es inmediato:
+
+```{python}
+#| label: fig-barras-viajes-camion
+#| fig-cap: "Número de ciclos de acarreo de cada camión hacia cada destino durante los tres días del registro. Las barras apiladas muestran el total de ciclos de cada camión y cómo se reparte entre el chancador primario y el botadero."
+# Graficamos los ciclos de cada camión como barras apiladas.
+fig = trips_by_truck.plot.bar(
+    stacked=True,
+    figsize=(9, 4),
+    color=["steelblue", "sienna"],
+    rot=0,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Ciclos de acarreo por camión y destino",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Camión", fontsize=12, labelpad=8)
+fig.set_ylabel("Ciclos", fontsize=12, labelpad=8)
+fig.legend(title="Destino", loc="lower right")
+fig.grid(alpha=0.3, axis="y")
+```
+
+El argumento `stacked=True` apila las barras de cada fila, de modo que la altura total representa el total de ciclos del camión, y `rot=0` deja horizontales las etiquetas del eje. Sin `stacked=True`, las barras aparecerían una al lado de la otra, lo que facilita comparar cada destino entre camiones, pero dificulta leer el total. En la @fig-barras-viajes-camion, todos los camiones realizan entre 157 y 171 ciclos, y en todos ellos el chancador recibe cerca de tres cuartos de los viajes. Usaremos el mismo par de colores durante toda la sección: Azul para el botadero y café para el chancador.
+
+Cuando el índice es temporal y las columnas representan las partes de un total, un **gráfico de áreas** apiladas muestra cómo evoluciona ese reparto. Calculemos el tonelaje transportado hacia cada destino en cada hora y grafiquémoslo con `area()`:
+
+```{python}
+# Calculamos el tonelaje transportado hacia cada destino en cada hora.
+hourly_tonnage = (
+    cycles
+    .assign(dump_hour=lambda df: df["t_dump_start"].dt.floor("h"))
+    .pivot_table(
+        index="dump_hour",
+        columns="sink",
+        values="payload_t",
+        aggfunc="sum",
+        fill_value=0,
+    )
+    .div(1000)
+)
+
+hourly_tonnage.head(3)
+```
+
+Aquí adelantamos el método `pivot_table()`, que estudiaremos en detalle en la sección de pivoteo: Por ahora basta con saber que suma la carga útil para cada combinación de hora y destino, dejando las horas en las filas y los destinos en las columnas. Dividimos por 1000 para expresar el tonelaje en miles de toneladas. Grafiquemos el resultado:
+
+```{python}
+#| label: fig-areas-tonelaje-horario
+#| fig-cap: "Tonelaje transportado cada hora hacia el chancador primario y hacia el botadero, en miles de toneladas y en hora UTC. Las áreas apiladas muestran el total movido por la flota en cada hora y la proporción que corresponde a cada destino."
+# Graficamos el tonelaje horario como áreas apiladas.
+fig = hourly_tonnage.plot.area(
+    figsize=(9, 4),
+    color=["steelblue", "sienna"],
+    alpha=0.8,
+    linewidth=0,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Tonelaje horario por destino",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Hora (UTC)", fontsize=12, labelpad=8)
+fig.set_ylabel("Tonelaje (kt)", fontsize=12, labelpad=8)
+fig.legend(title="Destino", loc="upper left")
+fig.grid(alpha=0.3)
+```
+
+La @fig-areas-tonelaje-horario muestra que la flota mueve entre 3 y 5 kt por hora, con una proporción bastante estable entre ambos destinos. Las áreas apiladas son atractivas, pero tienen una limitación: Sólo la capa inferior parte desde una base plana, de modo que las variaciones de la capa superior son difíciles de leer, porque se montan sobre las de la inferior.
+
+### Dispersión
+
+Un **gráfico de dispersión** representa cada fila como un punto, con una columna en el eje horizontal y otra en el vertical. Es el gráfico fundamental para explorar la relación entre dos variables, y es exclusivo de los DataFrames: Una serie, por sí sola, no tiene dos columnas que enfrentar. Exploremos la relación entre la distancia del viaje cargado y la duración total del ciclo:
+
+```{python}
+#| label: fig-dispersion-distancia-ciclo
+#| fig-cap: "Distancia del viaje cargado versus duración total de cada ciclo de acarreo, coloreados según el destino. La duración crece con la distancia, pero con una dispersión considerable, porque el ciclo incluye fases que no dependen de ella, como el carguío y la descarga."
+# Separamos los ciclos según su destino.
+to_crusher = cycles["sink"].eq("Chancador primario")
+
+# Graficamos los ciclos hacia el chancador.
+fig = cycles.loc[to_crusher].plot.scatter(
+    x="leg_length_m",
+    y="cycle_min",
+    figsize=(9, 5),
+    color="sienna",
+    alpha=0.5,
+    s=12,
+    label="Chancador primario",
+)
+
+# Agregamos los ciclos hacia el botadero sobre el mismo panel.
+cycles.loc[~to_crusher].plot.scatter(
+    x="leg_length_m",
+    y="cycle_min",
+    ax=fig,
+    color="steelblue",
+    alpha=0.5,
+    s=12,
+    label="Botadero sur",
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Distancia de acarreo y duración del ciclo",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Distancia del viaje cargado (m)", fontsize=12, labelpad=8)
+fig.set_ylabel("Duración del ciclo (min)", fontsize=12, labelpad=8)
+fig.legend(title="Destino")
+fig.grid(alpha=0.3)
+```
+
+Los argumentos `x` e `y` reciben los nombres de las columnas, `s` controla el tamaño de los puntos y `alpha` su transparencia, que ayuda a distinguir las zonas donde los puntos se superponen. Para colorear por destino dibujamos dos gráficos de dispersión sobre el mismo panel, entregando el primero al argumento `ax` del segundo. La @fig-dispersion-distancia-ciclo muestra que la duración del ciclo crece con la distancia de acarreo, como es de esperar, y que los ciclos al botadero ocupan un rango de distancias distinto al de los ciclos al chancador. Notemos también los grupos de puntos alineados verticalmente: Corresponden a rutas que se repiten, con distancias casi idénticas, desde un mismo punto de carguío hacia un mismo destino.
+
+El color también puede representar una tercera variable numérica, si entregamos el nombre de una columna al argumento `c` y un mapa de colores al argumento `colormap`:
+
+```{python}
+#| label: fig-dispersion-color-cota
+#| fig-cap: "Distancia del viaje cargado versus duración del ciclo, coloreados según la cota del banco de carguío. La barra de colores traduce cada color a una cota, en metros."
+# Graficamos la dispersión coloreando por la cota del banco.
+fig = cycles.plot.scatter(
+    x="leg_length_m",
+    y="cycle_min",
+    c="source_z",
+    colormap="viridis",
+    figsize=(9, 5),
+    alpha=0.6,
+    s=12,
+)
+
+# Rotulamos la figura y la barra de colores, que es un panel adicional.
+fig.set_title(
+    "Duración del ciclo según la cota de carguío",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.figure.axes[-1].set_ylabel("Cota del banco (m)", fontsize=12, labelpad=8)
+fig.set_xlabel("Distancia del viaje cargado (m)", fontsize=12, labelpad=8)
+fig.set_ylabel("Duración del ciclo (min)", fontsize=12, labelpad=8)
+fig.grid(alpha=0.3)
+```
+
+<strong><font color='darkmagenta'>Pandas</font></strong> agrega automáticamente una barra de colores, rotulada con el nombre de la columna. La barra es, en realidad, un panel adicional de la figura: El atributo `figure` del panel da acceso a la figura completa, y su lista `axes` contiene todos sus paneles, con la barra de colores en último lugar. Así pudimos reemplazar su rótulo por uno más descriptivo. En la @fig-dispersion-color-cota, los bancos más profundos (en tonos oscuros) se concentran en las distancias más largas, lo que tiene sentido: Desde el fondo del rajo, el camión debe recorrer más camino para salir hacia el chancador o el botadero.
+
+### *Jittering*
+
+Los gráficos de dispersión tienen un problema cuando una de las variables toma **pocos valores distintos**. Es el caso de la cota del banco, que sólo toma cuatro valores. Si graficamos la carga útil contra la cota, todos los ciclos de un banco caen sobre una misma línea vertical, y cientos de puntos se superponen hasta volverse una mancha en la que no se distingue cuántos hay ni cómo se distribuyen. El ***jittering*** (del inglés *jitter*, "temblor") consiste en agregar a la variable discreta un pequeño desplazamiento aleatorio, para separar los puntos sin cambiar su interpretación. Preparemos los datos asignando a cada banco una posición entera, de 0 a 3, y sumándole un ruido uniforme pequeño:
+
+```{python}
+# Creamos un generador de números aleatorios con semilla fija.
+rng = np.random.default_rng(42)
+
+# Asignamos una posición a cada banco y le agregamos un desplazamiento aleatorio.
+jittered = cycles.assign(
+    bench_position=lambda df: df["source_z"].astype("category").cat.codes,
+    bench_jitter=lambda df: (
+        df["bench_position"] + rng.uniform(-0.25, 0.25, size=len(df))
+    ),
+)
+
+# Guardamos las cotas ordenadas, para rotular el eje horizontal.
+bench_levels = np.sort(cycles["source_z"].unique())
+
+jittered[["source_z", "bench_position", "bench_jitter"]].head(3)
+```
+
+Usamos posiciones enteras en lugar de las cotas originales porque las cotas 185 y 190 están separadas por apenas 5 metros, mientras que las demás están mucho más lejos: Si sumáramos el ruido a la cota, los puntos de esos dos bancos se mezclarían. Las posiciones se obtienen con `cat.codes`, que vimos en la tercera parte dedicada a las series, y el ruido con el método `uniform()` del generador de <strong><font color='darkmagenta'>Numpy</font></strong>, entre -0.25 y 0.25. Fijamos la semilla para que el gráfico sea reproducible. Comparemos la dispersión sin y con *jittering*:
+
+```{python}
+#| label: fig-jittering-carga-banco
+#| fig-cap: "Carga útil de cada ciclo según el banco de carguío, sin desplazamiento (panel izquierdo) y con un desplazamiento horizontal aleatorio (panel derecho). Sin desplazamiento, los puntos de cada banco se superponen sobre una línea; con él, se aprecia la densidad de puntos y la cantidad de ciclos de cada banco."
+# Construimos una figura con dos paneles que comparten el eje vertical.
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.5), sharey=True)
+
+# Graficamos la dispersión sin desplazamiento.
+jittered.plot.scatter(
+    x="bench_position",
+    y="payload_t",
+    ax=axes[0],
+    color="steelblue",
+    alpha=0.3,
+    s=10,
+)
+
+# Graficamos la dispersión con desplazamiento.
+jittered.plot.scatter(
+    x="bench_jitter",
+    y="payload_t",
+    ax=axes[1],
+    color="steelblue",
+    alpha=0.3,
+    s=10,
+)
+
+# Rotulamos el eje vertical compartido.
+axes[0].set_ylabel("Carga útil (t)", fontsize=12, labelpad=8)
+
+# Rotulamos ambos paneles con las cotas de los bancos.
+for ax_i, title_i in zip(axes, ["Sin jittering", "Con jittering"]):
+    ax_i.set_xticks(range(len(bench_levels)), labels=bench_levels)
+    ax_i.set_title(title_i, fontsize=12, fontweight="bold", loc="left")
+    ax_i.set_xlabel("Cota del banco (m)", fontsize=12, labelpad=8)
+    ax_i.grid(alpha=0.3)
+```
+
+El método `set_xticks()` reemplaza las posiciones 0 a 3 del eje horizontal por las cotas reales de los bancos. En el panel izquierdo de la @fig-jittering-carga-banco sólo vemos cuatro columnas de puntos, sin forma de saber si cada una contiene diez o trescientos ciclos. En el derecho, el desplazamiento revela que los cuatro bancos tienen cantidades similares de ciclos y distribuciones de carga útil muy parecidas, centradas en unas 217 toneladas.
+
+Si ejecutásemos nuevamente el código utilizando otra semilla para generar los desplazamientos, dos puntos que ahora aparecen prácticamente superpuestos podrían quedar bastante separados en la horizontal. La cota del banco asociado a cada ciclo, en cambio, sigue siendo la misma. Al utilizar *jittering* modificamos únicamente la abscisa que utilizamos para graficar cada observación, de modo que para cualquier cálculo posterior seguiremos utilizando la cota original del banco.
+
+### Hexágonos
+
+Cuando hay miles de puntos, incluso la transparencia deja de ser suficiente, porque las zonas densas se saturan y se ven igual de oscuras con cien puntos que con mil. El gráfico de **hexágonos** (`hexbin()`) divide el plano en celdas hexagonales y colorea cada celda según la cantidad de puntos que contiene, lo que lo convierte en una especie de histograma bidimensional. Los hexágonos se usan en lugar de cuadrados porque cubren el plano sin huecos y, al ser más parecidos a un círculo, representan mejor la cercanía entre puntos. Grafiquemos la potencia del molino contra su tratamiento, para los 4003 registros:
+
+```{python}
+#| label: fig-hexagonos-potencia-tratamiento
+#| fig-cap: "Tratamiento versus potencia del molino SAG, agregados en celdas hexagonales. El color de cada celda indica cuántos registros contiene, y revela que la gran mayoría de los registros se concentra en una banda de potencias entre 3000 kW y 3800 kW, mientras que las detenciones forman un grupo aislado con potencia cercana a 0."
+# Graficamos la densidad de registros con hexágonos.
+fig = sag.plot.hexbin(
+    x="pot_sag1",
+    y="rend_sag1",
+    gridsize=35,
+    cmap="viridis",
+    mincnt=1,
+    figsize=(9, 5),
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Densidad de registros de potencia y tratamiento",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Potencia (kW)", fontsize=12, labelpad=8)
+fig.set_ylabel("Tratamiento (t/h)", fontsize=12, labelpad=8)
+fig.grid(False)
+```
+
+El argumento `gridsize` controla cuántos hexágonos caben a lo ancho del panel, y `mincnt=1` oculta las celdas vacías, que de otro modo se pintarían con el color del cero. La @fig-hexagonos-potencia-tratamiento muestra lo que un gráfico de dispersión ocultaría: Casi todos los registros se concentran en una banda angosta de potencias, entre 3000 y 3800 kW, con tratamientos muy variables, mientras que un grupo pequeño de registros con potencia cercana a 0 corresponde a las detenciones del molino. Notemos que esos registros tienen tratamientos de al menos 1500 t/h, la misma inconsistencia que encontramos en la primera parte: Un molino detenido no puede tratar mineral.
+
+El color de los hexágonos no tiene por qué ser un conteo. Si entregamos una tercera columna al argumento `C`, cada celda se colorea según un resumen de esa columna, que por defecto es la media y que podemos cambiar con `reduce_C_function`. Por ejemplo, `C="pres_desc_sag1"` colorearía cada combinación de potencia y tratamiento según la presión media de los descansos.
+
+### Mapas de correlación
+
+La **correlación** de Pearson entre dos variables es un número entre -1 y 1 que mide qué tan bien se ajusta su relación a una recta: Un valor cercano a 1 indica que ambas variables tienden a crecer juntas, uno cercano a -1 que una crece cuando la otra decrece, y uno cercano a 0 que no hay una relación lineal. El método `corr()` de un DataFrame calcula la correlación entre **cada par de columnas** y entrega una **matriz de correlaciones**, cuadrada y simétrica, con unos en la diagonal:
+
+```{python}
+# Calculamos la matriz de correlaciones de las variables de proceso.
+correlations = sag.corr()
+
+correlations.shape
+```
+
+Una matriz de 9 $\times$ 9 contiene 81 números, y leerlos uno por uno es tedioso. La forma habitual de presentarla es como un **mapa de calor**, en que cada celda se colorea según su valor. <strong><font color='darkmagenta'>Pandas</font></strong> no tiene un método `plot()` para mapas de calor, pero tiene algo igual de útil: El atributo `style`, que entrega un objeto `Styler` capaz de dar formato a la propia tabla. Su método `background_gradient()` colorea el fondo de cada celda según su valor:
+
+```{python}
+#| label: tbl-correlaciones-proceso
+#| tbl-cap: "Matriz de correlaciones de Pearson entre las variables de proceso del molino SAG, presentada como mapa de calor. Los tonos rojos indican correlaciones positivas, los azules correlaciones negativas y los claros correlaciones cercanas a 0."
+# Presentamos la matriz de correlaciones como un mapa de calor.
+(
+    correlations
+    .style
+    .background_gradient(cmap="RdBu_r", vmin=-1, vmax=1)
+    .format("{:.2f}")
+)
+```
+
+El mapa de colores `"RdBu_r"` va del azul (correlaciones negativas) al rojo (positivas), pasando por el blanco en el 0, y los argumentos `vmin` y `vmax` fijan los extremos del mapa en -1 y 1, para que el blanco corresponda exactamente al 0. El método `format()` redondea los valores mostrados a dos decimales, sin modificar la tabla. A diferencia de una figura, el resultado sigue siendo una tabla, de modo que conserva los valores exactos, y <strong><font color='dodgerblue'>Quarto</font></strong> la numera como tal.
+
+La @tbl-correlaciones-proceso confirma lo que sugería la @fig-subpaneles-proceso: El tratamiento se correlaciona con la presión de descansos (0.39) y, con más fuerza, con la velocidad del molino (0.52). La correlación más alta, de 0.78, es la que vincula la proporción de mineral intermedio en la alimentación con el nivel del stock medido por el primer sensor, una relación que no es evidente desde la física del proceso y que merece una conversación con quienes conocen la planta. Llama también la atención que los dos sensores de nivel del mismo stock tengan una correlación de apenas 0.16: Si midieran exactamente lo mismo, esperaríamos un valor cercano a 1, de modo que miden en posiciones distintas de un stock que no se vacía de manera uniforme, o alguno de ellos no está midiendo bien.
+
+Consideremos la correlación entre el tratamiento y la velocidad del molino. Podríamos haber modificado la velocidad a fin de aumentar el tratamiento, pero también podría ocurrir que, al variar la dureza del mineral, se modificaran tanto el tratamiento como la velocidad a la cual operamos el molino. Para distinguir ambas situaciones tendríamos que revisar las condiciones de operación bajo las cuales se obtuvieron los pares de mediciones. Recordemos, además, que el coeficiente de correlación de Pearson cuantifica la asociación lineal entre las variables. Por ejemplo, si para cada valor de $x$ tuviésemos también el valor $-x$ con la misma frecuencia y calculásemos $y=x^2$, los aportes de ambos valores a la covarianza se anularían. Siempre que ambas varianzas sean positivas, obtendríamos una correlación nula, aun conociendo exactamente $y$ para cada $x$. Por último, conviene revisar los diagramas de dispersión, pues unos pocos registros extremos, como los correspondientes a las detenciones del molino, pueden modificar considerablemente el coeficiente calculado.
+
+#### Una matriz de dispersión
+
+Un coeficiente de correlación resume una relación en un solo número, y por eso puede esconder curvas, grupos o valores extremos. Cuando queremos ver la forma de cada relación, la función `pd.plotting.scatter_matrix()` dibuja un gráfico de dispersión para cada par de columnas, en una grilla, y un histograma de cada columna en la diagonal. Con muchas columnas el resultado se vuelve ilegible, de modo que conviene elegir tres o cuatro. Preparemos los datos, excluyendo las detenciones, que dominarían todos los paneles, y renombrando las columnas para que los rótulos de la grilla sean breves:
+
+```{python}
+# Seleccionamos cuatro variables de los registros con el molino en operación.
+scatter_data = (
+    sag
+    .loc[sag["pot_sag1"].gt(1000), ["rend_sag1", "veloc_sag1", "pres_desc_sag1"]]
+    .rename(
+        columns={
+            "rend_sag1": "Tratamiento",
+            "veloc_sag1": "Velocidad",
+            "pres_desc_sag1": "Presión",
+        }
+    )
+    .dropna()
+)
+
+scatter_data.shape
+```
+
+Con tres variables, la grilla tiene 3 $\times$ 3 paneles. Dibujémosla:
+
+```{python}
+#| label: fig-matriz-dispersion
+#| fig-cap: "Matriz de dispersión del tratamiento (t/h), la velocidad (rpm) y la presión de descansos (kg/cm²) del molino SAG, para los registros con el molino en operación. Cada panel fuera de la diagonal enfrenta dos variables, y cada panel de la diagonal muestra el histograma de una variable."
+# Dibujamos la matriz de dispersión de las tres variables.
+axes = pd.plotting.scatter_matrix(
+    scatter_data,
+    figsize=(9, 9),
+    alpha=0.15,
+    s=6,
+    color="steelblue",
+    hist_kwds={"bins": 30, "color": "steelblue"},
+)
+
+# Separamos los paneles para que sus rótulos no se superpongan.
+axes[0, 0].figure.subplots_adjust(wspace=0.1, hspace=0.1)
+```
+
+Como `hist()`, la función retorna un arreglo bidimensional de paneles, y el argumento `hist_kwds` recibe un diccionario con los argumentos de los histogramas de la diagonal. La @fig-matriz-dispersion muestra que la relación entre el tratamiento y la velocidad es una nube alargada y creciente, coherente con su correlación de 0.52, mientras que la presión de descansos se concentra entre 12 y 16 kg/cm². Pero el histograma de la presión revela además un grupo de registros con presión prácticamente nula, aun cuando el molino está operando con más de 1000 kW. Un molino cargado no puede girar sobre descansos sin presión, de modo que esos registros probablemente corresponden a fallas o desconexiones del sensor. Ese grupo, invisible en la matriz de correlaciones, debilita la correlación de la presión con las demás variables, y es justamente el tipo de detalle que justifica mirar las relaciones antes de resumirlas en un número.
+
+### Distribuciones
+
+La última familia de gráficos describe la distribución de cada columna: Qué valores son frecuentes, cuáles son raros, cuán dispersos están y si la distribución es simétrica. Ya conocimos los histogramas y los diagramas de caja sobre series; sobre un DataFrame, estos gráficos permiten comparar las distribuciones de varias columnas. Usaremos las duraciones de las cuatro fases del ciclo, que calculamos en la sección anterior en la tabla `phase_minutes`. Pongámosles nombres descriptivos:
+
+```{python}
+# Renombramos las fases del ciclo con nombres descriptivos.
+phase_names = {
+    "t_load_start": "Viaje vacío",
+    "t_full_start": "Carguío",
+    "t_dump_start": "Viaje cargado",
+    "t_cycle_end": "Descarga",
+}
+
+phases = phase_minutes.rename(columns=phase_names)
+
+phases.describe().round(2)
+```
+
+Recordemos que cada columna de `phase_minutes` contiene la diferencia entre un instante y el anterior, de modo que la columna `t_load_start`, por ejemplo, es el tiempo transcurrido desde el inicio del viaje vacío hasta el inicio del carguío, es decir, la duración del viaje vacío.
+
+#### Histogramas
+
+Un histograma sobre un DataFrame dibuja el histograma de cada columna en un mismo panel. Con columnas de rangos parecidos, como nuestras fases, superponerlos con transparencia permite compararlas directamente:
+
+```{python}
+#| label: fig-histogramas-fases
+#| fig-cap: "Histogramas superpuestos de la duración de las cuatro fases del ciclo de acarreo, en minutos. La transparencia permite ver las zonas en que se superponen, y la escala común permite comparar los rangos de cada fase."
+# Superponemos los histogramas de las cuatro fases.
+fig = phases.plot.hist(
+    bins=50,
+    alpha=0.5,
+    figsize=(9, 4.5),
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Distribución de la duración de cada fase del ciclo",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Duración (min)", fontsize=12, labelpad=8)
+fig.set_ylabel("Frecuencia", fontsize=12, labelpad=8)
+fig.grid(alpha=0.3)
+```
+
+La @fig-histogramas-fases muestra que la descarga es la fase más corta, con una distribución concentrada en torno a 3 minutos, y que el viaje cargado es la más larga y la más dispersa. El viaje cargado tiene, además, una distribución con dos grupos bien separados: Uno de viajes muy cortos, de menos de 6 minutos, y otro amplio, entre 8 y 16 minutos, que corresponden a rutas cortas y largas como las que vimos en la @fig-dispersion-distancia-ciclo. Superponer cuatro histogramas ya está en el límite de lo legible. Con más columnas, conviene dibujar un histograma por panel con el método `hist()` del DataFrame, que crea automáticamente una grilla:
+
+```{python}
+#| label: fig-grilla-histogramas
+#| fig-cap: "Histogramas de la duración de cada fase del ciclo de acarreo, uno por panel. El método `hist()` del DataFrame construye la grilla automáticamente, con un eje horizontal propio en cada panel."
+# Dibujamos un histograma por columna, en una grilla de dos filas y dos columnas.
+axes = phases.hist(
+    bins=40,
+    figsize=(9, 7),
+    color="steelblue",
+    sharey=True,
+)
+
+# Separamos las filas de paneles para que los títulos no se superpongan.
+axes[0, 0].figure.subplots_adjust(hspace=0.45)
+
+# Alineamos cada título a la izquierda y rotulamos el eje horizontal.
+for ax_i in axes.flat:
+    title_i = ax_i.get_title()
+    ax_i.set_title("")
+    ax_i.set_title(title_i, fontsize=12, fontweight="bold", loc="left")
+    ax_i.set_xlabel("Duración (min)", fontsize=11)
+```
+
+El método `hist()` retorna un arreglo bidimensional de paneles, que recorremos con su atributo `flat` para rotularlos uno por uno. Por defecto, `hist()` centra el título de cada panel con el nombre de la columna; para alinearlo a la izquierda, lo leemos con `get_title()`, borramos el título centrado y lo escribimos de nuevo con `loc="left"`. A diferencia de los histogramas superpuestos, cada panel tiene su propio eje horizontal, lo que permite ver la forma de cada distribución con detalle, a costa de dificultar la comparación de sus rangos.
+
+#### Diagramas de caja
+
+Un diagrama de caja resume cada distribución con cinco números: La mediana (línea central), los cuartiles 1 y 3 (bordes de la caja) y los extremos de los **bigotes**, que por defecto llegan hasta el último valor dentro de 1.5 veces el rango intercuartílico desde la caja. Los valores más allá de los bigotes se dibujan como puntos individuales. Sobre un DataFrame, `box()` dibuja una caja por columna:
+
+```{python}
+#| label: fig-cajas-fases
+#| fig-cap: "Diagramas de caja de la duración de cada fase del ciclo de acarreo. Cada caja abarca la mitad central de los valores, la línea interior marca la mediana y los puntos aislados son valores alejados del resto."
+# Dibujamos un diagrama de caja por fase.
+fig = phases.plot.box(
+    figsize=(9, 4.5),
+    vert=False,
+    color="steelblue",
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Duración de cada fase del ciclo",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Duración (min)", fontsize=12, labelpad=8)
+fig.grid(alpha=0.3)
+```
+
+Con `vert=False`, las cajas se dibujan horizontalmente, lo que deja espacio para nombres de columnas largos. La @fig-cajas-fases revela algo que los histogramas mostraban con menos claridad: El carguío y la descarga tienen varios valores alejados hacia la derecha, es decir, ciclos con carguíos o descargas mucho más largos que lo habitual. En el carguío, son los ciclos con posibles esperas que encontramos en el ejemplo (7.2).
+
+Una pregunta muy frecuente no es cómo se comparan varias columnas, sino cómo se compara una misma columna entre grupos, por ejemplo la duración del ciclo de cada camión. Para dibujarlo con `box()` necesitamos una tabla con un camión por columna, cada una con las duraciones de los ciclos de ese camión. Podemos construirla con un diccionario por comprensión, en que cada camión aporta una serie con sus propios ciclos:
+
+```{python}
+# Construimos una tabla con las duraciones de los ciclos de cada camión.
+cycle_min_by_truck = pd.DataFrame(
+    {
+        truck_i: cycles.loc[cycles["machine"].eq(truck_i), "cycle_min"]
+        for truck_i in sorted(cycles["machine"].unique())
+    }
+)
+
+cycle_min_by_truck.iloc[164:169, :3]
+```
+
+Como cada serie conserva el índice original de sus ciclos, y cada ciclo pertenece a un solo camión, el DataFrame resultante tiene `NaN` en todas las celdas excepto en la columna de su camión. Las filas que mostramos están justo en el cambio de camión: Las primeras pertenecen a `T01` y las siguientes a `T02`. Es una tabla poco eficiente, pero los métodos de graficación ignoran los `NaN`, de modo que cumple su función. En la sección de pivoteo veremos que esta transformación tiene nombre propio y un método que la realiza en una línea. Grafiquemos las cajas:
+
+```{python}
+#| label: fig-cajas-camiones
+#| fig-cap: "Diagramas de caja de la duración total de los ciclos de cada camión. Las medianas son similares entre camiones, entre 25 y 28 minutos, y todos presentan algunos ciclos excepcionalmente largos."
+# Dibujamos un diagrama de caja por camión.
+fig = cycle_min_by_truck.plot.box(
+    figsize=(9, 4.5),
+    color="steelblue",
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Duración de los ciclos de cada camión",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Camión", fontsize=12, labelpad=8)
+fig.set_ylabel("Duración del ciclo (min)", fontsize=12, labelpad=8)
+fig.grid(alpha=0.3)
+```
+
+La @fig-cajas-camiones muestra una flota bastante homogénea: Las medianas y los rangos intercuartílicos de los ocho camiones son similares, y todos tienen algunos ciclos excepcionalmente largos. No hay un camión que destaque por ser sistemáticamente más lento, lo que sugiere que las diferencias de duración se explican más por las rutas que por los equipos.
+
+#### Curvas de densidad
+
+Un histograma depende del número de intervalos que elijamos: Con pocos intervalos oculta detalles y con muchos se vuelve ruidoso. Una **curva de densidad** o **KDE** (del inglés *kernel density estimate*) es una alternativa suave: Coloca una pequeña campana Gaussiana sobre cada observación y las suma, de modo que el resultado es una curva continua cuya altura es mayor donde hay más observaciones. El área bajo la curva es igual a 1, de modo que dos curvas pueden compararse aunque provengan de grupos de tamaños distintos. El método `kde()` dibuja una curva por columna, y requiere tener instalada la librería <strong><font color='darkmagenta'>Scipy</font></strong>, que hace el cálculo. Comparemos la carga útil hacia cada destino, construyendo primero la tabla de un destino por columna:
+
+```{python}
+# Construimos una tabla con la carga útil de los ciclos hacia cada destino.
+payload_by_sink = pd.DataFrame(
+    {
+        sink_i: cycles.loc[cycles["sink"].eq(sink_i), "payload_t"]
+        for sink_i in cycles["sink"].unique()
+    }
+)
+
+payload_by_sink.count()
+```
+
+Las dos columnas tienen cantidades muy distintas de valores no nulos, porque el chancador recibe muchos más ciclos que el botadero. Por eso compararemos sus densidades y no sus histogramas, cuyas alturas dependerían del número de ciclos:
+
+```{python}
+#| label: fig-densidad-carga-destino
+#| fig-cap: "Curvas de densidad de la carga útil de los ciclos hacia cada destino. Ambas curvas tienen área 1, de modo que pueden compararse directamente aunque el chancador reciba casi el doble de ciclos que el botadero."
+# Dibujamos la curva de densidad de cada destino.
+fig = payload_by_sink.plot.kde(
+    figsize=(9, 4.5),
+    color=["steelblue", "sienna"],
+    linewidth=2,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Distribución de la carga útil según el destino",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Carga útil (t)", fontsize=12, labelpad=8)
+fig.set_ylabel("Densidad", fontsize=12, labelpad=8)
+fig.legend(title="Destino")
+fig.grid(alpha=0.3)
+```
+
+La @fig-densidad-carga-destino muestra que ambas distribuciones son muy parecidas, centradas cerca de 217 toneladas y con forma de campana: Los camiones cargan prácticamente lo mismo, sea mineral o estéril. La curva del botadero muestra dos pequeños picos, pero con sólo 340 ciclos esa forma puede deberse al azar, y no deberíamos interpretarla sin más datos. Las curvas se extienden un poco más allá de los valores observados, porque cada campana tiene colas; esto es una propiedad del método y no indica que existan cargas fuera de ese rango. El argumento `bw_method` controla el ancho de las campanas y, con él, la suavidad de la curva: Un ancho pequeño produce una curva con muchos picos, y uno grande, una curva que oculta los detalles.
+
+::: {.callout-tip}
+## ¿Qué gráfico de distribuciones conviene usar?
+
+Cada gráfico de distribuciones responde mejor a una pregunta. El histograma muestra la forma de una distribución con detalle, incluidos sus modos, pero depende del número de intervalos y se satura cuando superponemos varios. El diagrama de caja resume una distribución en cinco números y permite comparar muchos grupos en poco espacio, pero oculta la forma: Una distribución con dos modos y otra con uno pueden tener cajas idénticas. La curva de densidad es suave y permite comparar grupos de tamaños distintos, pero inventa colas más allá de los datos y depende de su ancho de banda. En la práctica, conviene comenzar con histogramas para conocer cada variable y usar cajas o densidades para comparar grupos.
+:::
+
+## Redimensionamiento de DataFrames por medio de *dummies*
+
+Con esta sección comenzamos a cambiar la forma de las tablas. La primera transformación que estudiaremos convierte una columna categórica en varias columnas numéricas, una por categoría, lo que hace crecer la tabla a lo ancho. Puede parecer una forma extraña de complicar las cosas, pero es una de las transformaciones más usadas en análisis de datos, por razones que veremos enseguida.
+
+### Variables indicadoras
+
+Una **variable indicadora** o **variable *dummy*** es una variable que sólo toma dos valores, 1 y 0 (o `True` y `False`), según si una observación pertenece o no a una categoría. Una columna categórica con $k$ categorías puede representarse mediante $k$ variables indicadoras, una por categoría, de modo que en cada fila exactamente una de ellas vale 1 y las demás valen 0. Esta representación se conoce también como **codificación *one-hot*** (del inglés, "una encendida"), porque en cada fila hay una sola columna "encendida".
+
+¿Para qué sirve? Hay al menos tres razones:
+
+- **Los cálculos numéricos requieren números.** Muchas técnicas estadísticas y de aprendizaje automático operan con matrices numéricas y no saben qué hacer con un texto como `"Producer"`. Las variables indicadoras traducen las categorías a números sin inventar un orden entre ellas, algo que sí ocurriría si reemplazáramos cada categoría por un número entero arbitrario.
+- **Las agregaciones se vuelven triviales.** La suma de una variable indicadora es el número de observaciones de su categoría, y su media es la proporción. Agregar indicadoras por grupos permite responder preguntas como "¿qué fracción de cada grupo pertenece a cada categoría?" con una sola operación.
+- **Permiten representar pertenencias múltiples.** Una observación puede pertenecer a varias categorías a la vez, por ejemplo un depósito que contiene varios minerales. Una columna categórica no puede representar eso, pero un conjunto de indicadoras sí, con varias columnas encendidas en la misma fila.
+
+Usaremos la base de datos <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong>, que construimos en la primera parte a partir del *Mineral Resources Data System* del Servicio Geológico de los Estados Unidos (U.S. Geological Survey, 2005). Contiene 4081 depósitos y ocurrencias minerales de Chile, con su estado de desarrollo, su forma de explotación y los minerales de mena reportados para cada uno, entre otras columnas.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mrds_chile.sqlite" download="mrds_chile.sqlite">Descargar mrds_chile.sqlite</a>
+</div>
+
+Leamos las columnas que usaremos de la tabla `deposits`, indexadas por el identificador del depósito:
+
+```{python}
+# Leemos los depósitos desde la base de datos y cerramos la conexión.
+with sqlite3.connect("datasets/mrds_chile.sqlite") as connection:
+    deposits = pd.read_sql_query(
+        "SELECT dep_id, site_name, dev_stat, work_type, ore FROM deposits",
+        connection,
+        index_col="dep_id",
+    )
+
+connection.close()
+
+deposits.head()
+```
+
+Como vimos en la primera parte, el bloque `with` de `sqlite3` confirma las transacciones al terminar, pero no cierra la conexión, de modo que la cerramos explícitamente después de leer.
+
+### Construcción de variables indicadoras con `get_dummies()`
+
+La función `pd.get_dummies()` recibe una serie categórica y entrega un DataFrame con una variable indicadora por categoría. Construyamos las indicadoras del estado de desarrollo:
+
+```{python}
+# Construimos una variable indicadora por estado de desarrollo.
+status_dummies = pd.get_dummies(deposits["dev_stat"])
+
+status_dummies.head()
+```
+
+Cada fila tiene exactamente un `True`, en la columna de su estado de desarrollo, y las columnas aparecen en orden alfabético. En <strong><font color='darkmagenta'>Pandas</font></strong> 3, las indicadoras son de tipo Booleano por defecto; si las necesitamos como enteros, por ejemplo para operar con ellas como una matriz numérica, basta con declararlo con el argumento `dtype`. Verifiquemos además que cada fila tenga una y sólo una indicadora encendida:
+
+```{python}
+# Verificamos que cada fila tenga exactamente una indicadora encendida.
+status_dummies.sum(axis=1).eq(1).all()
+```
+
+Como `True` vale 1 y `False` vale 0, la suma de cada fila cuenta las indicadoras encendidas. Esa misma propiedad hace que las agregaciones por columnas tengan un significado directo. La suma de cada columna es el conteo de cada categoría, y la media es su proporción:
+
+```{python}
+# Comparamos la suma y la media de cada indicadora.
+pd.DataFrame(
+    {
+        "Depósitos": status_dummies.sum(),
+        "Proporción (%)": status_dummies.mean().mul(100).round(1),
+    }
+)
+```
+
+La suma de cada indicadora reproduce el resultado de `value_counts()`, y su media dice, por ejemplo, que casi tres de cada cuatro registros corresponden a antiguas minas productoras.
+
+#### Prefijos, valores nulos y tipos
+
+Cuando construimos indicadoras de varias columnas, los nombres de las categorías pueden repetirse entre columnas o resultar ambiguos. El argumento `prefix` antepone un texto a cada nombre, separado por el texto de `prefix_sep`, que por defecto es un guion bajo. Por otro lado, las filas con un valor nulo en la columna original quedan, por defecto, con todas sus indicadoras apagadas; el argumento `dummy_na=True` agrega una indicadora adicional para ellas. Veamos ambos argumentos con la forma de explotación, que tiene muchos valores nulos:
+
+```{python}
+# Construimos indicadoras de la forma de explotación, con prefijo y nulos.
+work_dummies = pd.get_dummies(
+    deposits["work_type"],
+    prefix="work",
+    dummy_na=True,
+    dtype=int,
+)
+
+work_dummies.sum()
+```
+
+La columna `work_nan` cuenta los depósitos sin forma de explotación registrada, y `dtype=int` produce enteros en lugar de Booleanos. Notemos que las categorías conservan las irregularidades de escritura que encontramos en la primera parte, como `Surface, Underground` y `Surface/Underground`: Las indicadoras no corrigen los datos, sólo los traducen. Antes de construirlas conviene limpiar las categorías, porque cada variante de escritura producirá una columna propia.
+
+#### Indicadoras dentro de un DataFrame
+
+Si entregamos un DataFrame en lugar de una serie, `get_dummies()` reemplaza las columnas indicadas en el argumento `columns` por sus indicadoras, y conserva intactas las demás. El prefijo de cada grupo de indicadoras es, por defecto, el nombre de su columna original, pero aquí usaremos el prefijo `status`, por una razón que veremos al deshacer las indicadoras:
+
+```{python}
+# Reemplazamos el estado de desarrollo por sus indicadoras, conservando el resto.
+deposits_encoded = pd.get_dummies(
+    deposits[["site_name", "dev_stat"]],
+    columns=["dev_stat"],
+    prefix="status",
+)
+
+deposits_encoded.head(3)
+```
+
+La tabla creció a lo ancho: La columna `dev_stat` se convirtió en seis columnas, una por estado de desarrollo, mientras que `site_name` quedó igual. Esta es la forma en que suele prepararse una tabla con columnas categóricas antes de entregarla a un modelo estadístico.
+
+#### La redundancia de las indicadoras
+
+Como en cada fila exactamente una indicadora vale 1, cualquiera de ellas puede deducirse a partir de las demás: Si un depósito no es `Occurrence`, ni `Past Producer`, ni `Plant`, ni `Prospect`, ni `Unknown`, entonces es `Producer`. Dicho de otra forma, la última columna es redundante, porque es igual a 1 menos la suma de las otras. Esta redundancia es inofensiva para contar o promediar, pero causa problemas en algunos modelos estadísticos, como la regresión lineal con intercepto, en que las columnas no pueden ser combinaciones lineales unas de otras. El argumento `drop_first=True` elimina la indicadora de la primera categoría, que pasa a ser la **categoría de referencia**:
+
+```{python}
+# Eliminamos la indicadora de la primera categoría.
+pd.get_dummies(deposits["dev_stat"], drop_first=True).columns
+```
+
+La categoría `Occurrence` ya no tiene columna propia: Un depósito con todas sus indicadoras apagadas es una ocurrencia. No hay pérdida de información, sólo una representación más compacta. Si usar o no `drop_first` depende de qué haremos con las indicadoras, y lo discutiremos cuando estudiemos los modelos que lo requieren.
+
+#### Indicadoras de variables numéricas
+
+Las indicadoras no se limitan a columnas de texto. Una variable numérica puede dividirse en intervalos con `pd.cut()`, como hicimos en la segunda parte dedicada a las series, y luego convertirse en indicadoras. Clasifiquemos los ciclos de acarreo según su carga útil:
+
+```{python}
+# Clasificamos la carga útil en tres intervalos y construimos sus indicadoras.
+payload_classes = pd.cut(
+    cycles["payload_t"],
+    bins=[0, 210, 225, np.inf],
+    labels=["Baja", "Normal", "Alta"],
+)
+
+pd.get_dummies(payload_classes, prefix="carga").mean().mul(100).round(1)
+```
+
+Cerca de seis de cada diez ciclos tienen una carga normal, entre 210 y 225 toneladas, y el resto se reparte entre cargas bajas y altas. Cuando la columna es de tipo categórico, como la que entrega `pd.cut()`, `get_dummies()` respeta el orden de sus categorías en lugar del orden alfabético, y crea una columna incluso para las categorías sin observaciones.
+
+### Deshacer las variables indicadoras
+
+El camino inverso también es posible. La función `pd.from_dummies()` recibe un DataFrame de indicadoras y reconstruye la columna categórica original. Si las indicadoras tienen un prefijo, el argumento `sep` le indica dónde termina el prefijo y comienza el nombre de la categoría:
+
+```{python}
+# Reconstruimos el estado de desarrollo a partir de sus indicadoras.
+status_recovered = pd.from_dummies(
+    deposits_encoded.drop(columns="site_name"),
+    sep="_",
+)
+
+status_recovered.head(3)
+```
+
+El resultado es un DataFrame con una columna llamada `status`, igual al prefijo. Verifiquemos que sus valores coinciden con los de la columna original:
+
+```{python}
+# Comparamos la columna reconstruida con la original.
+status_recovered["status"].equals(deposits["dev_stat"])
+```
+
+La reconstrucción es exacta. El método `equals()` compara los valores y el índice, pero no el nombre de las series, de modo que la diferencia entre `status` y `dev_stat` no importa. Ahora podemos explicar por qué cambiamos el prefijo. La función `from_dummies()` separa cada nombre de columna en el primer separador que encuentra, de modo que con el prefijo por defecto, `dev_stat`, la columna `dev_stat_Producer` se habría separado en el prefijo `dev` y la categoría `stat_Producer`. Por eso conviene que los prefijos no contengan el separador, o bien usar un separador que no aparezca en ellos, por ejemplo con `prefix_sep="__"` al construir las indicadoras y `sep="__"` al deshacerlas. Si las indicadoras se construyeron con `drop_first=True`, `from_dummies()` necesita saber cuál era la categoría eliminada, lo que se indica con el argumento `default_category`. Y si alguna fila tiene más de una indicadora encendida, `from_dummies()` lanza un error, porque no puede decidir a qué categoría pertenece.
+
+::: {.callout-note}
+## Otra forma de deshacer las indicadoras
+
+Antes de que existiera `from_dummies()`, la forma habitual de deshacer indicadoras era usar `idxmax(axis=1)`, que entrega, para cada fila, el nombre de la columna con el valor máximo. Como en cada fila hay una sola indicadora encendida, esa columna es la categoría. Por ejemplo, `status_dummies.idxmax(axis=1)` reconstruye el estado de desarrollo. Esta forma tiene dos desventajas: En una fila con todas las indicadoras apagadas, como las de los valores nulos, entrega la primera columna sin advertirlo, y no conserva el nombre de la columna original. Por eso `from_dummies()`, que verifica la consistencia de cada fila, es preferible.
+:::
+
+### Indicadoras de múltiples etiquetas
+
+Hasta ahora, cada observación pertenecía a una sola categoría. La columna `ore`, en cambio, contiene una **lista de minerales** separados por comas, porque un depósito puede tener varios minerales de mena. Veamos algunos ejemplos:
+
+```{python}
+# Revisamos algunos depósitos con varios minerales de mena.
+deposits.loc[deposits["ore"].str.contains(",", na=False), "ore"].head()
+```
+
+Una columna así no es una variable categórica en el sentido usual, sino una variable de **múltiples etiquetas**. Para analizarla, la representación natural es un conjunto de indicadoras, una por mineral, con tantas columnas encendidas en cada fila como minerales tenga el depósito. El método `str.get_dummies()` de las series de texto hace exactamente eso: Divide cada texto según un separador y construye una indicadora por cada etiqueta distinta:
+
+```{python}
+# Construimos una indicadora por mineral de mena.
+ore_dummies = deposits["ore"].str.get_dummies(sep=", ")
+
+print(ore_dummies.shape)
+ore_dummies.iloc[:5, :6]
+```
+
+La columna `ore` se convirtió en 104 indicadoras, una por mineral distinto. A diferencia de `pd.get_dummies()`, el método `str.get_dummies()` entrega enteros, y las filas con un valor nulo quedan con todas sus indicadoras en 0. Las agregaciones siguen teniendo un significado directo. La suma de cada columna es el número de depósitos que reportan cada mineral:
+
+```{python}
+# Contamos los depósitos que reportan cada mineral.
+ore_dummies.sum().sort_values(ascending=False).head(10)
+```
+
+La calcopirita, el principal mineral de cobre en los yacimientos de tipo pórfido, es el mineral más reportado, seguida por el oro. Entre los diez primeros aparecen siete minerales de cobre, tanto sulfurados (calcopirita, calcosina y bornita) como oxidados (crisocola, malaquita, atacamita), lo que refleja el peso del cobre en la minería chilena. La suma de cada fila, en cambio, es el número de minerales reportados para cada depósito:
+
+```{python}
+# Contamos cuántos depósitos reportan cada número de minerales.
+ore_dummies.sum(axis=1).value_counts().sort_index().head(8)
+```
+
+962 depósitos no reportan minerales (son los que tienen `NaN` en la columna `ore`), algo más de mil reportan uno solo y el resto reporta dos o más. Este conteo coincide con el que obtuvimos en la primera parte contando comas, pero ahora disponemos además de **qué** minerales tiene cada depósito.
+
+**Ejemplo 7.3 – Minerales de cobre que aparecen juntos:** En un yacimiento de cobre, los minerales no se reparten al azar. En los pórfidos cupríferos, por ejemplo, la meteorización de la parte superior del yacimiento produce una **zona oxidada**, con minerales como crisocola, malaquita y atacamita, y bajo ella puede formarse una **zona de enriquecimiento secundario**, con calcosina y covelina, sobre la **zona primaria** o hipógena, dominada por calcopirita y bornita. Si esa estructura se refleja en los registros del MRDS, deberíamos ver que los minerales de una misma zona tienden a reportarse juntos. Las indicadoras de minerales permiten verificarlo con una sola operación matricial. Seleccionemos ocho minerales de cobre:
+
+```{python}
+# Seleccionamos ocho minerales de cobre, sulfurados y oxidados.
+copper_minerals = [
+    "Chalcopyrite",
+    "Bornite",
+    "Chalcocite",
+    "Covellite",
+    "Chrysocolla",
+    "Malachite",
+    "Atacamite",
+    "Cuprite",
+]
+
+copper_dummies = ore_dummies[copper_minerals]
+```
+
+Ahora viene la idea clave. Si $\mathbf{X}$ es la matriz de indicadoras, con un depósito por fila y un mineral por columna, el producto $\mathbf{X}^{\top}\mathbf{X}$ es una matriz cuadrada, con un mineral por fila y por columna, cuyo elemento $(a, b)$ es
+
+::: {.eq-scroll}
+$$
+\left(\mathbf{X}^{\top}\mathbf{X}\right)_{ab} = \sum_{i=1}^{m} x_{ia}\, x_{ib}
+\tag{7.1}
+$$
+:::
+
+donde $m$ es el número de depósitos y $x_{ia}$ vale 1 si el depósito $i$ reporta el mineral $a$ y 0 si no. El producto $x_{ia}\, x_{ib}$ vale 1 sólo cuando el depósito reporta **ambos** minerales, de modo que la suma cuenta los depósitos que reportan $a$ y $b$ a la vez. En la diagonal, cuando $a = b$, el producto se reduce a $x_{ia}$ y la suma cuenta los depósitos que reportan el mineral $a$. Esta matriz se conoce como **matriz de coocurrencias**. En <strong><font color='darkmagenta'>Pandas</font></strong>, el operador `@` calcula el producto matricial y conserva las etiquetas:
+
+```{python}
+# Calculamos la matriz de coocurrencias entre minerales.
+cooccurrences = copper_dummies.T @ copper_dummies
+
+cooccurrences
+```
+
+Por ejemplo, 435 depósitos reportan calcopirita y bornita a la vez, y 507 reportan crisocola y malaquita. Pero los conteos absolutos son difíciles de comparar, porque los minerales más frecuentes coocurren más con todos los demás. Conviene normalizar: Dividiendo cada fila por su elemento diagonal obtenemos la proporción de depósitos con el mineral de la fila que también reportan el mineral de la columna. Usamos `div()` con `axis=0` para dividir cada fila por un valor distinto, como aprendimos en la primera parte:
+
+```{python}
+# Extraemos la diagonal: El número de depósitos con cada mineral.
+mineral_counts = pd.Series(
+    np.diag(cooccurrences),
+    index=cooccurrences.index,
+)
+
+# Dividimos cada fila por el número de depósitos de su mineral.
+cooccurrence_pct = cooccurrences.div(mineral_counts, axis=0).mul(100)
+```
+
+La función `np.diag()` de <strong><font color='darkmagenta'>Numpy</font></strong> extrae la diagonal de una matriz. Presentemos el resultado como un mapa de calor, igual que la matriz de correlaciones:
+
+```{python}
+#| label: tbl-coocurrencias-cobre
+#| tbl-cap: "Porcentaje de los depósitos que reportan el mineral de cada fila y que también reportan el mineral de cada columna, para ocho minerales de cobre del MRDS en Chile. Las primeras cuatro columnas son minerales sulfurados y las últimas cuatro, oxidados."
+# Presentamos las proporciones de coocurrencia como un mapa de calor.
+(
+    cooccurrence_pct
+    .style
+    .background_gradient(cmap="Oranges", vmin=0, vmax=100)
+    .format("{:.0f}")
+)
+```
+
+La @tbl-coocurrencias-cobre no es simétrica, y no tiene por qué serlo: El 82% de los depósitos con bornita reporta también calcopirita, pero sólo el 33% de los depósitos con calcopirita reporta bornita, porque la calcopirita es mucho más frecuente. Leyendo por filas aparece la estructura que esperábamos. Los sulfuros primarios se acompañan entre sí: La bornita y la covelina aparecen junto a la calcopirita en más del 80% de los casos. Los óxidos también se acompañan entre sí: El 77% de los depósitos con atacamita reporta crisocola, y el 62% de los depósitos con crisocola reporta malaquita. En cambio, los cruces entre ambos grupos son más débiles; por ejemplo, sólo el 16% de los depósitos con crisocola reporta bornita. La calcosina, mineral típico del enriquecimiento secundario, ocupa una posición intermedia, con coocurrencias relevantes en ambos grupos, y la cuprita, poco frecuente, aparece con frecuencia junto a casi todos los demás.
+
+Supongamos que en un depósito tenemos una zona de óxidos sobre una de sulfuros. Si en la descripción del depósito figuran minerales de ambas zonas, al multiplicar las columnas indicadoras respectivas obtendremos un 1 para dicho depósito, aun cuando en ninguna de las muestras se hayan identificado simultáneamente ambos minerales. Inversamente, si en una faena pequeña se explotó sólo la zona de óxidos, bien podría ocurrir que la fuente consultada por el MRDS hubiese omitido toda referencia a los sulfuros de profundidad. Por lo tanto, al interpretar los elementos de la matriz de coocurrencias debemos tener presente que la unidad de observación es el depósito descrito en el registro. Para estudiar la asociación espacial entre los minerales requeriríamos conocer, además, la ubicación de las muestras. ◼︎
+
+::: {.callout-tip}
+## Indicadoras y tablas de contingencia
+
+Las agregaciones de indicadoras están estrechamente relacionadas con las **tablas de contingencia**, que cuentan las combinaciones de dos variables categóricas. La matriz de coocurrencias es, de hecho, una tabla de contingencia generalizada a variables de múltiples etiquetas. En la sección de tabulación cruzada veremos la función `pd.crosstab()`, que construye tablas de contingencia directamente a partir de dos columnas, sin pasar por las indicadoras.
+:::
+
+## Redimensionamiento por medio de pivoteo y agrupamiento
+
+Las variables indicadoras hicieron crecer la tabla a lo ancho. Las operaciones de esta sección, en cambio, la resumen: Reúnen las filas que comparten el valor de una o más columnas y las condensan en una fila por grupo. Es probablemente la operación más común del análisis de datos, porque casi toda pregunta de negocio tiene la forma "¿cuánto, para cada...?": ¿Cuánto mineral se envió desde cada mina? ¿Cuál fue la ley media de cada fase? ¿Cuántos ciclos hizo cada camión en cada turno?
+
+En la tercera parte dedicada a las series estudiamos `groupby()` con la estrategia de **dividir, aplicar y combinar**: Las observaciones se dividen en grupos según una clave, a cada grupo se le aplica una operación y los resultados se combinan en un nuevo objeto. Todo eso sigue valiendo para los DataFrames, pero con una diferencia importante: Ahora cada grupo es una **tabla**, con varias columnas, de modo que podemos agregar varias columnas a la vez, aplicar funciones distintas a cada una y usar columnas de la propia tabla como claves.
+
+Usaremos el archivo <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, que conocimos en la tercera parte dedicada a las series. Reúne 14537 registros de mineral enviado desde cuatro minas a un proceso de chancado primario entre 2017 y 2021. Usaremos las siguientes columnas:
+
+- `fecha`: Fecha del registro, con granularidad diaria.
+- `mine`: Mina de procedencia (`Mina A`, `Mina B`, `Mina C` o `Mina D`).
+- `pushback`: Fase de explotación o stock desde el cual se extrajo el mineral. En la `Mina A`, los registros provienen de fases (`Fase A-002`, por ejemplo) o de stocks (`Stock A-011`), mientras que en las otras minas la columna repite el nombre de la mina.
+- `pala_ext`: Pala que cargó el mineral.
+- `kth`: Tonelaje del registro, en miles de toneladas (kt).
+- `grade_cut`: Ley de cobre total, en porcentaje.
+- `met_wi`: Índice de trabajo (del inglés *work index*), un indicador de la dureza del mineral, en kWh/t.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+</div>
+
+Leamos estas columnas. Un índice de trabajo igual a 0 no tiene sentido físico, porque significaría que fragmentar el mineral no requiere energía, de modo que trataremos esos valores como `NaN`. Agreguemos también una columna con el tipo de origen del mineral, que corresponde a la primera palabra de `pushback`:
+
+```{python}
+# Leemos el registro mineralógico y limpiamos el índice de trabajo.
+mineralogy = (
+    pd.read_csv(
+        "datasets/mineralogy_log.csv",
+        parse_dates=["fecha"],
+        usecols=[
+            "fecha",
+            "mine",
+            "pushback",
+            "pala_ext",
+            "kth",
+            "grade_cut",
+            "met_wi",
+        ],
+    )
+    .assign(
+        met_wi=lambda df: df["met_wi"].mask(df["met_wi"].eq(0)),
+        source=lambda df: df["pushback"].str.split(" ").str[0],
+    )
+)
+
+mineralogy.head()
+```
+
+La columna `source` toma los valores `Fase`, `Stock` o `Mina`. Usamos `mask()` para convertir los ceros del índice de trabajo en `NaN`, como en la primera parte. Con la tabla lista, comencemos por entender qué produce `groupby()` sobre un DataFrame.
+
+### El objeto `GroupBy`
+
+Cuando llamamos a `groupby()` sobre un DataFrame, <strong><font color='darkmagenta'>Pandas</font></strong> no calcula nada todavía. Entrega un objeto de tipo `DataFrameGroupBy`, que recuerda cómo dividir la tabla y espera a que le indiquemos qué hacer con cada grupo:
+
+```{python}
+# Agrupamos el registro por mina.
+by_mine = mineralogy.groupby("mine")
+
+print(type(by_mine).__name__)
+print(by_mine.ngroups)
+```
+
+El atributo `ngroups` indica cuántos grupos hay. Para entender qué contiene cada grupo, podemos recorrer el objeto con un bucle `for`, que en cada iteración entrega la clave del grupo y el DataFrame con sus filas:
+
+```{python}
+# Recorremos los grupos e informamos su tamaño.
+for mine_i, group_i in by_mine:
+    print(f"{mine_i}: {group_i.shape[0]} registros, {group_i.shape[1]} columnas")
+```
+
+Cada grupo es un DataFrame con todas las columnas de la tabla original, incluida la propia columna `mine`. Recorrer los grupos es útil para entender la operación, o para hacer algo que no sea un cálculo, como guardar cada grupo en un archivo distinto; para calcular, en cambio, usaremos los métodos de agregación, que son vectorizados. Si sólo nos interesa un grupo, el método `get_group()` lo entrega directamente:
+
+```{python}
+# Extraemos el grupo de la Mina C.
+by_mine.get_group("Mina C")
+```
+
+La `Mina C` tiene apenas tres registros, todos con tonelaje 0 y sin ley ni índice de trabajo. Es un grupo parcial, que no aporta información y que, como veremos, conviene excluir de algunos análisis.
+
+#### `size()` versus `count()`
+
+Las dos agregaciones más simples son `size()` y `count()`, que se parecen pero no son iguales. `size()` cuenta las filas de cada grupo y entrega una serie, mientras que `count()` cuenta los valores no nulos de cada columna y entrega un DataFrame:
+
+```{python}
+# Comparamos el número de filas con los valores no nulos de cada columna.
+print(by_mine.size())
+by_mine.count()
+```
+
+La diferencia aparece en las columnas con `NaN`: La `Mina A` tiene 12663 filas, pero algo menos de valores en `met_wi`, porque los ceros que convertimos en `NaN` no se cuentan. Comparar ambos conteos es una forma rápida de detectar en qué grupos se concentran los datos faltantes.
+
+### Agregaciones
+
+Una **agregación** reduce cada grupo a un valor por columna. La forma más directa es llamar a un método de agregación, como `sum()`, `mean()` o `median()`, después de seleccionar las columnas que queremos agregar:
+
+```{python}
+# Calculamos el tonelaje total y la ley media de cada mina.
+by_mine[["kth", "grade_cut"]].agg(["sum", "mean"]).round(2)
+```
+
+Seleccionar las columnas antes de agregar es una buena práctica, por dos razones: Evita calcular agregaciones que no necesitamos, y evita errores con columnas en las que la agregación no tiene sentido, como la media de un texto. Notemos que el método `agg()` recibió una lista de funciones, y el resultado tiene columnas jerárquicas de dos niveles: El primero identifica la columna original y el segundo la función. Volveremos a ellas enseguida.
+
+#### Agregaciones distintas por columna
+
+Rara vez queremos aplicar las mismas funciones a todas las columnas. Al tonelaje le corresponde una suma, a la ley una media y a la pala, quizás, un conteo de valores distintos. El método `agg()` acepta un diccionario que asocia cada columna con una función o con una lista de funciones:
+
+```{python}
+# Aplicamos funciones distintas a cada columna.
+by_mine.agg(
+    {
+        "kth": "sum",
+        "grade_cut": ["mean", "max"],
+        "pala_ext": "nunique",
+    }
+).round(2)
+```
+
+El resultado sigue teniendo columnas jerárquicas, porque `grade_cut` recibió dos funciones. La `Mina A` usó 97 palas distintas, mientras que las otras minas usaron una sola, lo que sugiere que sus registros se asignan a una pala genérica.
+
+#### Agregaciones con nombre
+
+Las columnas jerárquicas son útiles, pero sus nombres, como `("grade_cut", "mean")`, son incómodos. La forma más legible de agregar es la **agregación con nombre**: Cada argumento de `agg()` es el nombre de una columna del resultado, y su valor es una tupla con la columna de origen y la función que se le aplica:
+
+```{python}
+# Agregamos con nombres explícitos para cada resultado.
+mine_summary = by_mine.agg(
+    records=("kth", "size"),
+    tonnage_kt=("kth", "sum"),
+    mean_grade_pct=("grade_cut", "mean"),
+    max_grade_pct=("grade_cut", "max"),
+    shovels=("pala_ext", "nunique"),
+)
+
+mine_summary.round(2)
+```
+
+Ahora el resultado tiene columnas simples, con nombres que describen su contenido, y cada línea del código dice exactamente qué se calcula y a partir de qué. Esta forma es la que usaremos de aquí en adelante, salvo cuando necesitemos expresamente columnas jerárquicas.
+
+#### Funciones de agregación personalizadas
+
+Además de los nombres de las funciones incorporadas, como `"sum"` o `"mean"`, `agg()` acepta cualquier función que reciba una serie y retorne un escalar. Esto permite agregaciones que <strong><font color='darkmagenta'>Pandas</font></strong> no trae por defecto, como un percentil o un rango. Definamos dos funciones:
+
+```{python}
+def p90(values):
+    """
+    Calcula el percentil 90 de una serie.
+
+    Parámetros:
+    -----------
+    values : Serie numérica.
+
+    Retorna:
+    --------
+    El percentil 90 de los valores no nulos.
+    """
+    return values.quantile(0.9)
+
+
+def value_range(values):
+    """
+    Calcula el rango de una serie, es decir, la diferencia entre su máximo y su mínimo.
+
+    Parámetros:
+    -----------
+    values : Serie numérica.
+
+    Retorna:
+    --------
+    El rango de los valores no nulos.
+    """
+    return values.max() - values.min()
+```
+
+Las funciones reciben la serie de un grupo y retornan un número. Usémoslas en una agregación con nombre, junto con una función anónima que calcula el coeficiente de variación del tonelaje, es decir, su desviación estándar dividida por su media. Excluimos la `Mina C`, cuyo tonelaje medio es 0 y haría que el coeficiente de variación fuera una división por cero:
+
+```{python}
+# Usamos funciones propias y anónimas como agregaciones.
+(
+    mineralogy
+    .query("mine != 'Mina C'")
+    .groupby("mine")
+    .agg(
+        p90_tonnage_kt=("kth", p90),
+        tonnage_range_kt=("kth", value_range),
+        tonnage_cv=("kth", lambda values: values.std() / values.mean()),
+    )
+    .round(2)
+)
+```
+
+Las funciones personalizadas son flexibles, pero tienen un costo: <strong><font color='darkmagenta'>Pandas</font></strong> no puede vectorizarlas a través de los grupos, de modo que las llama una vez por grupo, desde Python. Con cuatro grupos no importa, pero con decenas de miles de grupos, una función personalizada puede ser mucho más lenta que la combinación de agregaciones incorporadas que produce el mismo resultado. El siguiente ejemplo muestra cómo construir una agregación compleja sólo con sumas.
+
+**Ejemplo 7.4 – Ley media ponderada por tonelaje:** En el resumen de cada mina calculamos la ley media como el promedio simple de la columna `grade_cut`. Ese promedio da el mismo peso a un registro de 0.5 kt que a uno de 40 kt, y no representa la ley del mineral efectivamente enviado. La ley que importa para el balance metalúrgico es la **ley media ponderada por tonelaje**, que se define como el cobre fino total dividido por el tonelaje total:
+
+::: {.eq-scroll}
+$$
+\overline{g}_{w} = \frac{\displaystyle\sum_{i} t_{i}\, g_{i}}{\displaystyle\sum_{i} t_{i}}
+\tag{7.2}
+$$
+:::
+
+donde $t_{i}$ es el tonelaje del registro $i$, $g_{i}$ su ley y las sumas recorren los registros de un grupo. El numerador, multiplicado por $1/100$, es el cobre fino contenido, en las mismas unidades del tonelaje. Para calcularla de forma vectorizada, agregamos primero una columna con el producto $t_{i}\, g_{i}$ y luego sumamos ambas columnas por grupo. Como algunos registros no tienen ley, debemos excluirlos también del denominador, porque de lo contrario su tonelaje diluiría la ley sin aportar cobre:
+
+```{python}
+# Calculamos la ley media ponderada por tonelaje de cada mina.
+weighted_grade = (
+    mineralogy
+    .dropna(subset=["grade_cut"])
+    .assign(grade_tonnage=lambda df: df["kth"] * df["grade_cut"])
+    .groupby("mine")
+    .agg(
+        tonnage_kt=("kth", "sum"),
+        grade_tonnage=("grade_tonnage", "sum"),
+        simple_mean_pct=("grade_cut", "mean"),
+    )
+    .assign(
+        weighted_mean_pct=lambda df: df["grade_tonnage"] / df["tonnage_kt"],
+        fine_copper_kt=lambda df: df["grade_tonnage"] / 100,
+    )
+    .drop(columns="grade_tonnage")
+)
+
+weighted_grade.round(3)
+```
+
+La `Mina C` desapareció, porque `dropna()` eliminó sus tres registros sin ley. En las otras tres minas, la diferencia entre ambas leyes va de pequeña a enorme. En la `Mina B` y en la `Mina D` es menor a 0.03 puntos porcentuales, pero en la `Mina A` la ley media simple es de 1.51%, mientras que la ponderada es de apenas 0.86%. Una diferencia así indica que los registros con leyes altas tienen, en promedio, tonelajes muy bajos. Verifiquémoslo comparando ambas leyes según el tipo de origen del mineral:
+
+```{python}
+# Comparamos ambas leyes según la mina y el tipo de origen.
+(
+    mineralogy
+    .dropna(subset=["grade_cut"])
+    .assign(grade_tonnage=lambda df: df["kth"] * df["grade_cut"])
+    .groupby(["mine", "source"])
+    .agg(
+        records=("kth", "size"),
+        tonnage_kt=("kth", "sum"),
+        grade_tonnage=("grade_tonnage", "sum"),
+        simple_mean_pct=("grade_cut", "mean"),
+    )
+    .assign(weighted_mean_pct=lambda df: df["grade_tonnage"] / df["tonnage_kt"])
+    .drop(columns="grade_tonnage")
+    .round(2)
+)
+```
+
+La diferencia está en los stocks de la `Mina A`: Su ley media simple supera el 2%, mientras que la ponderada no llega al 1%. Al revisar los stocks uno por uno aparece el responsable: El `Stock A-003` tiene 1268 registros, de apenas 1.5 kt en promedio, con una ley media cercana al 8% y un máximo superior al 20%. Es una ley muy por encima del resto del registro, propia de un mineral de muy alta ley, de un producto intermedio o de un error de registro, y con los datos disponibles no podemos distinguir entre esas posibilidades.
+
+A fin de dimensionar la incidencia de estos registros, consideremos un envío de 1.5 kt con una ley de cobre de 8%. A este envío le corresponderían $1500\times 0.08=120$ t de cobre fino. Si al digitar la ley se hubiese registrado 8% en lugar de 0.8%, estaríamos contabilizando 108 t de cobre fino adicionales en un solo envío. Al ponderar las leyes por tonelaje disminuye la incidencia relativa de los envíos pequeños del `Stock A-003` con respecto a la media aritmética, pero el cobre fino que les asignamos sigue interviniendo íntegramente en el balance. Antes de reportar cualquiera de las dos leyes convendría revisar los registros de este stock con quienes administran la información. ◼︎
+
+#### Agregar con `apply()`
+
+Cuando una agregación necesita varias columnas a la vez, como la ley ponderada, la alternativa a la estrategia del ejemplo anterior es el método `apply()` del objeto `GroupBy`, que llama a una función con el DataFrame completo de cada grupo:
+
+```{python}
+def tonnage_weighted_grade(group):
+    """
+    Calcula la ley media ponderada por tonelaje de un grupo de registros.
+
+    Parámetros:
+    -----------
+    group : DataFrame con las columnas kth y grade_cut.
+
+    Retorna:
+    --------
+    La ley media ponderada, en porcentaje.
+    """
+    valid = group.dropna(subset=["grade_cut"])
+    return (valid["kth"] * valid["grade_cut"]).sum() / valid["kth"].sum()
+```
+
+La función recibe la tabla de un grupo y retorna un escalar. Apliquémosla a cada mina, excluyendo la `Mina C`:
+
+```{python}
+# Aplicamos la función a la tabla de cada mina.
+(
+    mineralogy
+    .query("mine != 'Mina C'")
+    .groupby("mine")[["kth", "grade_cut"]]
+    .apply(tonnage_weighted_grade)
+    .round(3)
+)
+```
+
+El resultado coincide con el del ejemplo. Seleccionamos las columnas `kth` y `grade_cut` antes de `apply()` para que la función reciba sólo lo que necesita. `apply()` es la herramienta más flexible de `groupby()`, porque la función puede hacer cualquier cosa con el grupo, pero por la misma razón es la más lenta: Como `agg()` con funciones personalizadas, ejecuta una llamada de Python por grupo. La regla es la misma que aprendimos en la primera parte con `apply()` por filas: Usarlo cuando no haya una alternativa vectorizada razonable, y preferir la combinación de agregaciones incorporadas cuando exista.
+
+### Agrupamiento jerárquico
+
+Si entregamos a `groupby()` una lista de columnas, los grupos se forman con cada combinación de valores, y el resultado tiene un índice jerárquico con un nivel por clave. Ya lo vimos en el ejemplo anterior con la mina y el tipo de origen. Agrupemos ahora por mina y fase:
+
+```{python}
+# Resumimos el registro por mina y fase.
+pushback_summary = (
+    mineralogy
+    .groupby(["mine", "pushback"])
+    .agg(
+        records=("kth", "size"),
+        tonnage_kt=("kth", "sum"),
+        mean_grade_pct=("grade_cut", "mean"),
+    )
+)
+
+print(pushback_summary.shape)
+pushback_summary.head(8).round(2)
+```
+
+El resumen tiene 37 filas, una por combinación de mina y fase que aparece en los datos. `groupby()` sólo forma los grupos que existen: No hay una fila para la combinación de la `Mina B` con la `Fase A-002`, porque ningún registro la tiene. Los grupos se ordenan por las claves, en el orden de los niveles; el argumento `sort=False` conserva, en cambio, el orden en que cada grupo aparece por primera vez, lo que puede ahorrar tiempo en tablas grandes.
+
+#### Indexación de DataFrames con índices jerárquicos
+
+En la tercera parte dedicada a las series aprendimos a seleccionar en índices jerárquicos. Todo eso se aplica a los DataFrames, con el segundo argumento de `loc[]` para las columnas. Con una etiqueta del primer nivel seleccionamos todas las filas de ese grupo, y el nivel desaparece del resultado:
+
+```{python}
+# Seleccionamos todas las fases de la Mina A.
+pushback_summary.loc["Mina A"].head(3).round(2)
+```
+
+Con una tupla de etiquetas, una por nivel, seleccionamos una fila específica, y con el segundo argumento de `loc[]` elegimos sus columnas:
+
+```{python}
+# Seleccionamos una fila por mina y fase, y dos de sus columnas.
+pushback_summary.loc[("Mina A", "Fase A-002"), ["records", "tonnage_kt"]]
+```
+
+Para seleccionar por un nivel interno sin fijar los externos, el método `xs()` (de *cross-section*, "sección transversal") recibe una etiqueta y el nivel al que pertenece. Seleccionemos todas las filas cuya fase repite el nombre de su mina, como ocurre en las minas sin fases:
+
+```{python}
+# Seleccionamos por el nivel interno con xs().
+pushback_summary.xs("Mina B", level="pushback")
+```
+
+Y para seleccionar rangos o listas en varios niveles a la vez, el objeto `pd.IndexSlice` permite escribir la selección de cada nivel con la sintaxis habitual de rangos. Seleccionemos los stocks del 8 al 11 de la `Mina A`:
+
+```{python}
+# Seleccionamos un rango de etiquetas en el nivel interno.
+idx = pd.IndexSlice
+
+pushback_summary.loc[idx["Mina A", "Stock A-008":"Stock A-011"], :].round(2)
+```
+
+Los rangos de etiquetas en índices jerárquicos requieren que el índice esté ordenado, lo que ocurre automáticamente con el resultado de `groupby()`. Si no lo está, conviene ordenarlo antes con `sort_index()`. Finalmente, los métodos `swaplevel()` y `droplevel()` intercambian y eliminan niveles, respectivamente:
+
+```{python}
+# Intercambiamos los niveles del índice y ordenamos por el nuevo nivel externo.
+(
+    pushback_summary
+    .swaplevel()
+    .sort_index()
+    .head(3)
+    .round(2)
+)
+```
+
+#### Agregar sobre un nivel del índice
+
+Una vez que tenemos un resumen con índice jerárquico, podemos volver a agregarlo sobre uno de sus niveles con el argumento `level` de `groupby()`, sin volver a la tabla original. Contemos cuántas fases tiene cada mina y sumemos su tonelaje:
+
+```{python}
+# Agregamos el resumen por fase al nivel de la mina.
+pushback_summary.groupby(level="mine").agg(
+    pushbacks=("records", "size"),
+    tonnage_kt=("tonnage_kt", "sum"),
+)
+```
+
+La suma del tonelaje por fase, agregada por mina, reproduce el tonelaje total de cada mina, porque la suma es **asociativa**: Sumar por partes y luego sumar las partes da lo mismo que sumar todo de una vez. Esta propiedad no la tienen todas las agregaciones. La media de las medias por fase, por ejemplo, no es la media de la mina, por la misma razón que la ley media simple no era la ponderada: Cada fase tiene un número distinto de registros.
+
+#### Claves que no son columnas
+
+Las claves de `groupby()` no tienen por qué ser columnas de la tabla. También pueden ser:
+
+- **Series alineadas por índice**, calculadas a partir de la tabla, por ejemplo el año de cada fecha.
+- **Funciones**, que se aplican a cada etiqueta del índice y cuyo resultado define el grupo.
+- **Diccionarios o series de correspondencia**, que asignan cada etiqueta del índice a un grupo.
+- **Objetos `pd.Grouper()`**, que vimos en la tercera parte dedicada a las series, para agrupar fechas por períodos.
+
+Veamos cómo agrupar por el año de cada registro y por la mina, combinando una serie calculada con una columna:
+
+```{python}
+# Calculamos el tonelaje anual de cada mina, en millones de toneladas.
+annual_tonnage_mt = (
+    mineralogy
+    .groupby([mineralogy["fecha"].dt.year.rename("year"), "mine"])["kth"]
+    .sum()
+    .div(1000)
+)
+
+annual_tonnage_mt.head(6).round(2)
+```
+
+La serie `mineralogy["fecha"].dt.year` contiene el año de cada registro y está alineada con la tabla, de modo que funciona como clave. La renombramos con `rename("year")` para que el nivel del índice resultante tenga un nombre descriptivo, porque de lo contrario heredaría el nombre `fecha`. Una función como clave se aplica a las etiquetas del índice. Si fijamos la fecha como índice, podemos agrupar con una función que extrae el trimestre de cada fecha:
+
+```{python}
+# Agrupamos con una función aplicada a las etiquetas del índice.
+(
+    mineralogy
+    .set_index("fecha")
+    .groupby(lambda date: f"{date.year}-T{date.quarter}")["kth"]
+    .sum()
+    .div(1000)
+    .head(4)
+    .round(2)
+)
+```
+
+La función recibe cada fecha del índice y retorna un texto como `2017-T1`, que define el grupo. Las funciones como claves son útiles cuando la regla de agrupamiento no es una columna existente, pero ojo: La función se llama una vez por etiqueta, de modo que con índices grandes es preferible calcular la clave de forma vectorizada, como hicimos con el año. Finalmente, un diccionario asigna grupos a partir de las etiquetas. Agrupemos las minas en dos distritos imaginarios:
+
+```{python}
+# Definimos a qué distrito pertenece cada mina.
+mine_district = {
+    "Mina A": "Distrito Norte",
+    "Mina B": "Distrito Norte",
+    "Mina C": "Distrito Sur",
+    "Mina D": "Distrito Sur",
+}
+
+# Agregamos el resumen por mina según el distrito.
+mine_summary.groupby(mine_district)["tonnage_kt"].sum()
+```
+
+El diccionario se aplica a las etiquetas del índice de `mine_summary`, que son los nombres de las minas, y cada etiqueta se reemplaza por su distrito antes de formar los grupos.
+
+### Transformaciones que preservan el índice
+
+Las agregaciones reducen cada grupo a una fila. A veces, en cambio, queremos calcular algo por grupo pero conservar todas las filas de la tabla original, por ejemplo para comparar cada registro con el promedio de su grupo. El método `transform()`, que conocimos con las series, hace exactamente eso: Calcula una agregación por grupo y la devuelve alineada con el índice original, repitiendo el resultado de cada grupo en todas sus filas:
+
+```{python}
+# Calculamos el tonelaje total de la mina de cada registro.
+mine_tonnage_kt = mineralogy.groupby("mine")["kth"].transform("sum")
+
+print(mine_tonnage_kt.shape)
+mine_tonnage_kt.head(3)
+```
+
+El resultado tiene 14537 valores, uno por registro, y cada uno es el tonelaje total de la mina de ese registro. Como está alineado con la tabla, puede usarse directamente en una operación vectorizada. Calculemos qué fracción del tonelaje de su mina representa cada registro y, con ella, cuál es el registro más importante de cada mina:
+
+```{python}
+# Calculamos la participación de cada registro en el tonelaje de su mina.
+(
+    mineralogy
+    .assign(
+        mine_share_pct=lambda df: (
+            df["kth"] / df.groupby("mine")["kth"].transform("sum") * 100
+        ),
+    )
+    .query("mine != 'Mina C'")
+    .sort_values("mine_share_pct", ascending=False)
+    .drop_duplicates(subset="mine")
+    .loc[:, ["mine", "fecha", "pushback", "kth", "mine_share_pct"]]
+    .round({"kth": 1, "mine_share_pct": 3})
+)
+```
+
+Ordenamos los registros por su participación, de mayor a menor, y conservamos el primero de cada mina con `drop_duplicates(subset="mine")`, una forma vectorizada de obtener "el máximo de cada grupo" con su fila completa. Excluimos la `Mina C`, cuyo tonelaje total es 0 y produciría una división por cero, y redondeamos sólo las columnas numéricas entregando un diccionario a `round()`, porque redondear una columna de fechas no tiene sentido. En la `Mina D`, el registro más grande representa el 0.35% de todo su tonelaje, mientras que en la `Mina A` ningún registro supera el 0.04%, porque su tonelaje se reparte en muchos más registros.
+
+`transform()` es también la forma idiomática de rellenar valores nulos con un estadígrafo de su propio grupo. Rellenemos los `NaN` del índice de trabajo con la mediana de su mina y fase:
+
+```{python}
+# Rellenamos el índice de trabajo con la mediana de su mina y fase.
+met_wi_filled = mineralogy["met_wi"].fillna(
+    mineralogy.groupby(["mine", "pushback"])["met_wi"].transform("median")
+)
+
+print(mineralogy["met_wi"].isna().sum())
+print(met_wi_filled.isna().sum())
+```
+
+De los 1252 `NaN`, sólo persisten 3: Son los registros de la `Mina C`, un grupo en que todos los registros carecen de índice de trabajo, de modo que su mediana también es `NaN`. Rellenar con la mediana del grupo es más razonable que hacerlo con la mediana global, porque respeta las diferencias de dureza entre fases, pero sigue siendo una aproximación, y el análisis posterior debería recordar qué valores fueron rellenados.
+
+**Ejemplo 7.5 – Ciclos lentos según su destino:** En la sección de filtrado identificamos los ciclos lentos de cada destino con un diccionario por comprensión, filtrando cada destino por separado y prometiendo una forma más elegante. `transform()` es esa forma: Calculamos el percentil 95 de la duración **de cada destino**, alineado con cada ciclo, y lo comparamos con la duración del propio ciclo:
+
+```{python}
+# Marcamos los ciclos que superan el percentil 95 de su destino.
+slow_cycles = cycles.assign(
+    sink_p95_min=lambda df: (
+        df.groupby("sink")["cycle_min"].transform("quantile", 0.95)
+    ),
+    is_slow=lambda df: df["cycle_min"].gt(df["sink_p95_min"]),
+)
+
+slow_cycles.groupby("sink")["is_slow"].sum()
+```
+
+El método `transform()` acepta el nombre de una agregación seguido de sus argumentos, en este caso `"quantile"` y 0.95. Los conteos coinciden con los que obtuvimos con el diccionario por comprensión, pero ahora la marca `is_slow` es una columna de la tabla, que podemos seguir usando. Por ejemplo, para preguntar si algún camión concentra los ciclos lentos:
+
+```{python}
+# Calculamos el porcentaje de ciclos lentos de cada camión.
+(
+    slow_cycles
+    .groupby("machine")
+    .agg(
+        cycles=("cycle_id", "size"),
+        slow_cycles=("is_slow", "sum"),
+        slow_pct=("is_slow", "mean"),
+    )
+    .assign(slow_pct=lambda df: df["slow_pct"] * 100)
+    .round(1)
+)
+```
+
+Recordemos que, al calcular la media de una serie Booleana, sumamos una unidad por cada `True` y dividimos por el número de registros válidos. Obtenemos así la proporción de ciclos lentos de cada camión, tal como hicimos al trabajar con las variables indicadoras. Siete de los ocho camiones efectuaron entre 6 y 8 ciclos lentos, es decir, entre un 3.5% y un 5% de sus respectivos ciclos. El `T05`, en cambio, efectuó 17, más del doble que cualquiera de los demás. Antes de asociar esta diferencia a algún problema mecánico del `T05`, podríamos agrupar sus ciclos por turno, banco y destino, y comparar la duración de cada fase con la de los demás camiones asignados por despacho a la misma ruta. Nos interesaría particularmente distinguir si la diferencia se concentra en los viajes o en las esperas en la pala. ◼︎
+
+### Filtrado de grupos
+
+El tercer tipo de operación sobre grupos, después de las agregaciones y las transformaciones, es el **filtrado**: Conservar o descartar grupos completos según una condición sobre el grupo. El método `filter()` del objeto `GroupBy` recibe una función que toma la tabla de un grupo y retorna `True` o `False`, y entrega las filas de los grupos para los cuales la función retornó `True`. Es la herramienta para eliminar **grupos parciales**, como la `Mina C` o las fases con apenas un puñado de registros:
+
+```{python}
+# Conservamos sólo las fases con al menos 100 registros.
+main_pushbacks = mineralogy.groupby(["mine", "pushback"]).filter(
+    lambda group: len(group) >= 100,
+)
+
+print(mineralogy.shape[0], main_pushbacks.shape[0])
+print(main_pushbacks["pushback"].nunique())
+```
+
+De las 37 fases, sólo 12 tienen al menos 100 registros, pero reúnen casi todas las filas de la tabla. A diferencia de las agregaciones, `filter()` retorna filas de la tabla original, con su índice original, de modo que el resultado puede seguir procesándose como cualquier subconjunto de la tabla. La condición puede usar cualquier propiedad del grupo, por ejemplo su tonelaje total o su número de días con registros.
+
+Como `filter()` llama a una función de Python por grupo, con muchos grupos puede ser lento. La alternativa vectorizada es combinar `transform()` con una máscara Booleana, que produce exactamente el mismo resultado:
+
+```{python}
+# Filtramos los grupos con una máscara construida con transform().
+pushback_records = mineralogy.groupby(["mine", "pushback"])["kth"].transform("size")
+
+main_pushbacks_vectorized = mineralogy.loc[pushback_records.ge(100)]
+
+main_pushbacks_vectorized.equals(main_pushbacks)
+```
+
+#### Las primeras filas de cada grupo
+
+Entre las agregaciones y los filtros hay una familia de operaciones que selecciona algunas filas de cada grupo según su posición. El método `head()` del objeto `GroupBy` entrega las primeras filas de cada grupo, y `nth()` la fila de una posición dada, en ambos casos conservando las filas originales con su índice. Combinados con un ordenamiento previo, permiten responder preguntas como "¿cuáles fueron los dos ciclos con mayor carga útil de cada camión?":
+
+```{python}
+# Seleccionamos los dos ciclos con mayor carga útil de cada camión.
+(
+    cycles
+    .sort_values("payload_t", ascending=False)
+    .groupby("machine")
+    .head(2)
+    .sort_values(["machine", "payload_t"], ascending=[True, False])
+    .loc[:, ["cycle_id", "machine", "sink", "payload_t"]]
+)
+```
+
+El orden de las operaciones importa: Primero ordenamos todos los ciclos por carga útil, de mayor a menor, de modo que las primeras filas de cada camión son sus ciclos más cargados, y luego tomamos dos por camión. El último ordenamiento sólo sirve para presentar el resultado agrupado por camión.
+
+Dos métodos relacionados numeran las filas dentro de cada grupo sin eliminar ninguna. El método `cumcount()` asigna a cada fila su posición dentro del grupo, comenzando desde 0, y `rank()` asigna a cada fila su lugar en el orden de los valores de una columna dentro del grupo. Numeremos los ciclos de cada camión en orden cronológico y calculemos, para cada ciclo, su lugar entre los ciclos de su camión según la carga útil:
+
+```{python}
+# Numeramos los ciclos de cada camión y los clasificamos por carga útil.
+(
+    cycles
+    .sort_values("t_empty_start")
+    .assign(
+        truck_cycle_number=lambda df: df.groupby("machine").cumcount() + 1,
+        payload_rank=lambda df: (
+            df.groupby("machine")["payload_t"].rank(ascending=False, method="min")
+        ),
+    )
+    .loc[:, ["cycle_id", "machine", "truck_cycle_number", "payload_t", "payload_rank"]]
+    .head()
+)
+```
+
+Sumamos 1 a `cumcount()` para que la numeración comience desde 1, como se numeran habitualmente los ciclos de un turno. El argumento `method="min"` de `rank()` asigna a los valores empatados el menor de los lugares que comparten. Ambas columnas son transformaciones en el sentido de la sección anterior: Tienen una fila por cada fila original, alineadas con su índice.
+
+### Pivoteo
+
+Volvamos a la serie `annual_tonnage_mt`, que contiene el tonelaje de cada combinación de año y mina en un índice jerárquico. Esta forma, con una fila por combinación, se conoce como **formato largo**. Para leerla como un reporte, sería más cómodo tener los años en las filas y las minas en las columnas, en lo que se conoce como **formato ancho**. Pasar de una forma a otra es **pivotear**: Una de las columnas, o uno de los niveles del índice, "gira" para convertirse en el encabezado de las columnas.
+
+#### `pivot()`: Reorganizar sin agregar
+
+El método `pivot()` reorganiza una tabla en formato largo con tres argumentos: `index`, la columna cuyos valores serán las filas; `columns`, la columna cuyos valores serán las columnas; y `values`, la columna cuyos valores llenarán las celdas. Pivoteemos el tonelaje anual, después de devolver los niveles del índice a las columnas con `reset_index()`:
+
+```{python}
+# Pivoteamos el tonelaje anual: Años en las filas y minas en las columnas.
+annual_tonnage_wide = (
+    annual_tonnage_mt
+    .reset_index()
+    .pivot(index="year", columns="mine", values="kth")
+)
+
+annual_tonnage_wide.round(2)
+```
+
+La tabla resultante tiene una fila por año y una columna por mina, con `NaN` en los años en que una mina no envió mineral. Es la misma información que la serie original, reorganizada. `pivot()` no agrega: Cada combinación de índice y columna debe aparecer una sola vez en la tabla larga. Si aparece más de una vez, `pivot()` no sabe cuál valor poner en la celda y lanza un error. Veámoslo intentando pivotear directamente el registro, en que cada combinación de fecha y mina aparece varias veces:
+
+```{python}
+# Intentamos pivotear una tabla con combinaciones repetidas.
+try:
+    mineralogy.pivot(index="fecha", columns="mine", values="kth")
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+El error indica que el índice tiene entradas duplicadas. La solución es agregar antes, o usar `pivot_table()`.
+
+#### `pivot_table()`: Pivotear agregando
+
+El método `pivot_table()` combina un agrupamiento con un pivoteo: Agrupa por las columnas de `index` y `columns`, agrega los valores de cada combinación con la función indicada en `aggfunc` y pivotea el resultado. Construyamos directamente el tonelaje anual por mina a partir del registro completo:
+
+```{python}
+# Construimos el tonelaje anual por mina con una tabla dinámica.
+(
+    mineralogy
+    .assign(year=lambda df: df["fecha"].dt.year)
+    .pivot_table(
+        index="year",
+        columns="mine",
+        values="kth",
+        aggfunc="sum",
+    )
+    .div(1000)
+    .round(2)
+)
+```
+
+El resultado es el mismo que obtuvimos con `groupby()`, `reset_index()` y `pivot()`, pero en una sola operación. Esta clase de tabla es la que en una planilla de cálculo se conoce como **tabla dinámica** (en inglés, *pivot table*). Por defecto, `aggfunc` es la media, lo que puede producir resultados inesperados si olvidamos indicarla: Con un tonelaje, casi siempre queremos la suma.
+
+`pivot_table()` tiene varios argumentos que la vuelven muy útil para construir reportes:
+
+- `fill_value`: Reemplaza los `NaN` de las combinaciones sin datos por un valor fijo. Para un tonelaje, una combinación sin registros equivale a 0 toneladas.
+- `margins`: Agrega una fila y una columna con los totales, calculados con la misma función de agregación. El argumento `margins_name` define su rótulo, que por defecto es `All`.
+- `observed`: Con claves categóricas, decide si incluir las categorías sin observaciones.
+
+Construyamos un reporte de tonelaje anual con totales:
+
+```{python}
+# Construimos un reporte de tonelaje anual con totales por año y por mina.
+annual_report_mt = (
+    mineralogy
+    .assign(year=lambda df: df["fecha"].dt.year)
+    .pivot_table(
+        index="year",
+        columns="mine",
+        values="kth",
+        aggfunc="sum",
+        fill_value=0,
+        margins=True,
+        margins_name="Total",
+    )
+    .div(1000)
+)
+
+annual_report_mt.round(2)
+```
+
+La fila `Total` suma cada mina sobre todos los años, y la columna `Total` suma cada año sobre todas las minas. El año 2021 está incompleto, porque el registro termina en agosto, de modo que su menor tonelaje no indica necesariamente una caída de la producción. Una lectura apresurada del reporte podría concluir lo contrario, y por eso conviene acompañar cualquier tabla de este tipo con el período que cubre cada fila.
+
+#### Tablas dinámicas con varias agregaciones
+
+Si `values` recibe varias columnas, o `aggfunc` varias funciones, el resultado tiene columnas jerárquicas: Un nivel para la columna agregada, otro para la función, si hay varias, y otro para los valores de `columns`. Calculemos el tonelaje total y la ley media de cada mina en cada año:
+
+```{python}
+# Calculamos varias agregaciones en una sola tabla dinámica.
+annual_mine_stats = (
+    mineralogy
+    .query("mine != 'Mina C'")
+    .assign(year=lambda df: df["fecha"].dt.year)
+    .pivot_table(
+        index="year",
+        columns="mine",
+        values=["kth", "grade_cut"],
+        aggfunc={"kth": "sum", "grade_cut": "median"},
+    )
+)
+
+annual_mine_stats.round(2)
+```
+
+El diccionario de `aggfunc` asigna una función a cada columna de `values`, igual que en `agg()`. El primer nivel de las columnas identifica la variable (`grade_cut` o `kth`) y el segundo, la mina. Para seleccionar dentro de columnas jerárquicas usamos las mismas herramientas que para los índices jerárquicos, ahora en el segundo argumento de `loc[]`. Con una etiqueta del primer nivel obtenemos todas sus columnas:
+
+```{python}
+# Seleccionamos todas las columnas de la ley mediana.
+annual_mine_stats["grade_cut"].round(2)
+```
+
+Y con una tupla seleccionamos una columna específica, como la ley mediana de la `Mina A`:
+
+```{python}
+# Seleccionamos la ley mediana de la Mina A.
+annual_mine_stats[("grade_cut", "Mina A")].round(2)
+```
+
+Usamos la mediana de la ley y no la media, porque la mediana no se deja arrastrar por los registros de muy alta ley del `Stock A-003`, aunque tampoco pondera por tonelaje. En la última sección de la entrada veremos cómo aplanar columnas jerárquicas como éstas cuando necesitemos nombres simples.
+
+**Ejemplo 7.6 – Composición mensual del mineral enviado:** El chancador recibe mineral de varias minas, y una pregunta habitual de planificación es cómo cambia en el tiempo la participación de cada una. Construyamos una tabla dinámica con el tonelaje mensual de cada mina, usando `pd.Grouper()` para agrupar las fechas por mes, y convirtámosla en porcentajes del total mensual:
+
+```{python}
+# Calculamos el tonelaje mensual de cada mina.
+monthly_tonnage_kt = (
+    mineralogy
+    .query("mine != 'Mina C'")
+    .pivot_table(
+        index=pd.Grouper(key="fecha", freq="MS"),
+        columns="mine",
+        values="kth",
+        aggfunc="sum",
+        fill_value=0,
+    )
+)
+
+# Convertimos el tonelaje de cada mina en porcentaje del total mensual.
+monthly_share_pct = monthly_tonnage_kt.div(
+    monthly_tonnage_kt.sum(axis=1),
+    axis=0,
+).mul(100)
+
+monthly_share_pct.head(3).round(1)
+```
+
+`pd.Grouper(key="fecha", freq="MS")` agrupa la columna `fecha` por meses, con cada mes rotulado por su primer día. La división por la suma de cada fila, con `axis=0`, convierte cada tonelaje en su participación en el total del mes, de modo que cada fila suma 100. Grafiquemos ambas tablas en dos paneles, el tonelaje absoluto arriba y la participación abajo:
+
+```{python}
+#| label: fig-composicion-mensual-mineral
+#| fig-cap: "Tonelaje mensual enviado desde cada mina, en miles de toneladas (panel superior), y participación de cada mina en el total mensual, en porcentaje (panel inferior). Ambos paneles provienen de la misma tabla dinámica, con un mes por fila y una mina por columna."
+# Construimos una figura con dos paneles que comparten el eje temporal.
+fig, axes = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
+
+# Graficamos el tonelaje mensual como áreas apiladas.
+monthly_tonnage_kt.plot.area(
+    ax=axes[0],
+    color=["steelblue", "darkorange", "seagreen"],
+    alpha=0.8,
+    linewidth=0,
+)
+
+# Graficamos la participación mensual como áreas apiladas.
+monthly_share_pct.plot.area(
+    ax=axes[1],
+    color=["steelblue", "darkorange", "seagreen"],
+    alpha=0.8,
+    linewidth=0,
+    legend=False,
+)
+
+# Rotulamos ambos paneles.
+axes[0].set_title("Tonelaje mensual (kt)", fontsize=12, fontweight="bold", loc="left")
+axes[1].set_title("Participación mensual (%)", fontsize=12, fontweight="bold", loc="left")
+axes[1].set_xlabel("Mes", fontsize=12, labelpad=8)
+axes[1].set_ylim(0, 100)
+axes[0].legend(title="Mina", loc="upper right")
+
+# Separamos los paneles para que los títulos no se superpongan.
+fig.subplots_adjust(hspace=0.25)
+```
+
+La @fig-composicion-mensual-mineral muestra varias etapas. Durante el primer semestre de 2017, la `Mina B` aporta más de un tercio del mineral, y su participación disminuye hasta casi desaparecer en 2019. La `Mina D` aparece a fines de 2019, y desde 2020 ambas minas aumentan su participación, de modo que hacia 2021 la `Mina A` aporta poco más de la mitad del mineral, después de haber llegado a aportar casi la totalidad. El panel superior muestra además un mes atípico, enero de 2021, con unas 10 Mt, casi el doble del tonelaje mensual habitual, que conviene revisar antes de usar ese dato en un análisis, y un último mes incompleto, porque el registro termina el 22 de agosto de 2021. Ambos paneles cuentan historias complementarias: El superior muestra cuánto mineral llegó, y el inferior de dónde provino, independientemente de cuánto fue.
+
+Consideremos una mina que envía 2 Mt mensuales a chancado. Si entre un mes y el siguiente el tonelaje total recibido aumenta de 5 a 8 Mt, la participación de dicha mina disminuirá de un 40% a un 25%, aun cuando haya enviado exactamente el mismo tonelaje ambos meses. De ahí la conveniencia de revisar conjuntamente los dos paneles de la figura. Para establecer en qué medida las variaciones observadas obedecen a la secuencia de explotación del plan minero, a restricciones de transporte o a decisiones comerciales, tendríamos que contrastar los envíos con la planificación del período. ◼︎
+
+## Tabulación cruzada
+
+En la tercera parte dedicada a las series contamos los viajes de cada camión a cada destino y obtuvimos una serie con un índice jerárquico: Una **tabla de contingencia** escrita en formato largo. Dejamos pendiente su forma más habitual, con una variable en las filas y la otra en las columnas, porque requería un DataFrame. En la sección de gráficos la construimos con `value_counts()` y `unstack()`, y en la sección anterior aprendimos que también podríamos obtenerla con `pivot_table()`. Ha llegado el momento de conocer la herramienta específica para ella.
+
+### Tablas de contingencia con `pd.crosstab()`
+
+Una **tabla de contingencia** o **tabulación cruzada** cuenta cuántas observaciones hay para cada combinación de los valores de dos o más variables categóricas, con una variable en las filas y otra en las columnas. Es una de las herramientas más antiguas del análisis estadístico, y la forma más directa de explorar si dos variables categóricas están relacionadas. La función `pd.crosstab()` la construye a partir de dos series, sin necesidad de que pertenezcan a un mismo DataFrame, siempre que estén alineadas por índice:
+
+```{python}
+# Contamos los ciclos de cada camión hacia cada destino.
+pd.crosstab(cycles["machine"], cycles["sink"])
+```
+
+El resultado es idéntico al que obtuvimos con `value_counts()` y `unstack()`, pero la intención queda más clara. A diferencia de los métodos que hemos visto, `pd.crosstab()` es una función de <strong><font color='darkmagenta'>Pandas</font></strong> y no un método de DataFrame, y sus argumentos son series o arreglos, no nombres de columnas. Esto le da una flexibilidad que vale la pena aprovechar: Las series pueden calcularse en el momento, sin agregarlas antes a la tabla.
+
+Usemos esa flexibilidad para cruzar el destino con el turno en que ocurrió la descarga. Definiremos el turno de día entre las 08:00 y las 19:59, en hora de Chile continental, y el de noche en el resto del día. Calculemos primero la hora local de cada descarga y, a partir de ella, el turno:
+
+```{python}
+# Calculamos la hora local de cada descarga.
+dump_hour = (
+    cycles["t_dump_start"]
+    .dt.tz_localize("UTC")
+    .dt.tz_convert("America/Santiago")
+    .dt.hour
+)
+
+# Asignamos el turno de cada descarga según su hora local.
+shift = (
+    dump_hour
+    .between(8, 19)
+    .map({True: "Día", False: "Noche"})
+    .rename("shift")
+)
+
+shift.value_counts()
+```
+
+El método `between(8, 19)` marca las horas entre las 08 y las 19, ambas incluidas, que corresponden al turno de día, y `map()` traduce cada valor Booleano al nombre del turno. Ahora podemos cruzar ambas series:
+
+```{python}
+# Cruzamos el turno con el destino.
+pd.crosstab(shift, cycles["sink"])
+```
+
+Cada turno tiene un reparto muy similar entre ambos destinos. Los nombres del índice y de las columnas provienen de los nombres de las series, de modo que conviene nombrarlas con `rename()` antes de cruzarlas. Si las series no tienen nombre, o queremos otros, los argumentos `rownames` y `colnames` los reemplazan.
+
+#### Valores nulos en las tablas de contingencia
+
+Por defecto, `pd.crosstab()` descarta las observaciones con un valor nulo en cualquiera de las variables cruzadas, sin advertirlo. Veámoslo con los depósitos del MRDS, cruzando el estado de desarrollo con la forma de explotación. Antes, unifiquemos las dos escrituras de la explotación mixta que encontramos en la sección anterior:
+
+```{python}
+# Unificamos las dos escrituras de la explotación mixta.
+work_type = deposits["work_type"].str.replace(", ", "/", regex=False)
+
+# Cruzamos el estado de desarrollo con la forma de explotación.
+status_work = pd.crosstab(deposits["dev_stat"], work_type)
+
+print(status_work.to_numpy().sum())
+status_work
+```
+
+La tabla sólo suma 1978 depósitos, menos de la mitad de los 4081 de la base de datos, porque más de dos mil depósitos no tienen forma de explotación registrada. Además, la categoría `Unknown` del estado de desarrollo desapareció por completo, porque ninguno de sus 12 depósitos tiene forma de explotación. El argumento `dropna=False` conserva las combinaciones con valores nulos, que aparecen en una columna `NaN`:
+
+```{python}
+# Conservamos los depósitos sin forma de explotación registrada.
+pd.crosstab(deposits["dev_stat"], work_type, dropna=False)
+```
+
+Ahora la tabla incluye a todos los depósitos, y deja a la vista algo que la primera versión ocultaba: La forma de explotación falta en casi todos los prospectos y ocurrencias, lo que tiene sentido, porque un depósito que nunca se explotó no tiene una forma de explotación que informar. Decidir si incluir o no los valores nulos depende de la pregunta, pero conviene tomar esa decisión de forma consciente y no por omisión.
+
+### Márgenes
+
+Como en `pivot_table()`, el argumento `margins=True` agrega una fila y una columna con los totales, rotuladas por defecto como `All`. Agreguemos los márgenes a la tabla del estado de desarrollo y la forma de explotación, con rótulos en español:
+
+```{python}
+# Agregamos los totales de cada fila y de cada columna.
+pd.crosstab(
+    deposits["dev_stat"],
+    work_type,
+    margins=True,
+    margins_name="Total",
+)
+```
+
+La columna `Total` contiene el número de depósitos de cada estado de desarrollo con forma de explotación conocida, y la fila `Total`, el número de depósitos de cada forma de explotación. La esquina inferior derecha es el total general. Los márgenes de una tabla de contingencia se conocen como **distribuciones marginales**, porque describen cada variable por separado, ignorando a la otra.
+
+### Normalización
+
+Los conteos absolutos son difíciles de comparar cuando los grupos tienen tamaños muy distintos. En nuestra tabla, las antiguas minas productoras suman más de 1600 depósitos, mientras que las plantas son apenas 13: ¿Cómo comparar la forma de explotación de ambos grupos? El argumento `normalize` convierte los conteos en proporciones, de tres formas distintas:
+
+- `normalize="all"`: Divide cada celda por el total general, de modo que toda la tabla suma 1.
+- `normalize="index"`: Divide cada celda por el total de su **fila**, de modo que cada fila suma 1.
+- `normalize="columns"`: Divide cada celda por el total de su **columna**, de modo que cada columna suma 1.
+
+Cada normalización responde a una pregunta distinta. Normalizar por filas responde "¿cómo se reparten las formas de explotación dentro de cada estado de desarrollo?", y normalizar por columnas, "¿cómo se reparten los estados de desarrollo dentro de cada forma de explotación?". Calculemos la primera:
+
+```{python}
+# Normalizamos por filas: Cada estado de desarrollo suma 100%.
+status_work_pct = pd.crosstab(
+    deposits["dev_stat"],
+    work_type,
+    normalize="index",
+).mul(100)
+
+status_work_pct.round(1)
+```
+
+Ahora cada fila suma 100%, y las filas pueden compararse aunque provengan de grupos de tamaños muy distintos. Notemos el contraste entre las minas productoras, actuales o antiguas, que se explotan mayoritariamente de forma subterránea, y las ocurrencias y plantas, en que predomina la categoría superficial.
+
+::: {.callout-warning}
+## Proporciones calculadas sobre pocos casos
+
+Una proporción no informa sobre cuántos casos la respaldan. En la tabla normalizada, la fila de los prospectos dice que el 50% de ellos se explota en superficie y el otro 50% de forma desconocida, lo que suena contundente hasta que recordamos que la fila completa tiene seis depósitos. Al presentar una tabla normalizada conviene incluir los márgenes con los conteos absolutos, o al menos advertir qué filas o columnas se basan en pocos casos.
+:::
+
+Cuando `normalize` se combina con `margins=True`, los márgenes también se normalizan, y entregan la distribución marginal en proporciones. Con `normalize="index"`, por ejemplo, la fila de totales muestra la distribución de las formas de explotación en el conjunto completo, que sirve de referencia para comparar cada fila.
+
+### Agregaciones distintas del conteo
+
+Una tabla de contingencia cuenta observaciones, pero `pd.crosstab()` puede resumir también una tercera variable con cualquier función de agregación, mediante los argumentos `values` y `aggfunc`. Calculemos el tonelaje total transportado en cada turno hacia cada destino:
+
+```{python}
+# Sumamos la carga útil de cada combinación de turno y destino, en kt.
+pd.crosstab(
+    shift,
+    cycles["sink"],
+    values=cycles["payload_t"],
+    aggfunc="sum",
+    margins=True,
+    margins_name="Total",
+).div(1000).round(1)
+```
+
+Durante los tres días del registro, la flota transportó unas 286 kt, de las cuales unos tres cuartos fueron al chancador. Ambos turnos movieron prácticamente el mismo tonelaje. En este uso, `pd.crosstab()` es equivalente a `pivot_table()`; la elección entre ambas es, en buena medida, de estilo: `pivot_table()` trabaja con nombres de columnas de un DataFrame, y `pd.crosstab()` con series sueltas.
+
+### Columnas jerárquicas en tablas de contingencia
+
+Si entregamos una lista de series en lugar de una sola, `pd.crosstab()` cruza todas sus combinaciones, y el resultado tiene un índice o columnas jerárquicas. Crucemos cada camión con la combinación de turno y destino:
+
+```{python}
+# Cruzamos los camiones con cada combinación de turno y destino.
+truck_shift_sink = pd.crosstab(
+    cycles["machine"],
+    [shift, cycles["sink"]],
+)
+
+truck_shift_sink
+```
+
+Las columnas tienen dos niveles: El turno en el nivel externo y el destino en el interno. Todo lo que aprendimos sobre columnas jerárquicas se aplica aquí. Por ejemplo, podemos seleccionar sólo el turno de noche con una etiqueta del primer nivel, o sumar los niveles internos para volver a la tabla de camiones por turno con `T.groupby(level="shift").sum().T`. Notemos que el camión `T07` hizo apenas 12 viajes al botadero durante el turno de día, la mitad que en el turno de noche, aunque su total de viajes es similar al de los demás. Es otra anomalía que merecería una pregunta al despacho.
+
+### Mapas de calor de tablas de contingencia
+
+Una tabla de contingencia grande es difícil de leer número a número, y un mapa de calor ayuda a encontrar sus patrones. Igual que con la matriz de correlaciones, podemos colorear la tabla con `style.background_gradient()`. Para la tabla de camiones por turno y destino, normalizaremos cada columna, de modo que cada celda indique qué fracción de los viajes de esa combinación de turno y destino hizo cada camión:
+
+```{python}
+#| label: tbl-mapa-calor-camiones
+#| tbl-cap: "Porcentaje de los viajes de cada combinación de turno y destino realizados por cada camión. Cada columna suma 100%, y los tonos más intensos indican los camiones que concentraron más viajes en esa combinación."
+# Normalizamos cada columna y presentamos la tabla como un mapa de calor.
+(
+    truck_shift_sink
+    .div(truck_shift_sink.sum(axis=0), axis=1)
+    .mul(100)
+    .style
+    .background_gradient(cmap="Blues", axis=None)
+    .format("{:.1f}")
+)
+```
+
+Normalizamos con `div()` y `axis=1`, porque cada columna se divide por su propio total. El argumento `axis=None` de `background_gradient()` usa una sola escala de colores para toda la tabla, de modo que los colores pueden compararse entre columnas; con `axis=0`, cada columna tendría su propia escala. Si la flota se asignara de forma perfectamente equitativa, cada camión haría el 12.5% de los viajes de cada columna. La @tbl-mapa-calor-camiones muestra desviaciones de ese reparto, como el bajo porcentaje del `T07` en los viajes diurnos al botadero y el alto porcentaje del mismo camión en los viajes diurnos al chancador.
+
+**Ejemplo 7.7 – Forma de explotación según el estado de desarrollo:** Volvamos a la tabla normalizada de los depósitos y presentémosla de dos formas complementarias: Como un mapa de calor, que facilita encontrar los valores extremos, y como un gráfico de barras apiladas al 100%, que facilita comparar la composición de cada fila. Para evitar las proporciones calculadas sobre muy pocos casos, conservaremos sólo los estados de desarrollo con al menos 30 depósitos de forma de explotación conocida, usando los márgenes de la tabla de conteos:
+
+```{python}
+# Identificamos los estados de desarrollo con al menos 30 depósitos.
+status_totals = status_work.sum(axis=1)
+frequent_status = status_totals[status_totals.ge(30)].index
+
+# Conservamos sus filas en la tabla normalizada.
+status_work_frequent = status_work_pct.loc[frequent_status]
+
+status_work_frequent.round(1)
+```
+
+Quedan tres estados de desarrollo: Ocurrencias, antiguas minas productoras y minas productoras. Presentemos primero el mapa de calor:
+
+```{python}
+#| label: tbl-explotacion-estado
+#| tbl-cap: "Porcentaje de los depósitos de cada estado de desarrollo según su forma de explotación, para los estados con al menos 30 depósitos de forma de explotación conocida. Cada fila suma 100%."
+# Presentamos la tabla normalizada como un mapa de calor.
+(
+    status_work_frequent
+    .style
+    .background_gradient(cmap="Greens", vmin=0, vmax=100)
+    .format("{:.1f}")
+)
+```
+
+Y luego el gráfico de barras apiladas. Como la tabla ya está normalizada por filas, basta con dibujar una barra horizontal por fila con `stacked=True`:
+
+```{python}
+#| label: fig-barras-explotacion-estado
+#| fig-cap: "Composición de la forma de explotación de los depósitos de cada estado de desarrollo, en porcentaje. Cada barra suma 100%, lo que permite comparar la composición de grupos de tamaños muy distintos."
+# Graficamos la composición de cada estado de desarrollo como barras apiladas.
+fig = status_work_frequent.plot.barh(
+    stacked=True,
+    figsize=(9, 3.5),
+    color=["goldenrod", "mediumpurple", "steelblue", "gray"],
+    width=0.6,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Forma de explotación según el estado de desarrollo",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Depósitos (%)", fontsize=12, labelpad=8)
+fig.set_ylabel("")
+fig.set_xlim(0, 100)
+fig.legend(
+    title="Explotación",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.25),
+    ncols=4,
+)
+fig.grid(alpha=0.3, axis="x")
+```
+
+Ubicamos la leyenda bajo el panel con `bbox_to_anchor`, que fija su posición relativa al panel, y `ncols=4` la dispone en una sola fila, para que no tape las barras. La @fig-barras-explotacion-estado y la @tbl-explotacion-estado muestran un contraste marcado. Casi dos tercios de las ocurrencias con forma de explotación conocida se clasifican como superficiales, mientras que más de la mitad de las antiguas minas productoras, y casi dos tercios de las productoras actuales, son subterráneas. Una explicación plausible es que una ocurrencia sólo ha sido reconocida en superficie, mientras que una mina que llegó a producir tuvo que profundizarse.
+
+Volvamos a las 501 ocurrencias. Sólo para 38 de ellas conocemos la forma de explotación, de modo que, para este grupo, al calcular las proporciones por fila dividimos los conteos por 38. Para el conjunto de depósitos disponemos de esta información en menos de la mitad de los casos. Si la probabilidad de registrar la forma de explotación dependiese del tipo de depósito o de la forma en que se explota, las proporciones calculadas podrían diferir considerablemente de las que obtendríamos para el catastro completo. Por otra parte, una mina a cielo abierto y una pequeña faena subterránea aportan una unidad cada una al conteo, aun cuando la primera pudiese producir tanto como miles de las segundas. Para calcular la participación de la minería subterránea en la producción chilena tendríamos que disponer de los tonelajes producidos por cada faena durante un mismo período. ◼︎
+
+## *Melting*, transposición y apilamiento de datos
+
+A lo largo de la entrada hemos pasado varias veces de una tabla larga a una ancha: Con `unstack()` en la sección de gráficos, con `pivot()` y `pivot_table()` en la sección de pivoteo y con `pd.crosstab()` en la anterior. En esta última sección completaremos el recorrido con las operaciones inversas, que convierten una tabla ancha en una larga, y con las herramientas para mover niveles entre el índice y las columnas.
+
+### Datos ordenados
+
+En la primera parte dejamos una nota pendiente sobre el inventario de bloques, que venía "acostado", con un nivel por fila y un bloque por columna. Dijimos entonces que, para el análisis, suele convenir una forma en que cada fila sea una observación y cada columna una variable, conocida como **datos ordenados** (del inglés *tidy data*). Ahora estamos en condiciones de precisarla. Una tabla está ordenada cuando cumple tres reglas (Wickham, 2014):
+
+1. Cada **variable** ocupa una columna.
+2. Cada **observación** ocupa una fila.
+3. Cada **valor** ocupa una celda.
+
+El inventario de bloques no cumple la primera regla. Sus variables son tres: El nivel, el bloque y la ley de cobre. Pero sólo el nivel ocupa una posición propia, el índice; el bloque está repartido en los nombres de 74 columnas, y la ley, en sus valores. Leamos el archivo <strong><font color='forestgreen'>`blocks_inventory_2d.csv`</font></strong>, que conocimos en la primera parte. Contiene la ley de cobre, en porcentaje, de una sección vertical de un modelo de bloques, con 62 niveles y 74 bloques por nivel:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/blocks_inventory_2d.csv" download="blocks_inventory_2d.csv">Descargar blocks_inventory_2d.csv</a>
+</div>
+
+Como en la primera parte, el archivo usa punto y coma como separador y comienza con una marca de codificación que declaramos con `encoding`:
+
+```{python}
+# Leemos el inventario de bloques: Un nivel por fila y un bloque por columna.
+blocks = pd.read_csv(
+    "datasets/blocks_inventory_2d.csv",
+    sep=";",
+    encoding="utf-8-sig",
+    index_col="Instancia",
+)
+
+print(blocks.shape)
+blocks.iloc[:3, :5]
+```
+
+El índice identifica cada nivel con un rótulo como `Cu_1`, y las columnas identifican cada bloque con un rótulo como `B1`. Esta forma, ancha, es ideal para ver la sección, porque reproduce su geometría. Pero preguntas sencillas se vuelven incómodas: ¿Cuál es la ley media de los bloques 30 a 40 en los niveles 20 a 25? ¿Cuántos bloques superan una ley de corte en cada nivel? Cada pregunta requiere pensar en qué eje está cada variable, y la respuesta a la primera depende de seleccionar columnas por su nombre como si fueran datos.
+
+Ojo, que "ordenado" no significa "mejor" en abstracto. La forma ancha es más compacta y es la natural para presentar resultados, para operaciones matriciales y para muchos gráficos. La forma ordenada es la natural para filtrar, agrupar y combinar. Lo importante es saber pasar de una a otra con facilidad.
+
+### *Melting* con `melt()`
+
+El método `melt()` (en inglés, "derretir") convierte una tabla ancha en una larga: Toma un conjunto de columnas y las "derrite" en dos columnas, una con el nombre de la columna original y otra con su valor. Sus argumentos principales son:
+
+- `id_vars`: Las columnas que identifican cada fila y que se conservan tal como están, repetidas en cada fila resultante.
+- `value_vars`: Las columnas que se derriten. Por defecto, todas las que no están en `id_vars`.
+- `var_name` y `value_name`: Los nombres de las dos columnas nuevas, que por defecto son `variable` y `value`.
+
+Como `melt()` trabaja con columnas, primero devolvemos el nivel del índice a las columnas con `reset_index()`. Derritamos el inventario:
+
+```{python}
+# Derretimos el inventario: Una fila por combinación de nivel y bloque.
+blocks_long = (
+    blocks
+    .reset_index()
+    .melt(
+        id_vars="Instancia",
+        var_name="block",
+        value_name="cu_pct",
+    )
+)
+
+print(blocks_long.shape)
+blocks_long.head()
+```
+
+La tabla larga tiene 62 $\times$ 74 = 4588 filas, una por cada celda de la tabla ancha. Las tres variables ocupan ahora una columna cada una, aunque el nivel y el bloque siguen siendo rótulos de texto. Convirtámoslos en números enteros, quitando sus prefijos con los métodos del accesor `str`:
+
+```{python}
+# Convertimos los rótulos del nivel y del bloque en números enteros.
+blocks_tidy = (
+    blocks_long
+    .assign(
+        level=lambda df: df["Instancia"].str.removeprefix("Cu_").astype(int),
+        block=lambda df: df["block"].str.removeprefix("B").astype(int),
+    )
+    .loc[:, ["level", "block", "cu_pct"]]
+)
+
+blocks_tidy.head()
+```
+
+El método `str.removeprefix()` elimina un prefijo exacto del comienzo de cada texto, sin tocar el resto. Con la tabla ordenada, las preguntas que antes eran incómodas se escriben casi como se enuncian. Por ejemplo, la ley media de los bloques 30 a 40 en los niveles 20 a 25:
+
+```{python}
+# Calculamos la ley media de un sector de la sección.
+blocks_tidy.query("20 <= level <= 25 and 30 <= block <= 40")["cu_pct"].mean()
+```
+
+Ese sector, en pleno cuerpo mineralizado, tiene una ley media cercana a 0.91% de cobre. Calculemos ahora la proporción de bloques que superan una ley de corte de 0.3% en cada nivel, ahora como una agrupación en lugar de una operación por ejes:
+
+```{python}
+# Calculamos la proporción de bloques sobre la ley de corte en cada nivel.
+(
+    blocks_tidy
+    .assign(is_ore=lambda df: df["cu_pct"].gt(0.3))
+    .groupby("level")["is_ore"]
+    .mean()
+    .describe()
+    .round(3)
+)
+```
+
+El resultado coincide con el que obtuvimos en la primera parte con `blocks.gt(0.3).mean(axis=1)`. Ambas formas son válidas, pero la ordenada no obliga a recordar qué eje corresponde a qué variable, y escala mejor: Si mañana el inventario incluyera una segunda ley, por ejemplo de molibdeno, la forma ancha necesitaría una segunda tabla completa, mientras que la ordenada sólo necesitaría una columna más.
+
+#### Conservar el índice y derretir sólo algunas columnas
+
+Dos variantes de `melt()` resultan útiles con frecuencia. El argumento `ignore_index=False` conserva el índice original, repetido en cada fila resultante, en lugar de reemplazarlo por uno numérico, lo que evita el `reset_index()` previo si el índice es informativo. Y el argumento `value_vars` permite derretir sólo algunas columnas, por ejemplo los primeros tres bloques:
+
+```{python}
+# Derretimos sólo tres bloques, conservando el nivel como índice.
+blocks.melt(
+    value_vars=["B1", "B2", "B3"],
+    var_name="block",
+    value_name="cu_pct",
+    ignore_index=False,
+).head(4)
+```
+
+El índice `Instancia` se repite en cada fila, una vez por bloque derretido.
+
+**Ejemplo 7.8 – Composición del ciclo de acarreo según el origen y el destino:** La tabla de ciclos es, en cierto modo, una tabla ancha: Los cinco instantes de cada ciclo ocupan cinco columnas, aunque representan una misma variable, el instante, para cinco **eventos** distintos. En la sección de filtrado calculamos las duraciones de cada fase con `diff(axis=1)`, aprovechando que las columnas estaban en orden cronológico. Ahora resolveremos el mismo problema en formato largo, que tiene la ventaja de no depender del orden de las columnas ni de que todos los ciclos tengan los mismos eventos. Derritamos las columnas de tiempo, conservando la identificación del ciclo, su camión, su destino y su banco de origen:
+
+```{python}
+# Derretimos los instantes de cada ciclo: Una fila por evento.
+cycle_events = (
+    cycles
+    .melt(
+        id_vars=["cycle_id", "machine", "sink", "source_z"],
+        value_vars=time_columns,
+        var_name="event",
+        value_name="time",
+    )
+    .sort_values(["cycle_id", "time"])
+)
+
+print(cycle_events.shape)
+cycle_events.head(6)
+```
+
+Cada ciclo ocupa ahora cinco filas, una por evento, ordenadas cronológicamente. La duración de cada fase es el tiempo entre su evento de inicio y el evento siguiente del mismo ciclo, que obtenemos con `shift(-1)` dentro de cada grupo. Traduzcamos también cada evento de inicio al nombre de la fase que comienza:
+
+```{python}
+# Asociamos cada evento de inicio con la fase que comienza.
+event_phase = {
+    "t_empty_start": "Viaje vacío",
+    "t_load_start": "Carguío",
+    "t_full_start": "Viaje cargado",
+    "t_dump_start": "Descarga",
+}
+
+# Calculamos la duración de cada fase, en minutos.
+phase_events = (
+    cycle_events
+    .assign(
+        minutes=lambda df: (
+            (df.groupby("cycle_id")["time"].shift(-1) - df["time"])
+            .dt.total_seconds()
+            .div(60)
+        ),
+        phase=lambda df: df["event"].map(event_phase),
+    )
+    .dropna(subset=["minutes"])
+)
+
+phase_events.head(4)
+```
+
+El último evento de cada ciclo, `t_cycle_end`, no inicia ninguna fase, de modo que `shift(-1)` le asigna un `NaT` y su duración queda en `NaN`; por eso lo descartamos con `dropna()`. Ahora el paso inverso al *melting*: Una tabla dinámica que deshace el formato largo, con una fila por combinación de destino y banco, una columna por fase y la duración media en cada celda:
+
+```{python}
+# Calculamos la duración media de cada fase según el destino y el banco.
+phase_composition = phase_events.pivot_table(
+    index=["sink", "source_z"],
+    columns="phase",
+    values="minutes",
+    aggfunc="mean",
+)
+
+# Ordenamos las columnas según la secuencia del ciclo.
+phase_composition = phase_composition[list(event_phase.values())]
+
+phase_composition.round(1)
+```
+
+`pivot_table()` ordena las columnas alfabéticamente, de modo que las reordenamos según la secuencia del ciclo, usando los valores del diccionario `event_phase`. La tabla tiene un índice jerárquico con las seis combinaciones de destino y banco que aparecen en los datos. Para graficarla como barras horizontales apiladas, convertiremos cada combinación del índice en un rótulo de texto:
+
+```{python}
+# Construimos un rótulo de texto para cada combinación de destino y banco.
+composition_plot = phase_composition.set_axis(
+    [
+        f"{sink_i.split()[0]}, cota {bench_i}"
+        for sink_i, bench_i in phase_composition.index
+    ],
+    axis=0,
+)
+```
+
+El índice jerárquico se recorre como una secuencia de tuplas, una por fila, de modo que la comprensión desempaqueta cada tupla en el destino y el banco. Para que los rótulos sean breves, conservamos sólo la primera palabra del destino con `split()[0]`. Grafiquemos:
+
+```{python}
+#| label: fig-composicion-ciclo
+#| fig-cap: "Duración media de cada fase del ciclo de acarreo según el destino y el banco de carguío. La longitud total de cada barra es la duración media del ciclo, y cada segmento muestra la contribución de una fase."
+# Graficamos la composición del ciclo como barras horizontales apiladas.
+fig = composition_plot.plot.barh(
+    stacked=True,
+    figsize=(9, 4.5),
+    color=["lightsteelblue", "goldenrod", "sienna", "gray"],
+    width=0.7,
+)
+
+# Rotulamos la figura.
+fig.set_title(
+    "Composición del ciclo según el origen y el destino",
+    fontsize=13,
+    fontweight="bold",
+    pad=10,
+)
+fig.set_xlabel("Duración media (min)", fontsize=12, labelpad=8)
+fig.set_ylabel("")
+fig.legend(
+    title="Fase",
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.2),
+    ncols=4,
+)
+fig.grid(alpha=0.3, axis="x")
+```
+
+La @fig-composicion-ciclo muestra que el carguío y la descarga duran prácticamente lo mismo en todas las combinaciones, cerca de 8 y 3.5 minutos, respectivamente, mientras que las fases de viaje explican casi todas las diferencias entre ciclos. Los ciclos desde el banco de cota 110, el más profundo, hacia el chancador son los más largos, con un viaje cargado de casi 15 minutos, mientras que desde el banco de cota 290 hacia el chancador el viaje cargado dura menos de 4 minutos. Es la expresión, en minutos, de lo que vimos en la @fig-dispersion-color-cota: Sacar el material desde el fondo del rajo cuesta tiempo de acarreo.
+
+Recordemos los diagramas de caja que construimos al comienzo de esta entrada. Aun cuando para dos bancos obtengamos tiempos medios de carguío cercanos a 8 minutos, la dispersión de los tiempos podría ser bastante distinta. Además, en estos 8 minutos hemos incluido las eventuales esperas del camión en la pala. Al comparar las barras debemos considerar también que, dependiendo de la combinación de banco y destino, promediamos entre unos 140 y unos 370 ciclos. A fin de evaluar la precisión de cada media nos interesaría conocer, además del número de ciclos, la variabilidad de los tiempos y en qué medida los ciclos de un mismo turno comparten las condiciones de operación. ◼︎
+
+### De categorías a columnas
+
+El ejemplo anterior terminó con un pivoteo que convirtió los valores de una columna, la fase, en columnas. Esta transformación es especialmente útil cuando una tabla en formato largo registra atributos de cada entidad, uno por fila. Es el caso de la tabla `commodities` de la base de datos del MRDS, que tiene una fila por cada materia prima de cada depósito, con su importancia:
+
+```{python}
+# Leemos las materias primas de cada depósito y cerramos la conexión.
+with sqlite3.connect("datasets/mrds_chile.sqlite") as connection:
+    commodities = pd.read_sql_query(
+        "SELECT dep_id, commodity, importance FROM commodities",
+        connection,
+    )
+
+connection.close()
+
+print(commodities.shape)
+commodities.head()
+```
+
+La tabla tiene 6348 filas para 4081 depósitos, porque muchos depósitos tienen más de una materia prima. Como cada depósito tiene, a lo sumo, una fila por materia prima, cada combinación de depósito y materia prima es única, y podemos usar `pivot()` sin agregar. Llevemos las materias primas a las columnas, con la importancia como valor:
+
+```{python}
+# Llevamos las materias primas a las columnas: Un depósito por fila.
+commodities_wide = commodities.pivot(
+    index="dep_id",
+    columns="commodity",
+    values="importance",
+)
+
+print(commodities_wide.shape)
+commodities_wide[["Copper", "Gold", "Silver", "Molybdenum"]].dropna(how="all").head()
+```
+
+Ahora cada depósito ocupa una fila y cada materia prima, una columna, con la importancia de esa materia prima en ese depósito o `NaN` si el depósito no la tiene. Esta forma permite preguntas que en la tabla larga requerirían combinar filas del mismo depósito. Por ejemplo, ¿cómo se relaciona la importancia del cobre con la del oro en un mismo depósito? Una tabla de contingencia entre ambas columnas lo responde, reemplazando antes los `NaN` por un rótulo explícito:
+
+```{python}
+# Cruzamos la importancia del cobre con la del oro en cada depósito.
+pd.crosstab(
+    commodities_wide["Copper"].fillna("ausente"),
+    commodities_wide["Gold"].fillna("ausente"),
+)
+```
+
+De los depósitos en que el cobre es una materia prima principal, unos 140 tienen al oro como materia prima secundaria, y más de 300 lo tienen también como principal. Es la huella de los depósitos de cobre y oro, frecuentes en Chile. Notemos que la tabla larga y la ancha contienen exactamente la misma información, y que sólo cambió qué preguntas resultan fáciles de responder.
+
+#### Listas dentro de las celdas con `explode()`
+
+La columna `ore` de los depósitos, que en la sección de variables indicadoras convertimos en 104 columnas, admite también la transformación opuesta: Convertir cada lista de minerales en varias filas, una por mineral. El método `explode()` toma una columna cuyas celdas contienen listas y repite cada fila tantas veces como elementos tenga su lista, con un elemento por fila. Primero dividimos cada texto en una lista con `str.split()`, y luego la "explotamos":
+
+```{python}
+# Convertimos la lista de minerales de cada depósito en una fila por mineral.
+deposit_minerals = (
+    deposits
+    .assign(mineral=lambda df: df["ore"].str.split(", "))
+    .explode("mineral")
+    .dropna(subset=["mineral"])
+    .loc[:, ["site_name", "dev_stat", "mineral"]]
+)
+
+print(deposit_minerals.shape)
+deposit_minerals.head()
+```
+
+El resultado es una tabla larga y ordenada, con una fila por cada par de depósito y mineral, en que el índice `dep_id` se repite tantas veces como minerales tenga el depósito. Descartamos con `dropna()` los depósitos sin minerales, cuya lista es un `NaN` que `explode()` conserva como una fila. Esta tabla larga y la tabla de indicadoras son dos representaciones de la misma información: Una crece hacia abajo y la otra hacia el lado. Podemos pasar de la larga a la ancha con una tabulación cruzada sobre el índice y la columna de minerales, que reproduce exactamente la matriz de indicadoras:
+
+```{python}
+# Reconstruimos la matriz de indicadoras a partir de la tabla larga.
+ore_dummies_from_long = pd.crosstab(deposit_minerals.index, deposit_minerals["mineral"])
+
+print(ore_dummies_from_long.shape)
+ore_dummies_from_long.sum().equals(ore_dummies.sum())
+```
+
+La tabla reconstruida tiene una fila por depósito con minerales, 3119 en total, porque los depósitos sin minerales no aparecen en la tabla larga, y sus sumas por columna coinciden con las de `ore_dummies`. La forma larga tiene una ventaja práctica: Permite combinar el mineral con cualquier otra columna del depósito mediante las herramientas de esta entrada. Por ejemplo, ¿qué minerales son más frecuentes entre las minas que hoy están en producción? Basta con filtrar y contar:
+
+```{python}
+# Contamos los minerales más frecuentes entre los depósitos en producción.
+(
+    deposit_minerals
+    .query("dev_stat == 'Producer'")
+    .value_counts("mineral")
+    .head(6)
+)
+```
+
+Entre los 423 depósitos en producción, la calcopirita y el oro encabezan la lista, seguidos por la calcosina y dos óxidos de cobre, la crisocola y la malaquita. Esta consulta habría requerido seleccionar filas y sumar columnas en la tabla de indicadoras; en la tabla larga es un filtro y un conteo.
+
+### Transposición
+
+La operación más simple para cambiar la forma de una tabla es la transposición, que estudiamos en la primera parte: El atributo `T` intercambia filas y columnas, como en una matriz. Su uso más frecuente en el análisis cotidiano es la presentación de resúmenes. Un resumen con pocas filas y muchas columnas, como el que produce una agregación con nombre, suele leerse mejor transpuesto:
+
+```{python}
+# Transponemos el resumen por mina: Un indicador por fila.
+mine_summary.T.round(2)
+```
+
+Con una mina por columna y un indicador por fila, el resumen se lee como un reporte. Recordemos la advertencia de la primera parte: Al transponer una tabla con columnas de tipos distintos, cada columna resultante mezcla tipos, y su tipo se convierte en uno común, a menudo `object`. Por eso la transposición conviene para presentar, pero no para seguir calculando.
+
+### Apilamiento y desapilamiento
+
+En la tercera parte dedicada a las series conocimos los métodos `stack()` y `unstack()`, que mueven niveles entre el índice de una serie y las columnas de un DataFrame. Sobre un DataFrame, estos métodos operan entre el índice de filas y el índice de columnas, en ambas direcciones:
+
+- `stack()` (apilar) mueve un nivel de las **columnas** al **índice**, de modo que la tabla se vuelve más larga y angosta.
+- `unstack()` (desapilar) mueve un nivel del **índice** a las **columnas**, de modo que la tabla se vuelve más corta y ancha.
+
+Ambos métodos aceptan el argumento `level`, que indica qué nivel mover, por nombre o por posición; por defecto, mueven el nivel más interno. Retomemos la tabla de contingencia de camiones por turno y destino, que tiene columnas jerárquicas, y apilemos el turno:
+
+```{python}
+# Apilamos el turno: Pasa de las columnas al índice.
+truck_shift_sink.stack(level="shift").sort_index().head(4)
+```
+
+El turno pasó a ser el segundo nivel del índice, y las columnas quedaron sólo con los destinos. Ordenamos el índice con `sort_index()` para que los dos turnos de cada camión aparezcan juntos. La tabla tiene ahora 16 filas, una por combinación de camión y turno, y 2 columnas. Desapilar hace lo contrario. Llevemos ahora el camión a las columnas:
+
+```{python}
+# Desapilamos el camión: Pasa del índice a las columnas.
+(
+    truck_shift_sink
+    .stack(level="shift")
+    .unstack(level="machine")
+    .loc[:, "Chancador primario"]
+)
+```
+
+Después de desapilar, las columnas tienen dos niveles, el destino y el camión, de modo que seleccionamos sólo los viajes al chancador con `loc[]`. El resultado es una tabla con un turno por fila y un camión por columna: La misma información, con otra forma. Combinando `stack()` y `unstack()` podemos llevar cualquier nivel a cualquier eje.
+
+Cuando apilamos todos los niveles de las columnas, el resultado es una serie con un índice jerárquico que incluye las antiguas columnas. Es la forma más larga posible de la tabla:
+
+```{python}
+# Apilamos todos los niveles de las columnas: El resultado es una serie.
+trips_long = truck_shift_sink.stack(level=["shift", "sink"]).sort_index()
+
+print(type(trips_long).__name__)
+trips_long.head(4)
+```
+
+`stack()` y `melt()` son parientes cercanos: Ambos convierten columnas en filas. La diferencia es que `stack()` mueve las etiquetas de las columnas al índice, mientras que `melt()` las convierte en una columna común. Del mismo modo, `unstack()` es pariente de `pivot()`, que toma los valores de una columna, mientras que `unstack()` toma un nivel del índice. Elegir entre ellos depende de si la información que queremos mover está en el índice o en una columna.
+
+::: {.callout-note}
+## Combinaciones inexistentes al desapilar
+
+Al desapilar, pueden aparecer combinaciones de etiquetas que no existían en la tabla original, que quedan con `NaN`. Ocurre, por ejemplo, al desapilar el resumen por mina y fase: Las fases de la `Mina A` no existen en las otras minas. El argumento `fill_value` de `unstack()` reemplaza esos `NaN` por un valor fijo, como 0 en un conteo. En sentido contrario, desde <strong><font color='darkmagenta'>Pandas</font></strong> 3, `stack()` conserva siempre las combinaciones con `NaN` que produce; si queremos descartarlas, debemos encadenar un `dropna()` después de apilar.
+:::
+
+### Aplanamiento de índices jerárquicos
+
+Los índices y las columnas jerárquicas son muy útiles mientras analizamos, pero incómodos a la hora de exportar una tabla a un archivo, a una planilla de cálculo o a otra herramienta, que generalmente esperan nombres de columnas simples. **Aplanar** consiste en convertir una jerarquía en un solo nivel.
+
+Para el índice de filas, la herramienta es `reset_index()`, que ya conocemos: Convierte cada nivel en una columna. Para las columnas, en cambio, no hay un método que elija los nombres por nosotros, porque hay que decidir cómo combinar los niveles. Retomemos la tabla `annual_mine_stats`, con dos niveles de columnas:
+
+```{python}
+# Revisamos las columnas jerárquicas de las estadísticas anuales.
+annual_mine_stats.columns[:3]
+```
+
+Cada columna es una tupla con la variable y la mina. La forma más común de aplanarlas es unir los elementos de cada tupla en un solo texto, con un separador. El método `map()` del índice de columnas aplica una función a cada tupla:
+
+```{python}
+# Aplanamos las columnas uniendo sus niveles con un guion bajo.
+annual_mine_stats_flat = annual_mine_stats.set_axis(
+    annual_mine_stats.columns.map("_".join),
+    axis=1,
+)
+
+annual_mine_stats_flat.columns
+```
+
+El método `"_".join` une los elementos de una secuencia de textos intercalando un guion bajo, de modo que la tupla `("kth", "Mina A")` se convierte en `kth_Mina A`. Si queremos nombres sin espacios, podemos usar una función más elaborada que normalice cada parte, como la función `to_snake_case()` que escribimos en la primera parte. Una alternativa es el método `to_flat_index()`, que convierte las columnas jerárquicas en un índice simple cuyos elementos son las tuplas, lo que no produce nombres de texto, pero elimina la jerarquía.
+
+Finalmente, devolvamos también el índice a las columnas, para obtener una tabla completamente plana, lista para exportar:
+
+```{python}
+# Devolvemos el año a las columnas: La tabla queda completamente plana.
+annual_mine_stats_flat.reset_index().round(2)
+```
+
+La tabla resultante tiene un índice numérico por defecto y nombres de columnas simples, y puede escribirse en un archivo CSV o en una base de datos sin perder información, porque los nombres conservan la jerarquía original en forma de texto.
+
+## Comentarios finales
+
+Al contar las descargas en el botadero obtuvimos dos medias distintas a partir de los mismos registros. Bastó reindexar la serie de conteos mediante `reindex()` para incorporar en el cálculo los intervalos de 15 minutos en que ningún camión comenzó a descargar. A propósito de este ejemplo estudiamos cómo fijar, restituir y ordenar el índice. Revisamos también las diferencias entre los rangos de etiquetas y de posiciones, el uso de máscaras Booleanas y de funciones dentro de cadenas de métodos y la selección mediante `query()`. Esta última alternativa nos resultó particularmente cómoda para expresar condiciones fijas. Cuando construimos la condición por programa o deseamos efectuar una asignación sobre los registros seleccionados podemos utilizar directamente `loc[]`.
+
+Al graficar las columnas de un DataFrame en un mismo panel o en paneles separados pudimos comparar, entre otras cosas, las mediciones de los dos sensores de nivel del stock. Estudiamos cómo representar la dispersión entre dos columnas, cómo distinguir las observaciones superpuestas mediante *jittering* y cómo agruparlas en hexágonos cuando disponemos de miles de puntos. Comparamos también las distribuciones de distintas columnas y de una misma columna para distintos grupos de registros. Al aplicar el atributo `style` a la matriz de correlaciones obtuvimos un mapa de calor que nos permitió revisar la asociación entre la alimentación y el nivel del stock, así como la escasa concordancia entre ambos sensores.
+
+Al multiplicar las columnas indicadoras de los minerales de cobre y sumar los productos pudimos contar los depósitos en que se reportaron conjuntamente minerales oxidados y sulfurados. En el caso de las leyes de cobre, en cambio, tuvimos que ponderar cada ley por el tonelaje correspondiente a fin de conservar el balance de cobre fino. Estudiamos cómo efectuar agregaciones con nombre y definir funciones de agregación propias, cómo agrupar mediante funciones y claves jerárquicas, cómo conservar el índice original mediante transformaciones y cómo filtrar parte de los registros de cada grupo. Finalmente, confeccionamos tablas dinámicas y de contingencia, calculamos sus marginales y proporciones y representamos éstas mediante mapas de calor. Mediante el *melting*, el apilamiento y el aplanamiento de índices pasamos de tablas anchas a largas y viceversa.
+
+Al agrupar los ciclos por banco y destino obtuvimos, para cada combinación de ambas variables, una etiqueta compuesta por dos elementos. Es precisamente el índice jerárquico que estudiamos en la tercera parte dedicada a las series. Dependiendo de la comparación que nos interesase efectuar, pudimos seleccionar un banco en particular, llevar los destinos a las columnas o bien aplanar el índice para disponer nuevamente de columnas con nombres simples.
+
+Hasta aquí pudimos calcular los tiempos de viaje porque en el registro de ciclos disponíamos tanto de las fechas como del camión y el destino asociados a cada viaje. Supongamos ahora que deseamos comparar los tiempos de viaje de dos frentes de carguío y que la identificación de la frente se encuentra en otra planilla. ¿Qué columnas de ambas tablas nos permitirían asociar a cada ciclo la frente correspondiente? En la siguiente entrada estudiaremos cómo concatenar y unir DataFrames y cómo verificar que al efectuar la unión hayamos conservado los ciclos que nos interesaba analizar.

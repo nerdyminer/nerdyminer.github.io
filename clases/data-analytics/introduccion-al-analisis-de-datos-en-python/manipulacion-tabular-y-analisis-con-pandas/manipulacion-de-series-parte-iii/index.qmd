@@ -18,7 +18,7 @@ resources:
 ::: {.callout-important}
 ## Idea central
 
-En esta tercera y última parte dedicada a las series de <strong><font color='darkmagenta'>Pandas</font></strong> dejaremos de mirar el índice como una simple columna de etiquetas y lo trataremos como una herramienta activa del análisis: Un índice puede tener varios niveles, puede representar instantes en el tiempo con su zona horaria y puede servir de eje para ventanas, remuestreos y agrupaciones. Al mismo tiempo, estudiaremos con profundidad las tres familias de valores que no son números: Los textos, mediante el accesor `.str`; las fechas, tiempos y duraciones, mediante el accesor `.dt`; y las categorías, mediante el accesor `.cat`. La idea central es que cada tipo de dato trae consigo reglas propias, y que conocer esas reglas es lo que separa un análisis que *funciona* de uno que *funciona por casualidad*.
+Supongamos que disponemos de una serie con el tonelaje de mineral enviado a chancado desde cada una de las minas de una compañía. Si nos interesa conocer la evolución mensual de dicho tonelaje, ¿qué utilizamos como índice de la serie? Si utilizamos el mes, tendremos tantos registros asociados a éste como minas hayan enviado mineral durante dicho período. Algo similar nos ocurrirá si utilizamos el nombre de la mina. En esta última entrada dedicada a la manipulación de series de <strong><font color='darkmagenta'>Pandas</font></strong> estudiaremos cómo indexar una serie haciendo uso de ambas cantidades. Adicionalmente, profundizaremos en la manipulación de *strings*, fechas, tiempos y categorías mediante los accesorios `.str`, `.dt` y `.cat`, respectivamente.
 :::
 
 ::: {.class-keywords}
@@ -35,16 +35,22 @@ En esta tercera y última parte dedicada a las series de <strong><font color='da
 [Datos categóricos]{.class-keyword}
 :::
 
+::: {.callout-note}
+## Sobre las fuentes de las clases de <font color='darkmagenta'>Pandas</font>
+
+Esta clase forma parte de una serie inspirada en el libro *Effective Pandas 2: Opinionated Patterns for Data Manipulation*, de Matt Harrison (2024), al que damos todo el crédito. El recorrido por <strong><font color='darkmagenta'>Pandas</font></strong> sigue la misma estructura del libro y adopta su filosofía de trabajo, en particular el encadenamiento de métodos, la elección cuidadosa de tipos de datos y la preferencia por operaciones vectorizadas por sobre los ciclos. Lo que aportamos es una versión en torno a ejemplos mineros: Leyes, tonelajes, señales de molienda, ciclos de acarreo y registros de mantenimiento. Recomendamos su lectura a quien quiera profundizar. La referencia completa está disponible en la [bibliografía](/bibliografia/) del blog.
+:::
+
 ## Introducción
 
-En la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/) trabajamos con series desde una perspectiva operativa: Convertimos tipos, transformamos valores con `apply()`, `where()` y `case_when()`, tratamos registros vacíos, interpolamos, acotamos, ordenamos y usamos el índice para renombrar, resetear, muestrear y filtrar. En el camino, varias herramientas aparecieron de manera somera, casi como invitadas de paso:
+En la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/) estudiamos distintas alternativas para modificar los valores de una serie, ya sea convirtiendo su tipo de dato o haciendo uso de métodos tales como `apply()`, `where()` y `case_when()`. Estudiamos también cómo tratar los registros vacíos, interpolar, acotar y ordenar los valores de una serie, además de renombrar sus etiquetas, reiniciar su índice, muestrear y filtrar sus registros. A fin de resolver algunos de los ejemplos propuestos, hicimos uso de una serie de herramientas en las cuales aún no hemos profundizado:
 
 - En la [introducción rápida a <strong><font color='darkmagenta'>Pandas</font></strong>](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/introduccion-rapida-a-pandas/) y en la segunda parte usamos `str.strip()`, `str.lower()` y `str.replace()` para normalizar etiquetas, sin detenernos a estudiar el accesor `.str` como tal.
 - En la entrada sobre [tipos de datos](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/tipos-de-datos-en-pandas/) presentamos los tipos `datetime64`, el valor centinela `NaT` y el `Unix epoch`, y prometimos que más adelante profundizaríamos en selecciones temporales. También vimos que <strong><font color='darkmagenta'>Pandas</font></strong> admite zonas horarias mediante `DatetimeTZDtype`, pero nunca las usamos.
 - En la segunda parte convertimos una columna de fechas en el índice de una tabla, usamos `pd.cut()` para construir categorías ordenadas y revisamos tres atributos del accesor `.cat`: `categories`, `codes` y `ordered`.
-- Nunca hemos trabajado con un índice de más de un nivel.
+- En todos estos casos utilizamos índices de un solo nivel, aun cuando, como veremos a continuación, podemos requerir de más de una etiqueta para identificar un registro.
 
-Esta entrada es el lugar donde todas esas promesas se cumplen. Ahora vamos con todo: Estudiaremos los índices jerárquicos, la manipulación vectorizada de texto (incluyendo expresiones regulares y algunas optimizaciones con <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Numba</font></strong>), la teoría y la práctica de las fechas con zonas horarias, las series de tiempo propiamente tales y, finalmente, los datos categóricos y su accesor `.cat`.
+Comenzaremos por estudiar este último caso. Luego, retomaremos las operaciones sobre *strings* e introduciremos el uso de expresiones regulares. A propósito de estas operaciones, compararemos los tiempos de ejecución de distintas implementaciones haciendo uso de <strong><font color='darkmagenta'>Pandas</font></strong>, <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Numba</font></strong>. Finalmente, estudiaremos la manipulación de fechas y tiempos, el efecto de la zona horaria sobre la indexación de una serie de tiempo y las operaciones que podemos realizar sobre una serie categórica mediante el accesor `.cat`.
 
 ::: {.callout-important}
 ## Un comentario sobre gráficos y visualización
@@ -123,7 +129,7 @@ Ojo, esta función es estrictamente pedagógica. Más adelante, en entradas post
 
 ## Indexación jerárquica de series
 
-Hasta ahora, cada valor de nuestras series ha estado asociado a una única etiqueta: Un día, un pilar, un número de registro. Sin embargo, en la práctica, muchas mediciones quedan identificadas por **varias etiquetas a la vez**. El tonelaje enviado a chancado, por ejemplo, no se registra sólo por fecha: También importa de qué mina proviene, de qué fase de explotación (o *pushback*) se extrajo y qué pala lo cargó. Dicho de otra forma, la etiqueta natural de cada valor no es un escalar, sino una **tupla** de etiquetas.
+Consideremos nuevamente el tonelaje mensual enviado a chancado. Supongamos que durante enero las minas `A` y `B` enviaron mineral al chancador. Al seleccionar enero en nuestra serie nos interesaría recuperar ambos tonelajes, mientras que, al seleccionar la mina `A`, probablemente nos interese recuperar todos sus envíos mensuales. ¿Cómo construimos un índice que nos permita efectuar ambas operaciones? Podemos asociar a cada tonelaje una **tupla** cuyos elementos sean la mina y el mes correspondiente. Dependiendo del grado de detalle con que se hayan registrado los envíos, podríamos adicionar a dicha tupla la fase de explotación (o *pushback*) e incluso la pala que cargó el mineral.
 
 <strong><font color='darkmagenta'>Pandas</font></strong> representa esta situación mediante un **índice jerárquico** o **índice múltiple**, implementado en la clase `MultiIndex`. Un `MultiIndex` es un índice cuyas etiquetas son tuplas, organizadas en **niveles**: El primer elemento de cada tupla pertenece al primer nivel, el segundo elemento al segundo nivel, y así sucesivamente. La palabra *jerárquico* alude a que, habitualmente, los niveles se ordenan desde el más general hasta el más específico, como una mina que contiene fases y una fase que contiene días de extracción.
 
@@ -170,7 +176,7 @@ print(daily_tonnage_kt.index.codes)
 
 - `nlevels` indica el número de niveles del índice.
 - `names` contiene el nombre de cada nivel. Nombrar los niveles no es obligatorio, pero es una práctica muy recomendable, porque nos permite referirnos a ellos por nombre en lugar de por posición.
-- `levels` contiene, para cada nivel, los **valores únicos** que puede tomar, ordenados.
+- `levels` contiene, para cada nivel, los valores únicos que puede tomar, ordenados.
 - `codes` contiene, para cada nivel, un arreglo de enteros que indica qué valor de `levels` corresponde a cada fila. Por ejemplo, los códigos del segundo nivel, `[0, 1, 0, 2]`, indican que las filas corresponden a `Fase 1`, `Fase 2`, `Fase 1` y `Fase 3`, respectivamente.
 
 Esta representación mediante niveles y códigos es la misma idea que encontramos en los datos categóricos de la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/): En lugar de repetir textos en cada fila, <strong><font color='darkmagenta'>Pandas</font></strong> guarda una pequeña tabla de valores únicos y referencia cada fila mediante enteros. Volveremos sobre esta coincidencia en la última sección.
@@ -188,7 +194,7 @@ pd.MultiIndex.from_arrays(
 )
 ```
 
-La segunda es `pd.MultiIndex.from_product()`, que construye **todas las combinaciones** posibles entre los valores de cada nivel, es decir, su producto cartesiano. Es muy útil cuando la estructura es completa, como ocurre con los turnos de cada día de una semana:
+La segunda es `pd.MultiIndex.from_product()`, que construye todas las combinaciones posibles entre los valores de cada nivel, es decir, su producto cartesiano. Es muy útil cuando la estructura es completa, como ocurre con los turnos de cada día de una semana:
 
 ```{python}
 # Construimos todas las combinaciones entre días y turnos.
@@ -243,9 +249,9 @@ print(tonnage_kt.index.names)
 print([len(level_i) for level_i in tonnage_kt.index.levels])
 ```
 
-La mina tiene 4 valores posibles, la fase tiene 37 y la fecha tiene 1658. Notemos que, si combináramos todos esos valores, obtendríamos 4 $\times$ 37 $\times$ 1658 = 245384 etiquetas posibles, mientras que la serie sólo tiene 14537 registros. Esto significa que el índice es **disperso**: No todas las combinaciones existen. La `Fase A-002`, por ejemplo, sólo pertenece a la `Mina A`.
+La mina tiene 4 valores posibles, la fase tiene 37 y la fecha tiene 1658. Notemos que, si combináramos todos esos valores, obtendríamos 4 $\times$ 37 $\times$ 1658 = 245384 etiquetas posibles, mientras que la serie sólo tiene 14537 registros. Esto significa que el índice es disperso: No todas las combinaciones existen. La `Fase A-002`, por ejemplo, sólo pertenece a la `Mina A`.
 
-Una segunda observación importante es que las etiquetas **no son únicas**:
+Una segunda observación importante es que las etiquetas no son únicas:
 
 ```{python}
 # Verificamos si las etiquetas del índice son únicas.
@@ -255,7 +261,7 @@ print(tonnage_kt.index.is_unique)
 print(tonnage_kt.index.duplicated().sum())
 ```
 
-Una misma mina, fase y fecha puede aparecer varias veces porque, durante un día, se envía mineral desde distintas tronaduras y con distintas palas. Esto no es un error: Simplemente refleja que el índice que elegimos no identifica de manera única a cada registro. Si quisiéramos una etiqueta única, tendríamos que **agregar** los registros repetidos, por ejemplo sumando el tonelaje de cada mina, fase y día. Para ello usamos el método `groupby()` con el argumento `level`, que indica que los grupos se forman a partir de niveles del índice:
+Una misma mina, fase y fecha puede aparecer varias veces porque, durante un día, se envía mineral desde distintas tronaduras y con distintas palas. Esto no es un error: Simplemente refleja que el índice que elegimos no identifica de manera única a cada registro. Si quisiéramos una etiqueta única, tendríamos que agregar los registros repetidos, por ejemplo sumando el tonelaje de cada mina, fase y día. Para ello usamos el método `groupby()` con el argumento `level`, que indica que los grupos se forman a partir de niveles del índice:
 
 ```{python}
 # Sumamos el tonelaje de los registros que comparten mina, fase y fecha.
@@ -275,12 +281,12 @@ La serie `daily_tonnage_kt` tiene 8644 registros, uno por cada combinación exis
 ::: {.callout-note}
 ## El índice resultante queda ordenado
 
-Un efecto colateral de `groupby()` es que el índice resultante queda **ordenado** según los niveles de agrupación. Esto será importante en la siguiente subsección, porque varias operaciones de selección sobre un `MultiIndex` exigen un índice ordenado.
+Un efecto colateral de `groupby()` es que el índice resultante queda ordenado según los niveles de agrupación. Esto será importante en la siguiente subsección, porque varias operaciones de selección sobre un `MultiIndex` exigen un índice ordenado.
 :::
 
 ### Selección en índices jerárquicos
 
-La selección mediante `.loc[]` funciona de manera natural con un `MultiIndex`, con una regla adicional: Podemos seleccionar entregando sólo **los primeros niveles** de la etiqueta. Si entregamos una etiqueta del primer nivel, obtenemos todos los registros que la comparten, y ese nivel **desaparece** del resultado, porque ya no aporta información:
+La selección mediante `.loc[]` funciona de manera natural con un `MultiIndex`, con una regla adicional: Podemos seleccionar entregando sólo los primeros niveles de la etiqueta. Si entregamos una etiqueta del primer nivel, obtenemos todos los registros que la comparten, y ese nivel desaparece del resultado, porque ya no aporta información:
 
 ```{python}
 # Seleccionamos todos los registros de la Mina D.
@@ -307,7 +313,7 @@ Notemos que entregamos la fecha como el texto `"2020-01-07"`: <strong><font colo
 
 #### El problema del orden
 
-Los rangos (o *slices*) sobre un `MultiIndex` requieren que el índice esté ordenado lexicográficamente, es decir, primero por el primer nivel, luego por el segundo dentro de cada valor del primero, y así sucesivamente. La serie original `tonnage_kt` **no** está ordenada, porque conserva el orden en que los registros aparecen en el archivo:
+Los rangos (o *slices*) sobre un `MultiIndex` requieren que el índice esté ordenado lexicográficamente, es decir, primero por el primer nivel, luego por el segundo dentro de cada valor del primero, y así sucesivamente. La serie original `tonnage_kt` no está ordenada, porque conserva el orden en que los registros aparecen en el archivo:
 
 ```{python}
 # Verificamos si el índice de la serie original está ordenado.
@@ -346,7 +352,7 @@ Ordenar un índice jerárquico tiene un costo, pero lo pagamos una sola vez. Ade
 
 #### Selecciones en niveles internos con `pd.IndexSlice`
 
-¿Qué ocurre si queremos seleccionar según un nivel **interno**, sin fijar los niveles anteriores? Por ejemplo, todos los registros de la `Fase A-002` durante la primera semana de enero de 2020, sin importar la mina. Para esto, `.loc[]` acepta una tupla con un selector por nivel, donde `slice(None)` significa “todos los valores de este nivel”. Como escribir `slice(None)` es engorroso, <strong><font color='darkmagenta'>Pandas</font></strong> ofrece el objeto `pd.IndexSlice`, que permite usar la sintaxis habitual de los rangos con dos puntos:
+¿Qué ocurre si queremos seleccionar según un nivel interno, sin fijar los niveles anteriores? Por ejemplo, todos los registros de la `Fase A-002` durante la primera semana de enero de 2020, sin importar la mina. Para esto, `.loc[]` acepta una tupla con un selector por nivel, donde `slice(None)` significa “todos los valores de este nivel”. Como escribir `slice(None)` es engorroso, <strong><font color='darkmagenta'>Pandas</font></strong> ofrece el objeto `pd.IndexSlice`, que permite usar la sintaxis habitual de los rangos con dos puntos:
 
 ```{python}
 # Creamos un atajo para construir selectores por nivel.
@@ -359,7 +365,7 @@ idx = pd.IndexSlice
 )
 ```
 
-Dentro de `idx[...]`, cada posición corresponde a un nivel: `:` en el primer nivel significa “cualquier mina”, `"Fase A-002"` fija el segundo nivel y `"2020-01-01":"2020-01-07"` define un rango en el tercero. A diferencia de la selección con una sola etiqueta, este tipo de selección **conserva todos los niveles**, porque podría haber varios valores en cada uno.
+Dentro de `idx[...]`, cada posición corresponde a un nivel: `:` en el primer nivel significa “cualquier mina”, `"Fase A-002"` fija el segundo nivel y `"2020-01-01":"2020-01-07"` define un rango en el tercero. A diferencia de la selección con una sola etiqueta, este tipo de selección conserva todos los niveles, porque podría haber varios valores en cada uno.
 
 También podemos entregar listas de etiquetas en cualquier nivel:
 
@@ -373,7 +379,7 @@ También podemos entregar listas de etiquetas en cualquier nivel:
 
 #### Secciones transversales con `xs()`
 
-El método `xs()`, abreviatura de *cross-section* (sección transversal), ofrece una alternativa más legible para seleccionar según el valor de **un nivel cualquiera**, identificado por su nombre:
+El método `xs()`, abreviatura de *cross-section* (sección transversal), ofrece una alternativa más legible para seleccionar según el valor de un nivel cualquiera, identificado por su nombre:
 
 ```{python}
 # Seleccionamos una sección transversal: Todos los registros de un día.
@@ -414,7 +420,7 @@ Aquí usamos por primera vez el accesor `.str` sobre un índice, con el método 
 ::: {.callout-warning}
 ## Niveles fantasma
 
-Cuando seleccionamos un subconjunto de un `MultiIndex`, el atributo `levels` del resultado **conserva todos los valores originales**, incluso aquellos que ya no aparecen en ninguna fila. Por ejemplo, si seleccionamos sólo la `Mina D` conservando el nivel `mine`, `levels` sigue informando las cuatro minas:
+Cuando seleccionamos un subconjunto de un `MultiIndex`, el atributo `levels` del resultado conserva todos los valores originales, incluso aquellos que ya no aparecen en ninguna fila. Por ejemplo, si seleccionamos sólo la `Mina D` conservando el nivel `mine`, `levels` sigue informando las cuatro minas:
 
 ```{python}
 # Seleccionamos la Mina D conservando el nivel de la mina.
@@ -470,7 +476,7 @@ El método `droplevel()`, por su parte, es útil cuando un nivel queda constante
 ::: {.callout-note}
 ## ¿Y `unstack()`?
 
-Existe un método muy popular para reorganizar un índice jerárquico: `unstack()`, que *pivotea* un nivel del índice y lo convierte en columnas. El resultado, por lo tanto, ya no es una serie sino un DataFrame. Lo estudiaremos cuando trabajemos con DataFrames, junto con su operación inversa, `stack()`. Por ahora, notemos que una serie con un índice de dos niveles y un DataFrame son, en cierto sentido, **dos representaciones de la misma información**: La serie la guarda en formato *largo* y el DataFrame en formato *ancho*.
+Existe un método muy popular para reorganizar un índice jerárquico: `unstack()`, que *pivotea* un nivel del índice y lo convierte en columnas. El resultado, por lo tanto, ya no es una serie sino un DataFrame. Lo estudiaremos cuando trabajemos con DataFrames, junto con su operación inversa, `stack()`. Por ahora, notemos que una serie con un índice de dos niveles y un DataFrame son, en cierto sentido, dos representaciones de la misma información: La serie la guarda en formato *largo* y el DataFrame en formato *ancho*.
 :::
 
 ### Agregaciones por nivel
@@ -577,7 +583,7 @@ fig.grid(alpha=0.3)
 
 La @fig-tonelaje-mensual-multiindex-directo es técnicamente correcta, pero analíticamente inútil. El eje horizontal ya no es un eje temporal: Es una sucesión de tuplas, donde todos los meses de la `Mina A` aparecen primero, seguidos por los de la `Mina B`, y así sucesivamente. Las caídas abruptas que vemos no son caídas de producción, sino los saltos de una mina a otra.
 
-Para obtener un gráfico útil necesitamos que cada mina sea **una línea distinta** sobre un mismo eje temporal. Con series, la forma natural de hacerlo es recorrer los valores del nivel `mine`, extraer la sección transversal de cada uno con `xs()` y dibujarla sobre el mismo gráfico mediante el argumento `ax`, como hicimos en la entrada anterior. Primero obtenemos las minas presentes:
+Para obtener un gráfico útil necesitamos que cada mina sea una línea distinta sobre un mismo eje temporal. Con series, la forma natural de hacerlo es recorrer los valores del nivel `mine`, extraer la sección transversal de cada uno con `xs()` y dibujarla sobre el mismo gráfico mediante el argumento `ax`, como hicimos en la entrada anterior. Primero obtenemos las minas presentes:
 
 ```{python}
 # Obtenemos las minas efectivamente presentes en la serie.
@@ -631,7 +637,7 @@ fig.grid(alpha=0.3)
 
 En el bucle, la variable `fig` comienza valiendo `None`. En la primera iteración, `plot()` recibe `ax=None` y crea un gráfico nuevo, que guardamos en `fig`. En las iteraciones siguientes, `ax=fig` le indica a <strong><font color='darkmagenta'>Pandas</font></strong> que dibuje sobre ese mismo gráfico. El argumento `label` asigna a cada línea el nombre de su mina, que luego aparece en la leyenda creada con `legend()`.
 
-La @fig-tonelaje-mensual-por-mina sí permite comparar: La `Mina A` sostiene la alimentación durante todo el período, con entre 3 y 5 Mt mensuales, la `Mina B` parte con cerca de 2 Mt mensuales y decae hasta niveles muy bajos durante 2019, y la `Mina D` se incorpora a fines de 2019 con un aporte pequeño y creciente. La `Mina C`, con un único día de envíos de tonelaje nulo, aparece como un punto aislado en octubre de 2017. Ojo: Las líneas unen meses consecutivos **con registros**, de modo que, si una mina no envió mineral durante algún mes, la línea pasa por encima de ese vacío sin mostrarlo. Veremos cómo hacer explícitos esos vacíos cuando estudiemos el remuestreo.
+La @fig-tonelaje-mensual-por-mina sí permite comparar: La `Mina A` sostiene la alimentación durante todo el período, con entre 3 y 5 Mt mensuales, la `Mina B` parte con cerca de 2 Mt mensuales y decae hasta niveles muy bajos durante 2019, y la `Mina D` se incorpora a fines de 2019 con un aporte pequeño y creciente. La `Mina C`, con un único día de envíos de tonelaje nulo, aparece como un punto aislado en octubre de 2017. Ojo: Las líneas unen meses consecutivos con registros, de modo que, si una mina no envió mineral durante algún mes, la línea pasa por encima de ese vacío sin mostrarlo. Veremos cómo hacer explícitos esos vacíos cuando estudiemos el remuestreo.
 
 Una segunda alternativa, útil para gráficos de barras, consiste en **aplanar** el índice, convirtiendo cada tupla en un texto. El método `map()` de un índice aplica una función a cada etiqueta, y la función `" – ".join` une los elementos de cada tupla con un separador. Construyamos el tonelaje total de las ocho combinaciones de mina y fase más importantes, con su índice aplanado:
 
@@ -682,13 +688,13 @@ fig.grid(alpha=0.3, axis="x")
 
 La @fig-tonelaje-por-fase-indice-aplanado confirma lo que vimos con `nlargest()`: La `Fase A-002` concentra por lejos el mayor tonelaje, seguida por todo el mineral de la `Mina B`. El aplanado es una buena opción para gráficos de barras, pero no para gráficos temporales, porque convierte las fechas en texto y pierde su orden y su espaciamiento natural.
 
-Ambas alternativas comparten la misma idea: **Un gráfico necesita que decidamos qué nivel va en el eje horizontal y qué nivel distingue las series**. El índice jerárquico no toma esa decisión por nosotros. ◼︎
+Notemos la diferencia entre ambos gráficos. En la @fig-tonelaje-mensual-por-mina, al fijar la mina mediante `xs()` nos quedamos con una serie cuyo índice contiene los meses en que ésta registró envíos. En la @fig-tonelaje-por-fase-indice-aplanado, cada barra corresponde a una combinación de mina y fase. En ambos casos utilizamos la información contenida en las tuplas del índice, aun cuando sólo en el gráfico de barras nos resultó conveniente utilizar la tupla completa como etiqueta del eje horizontal. ◼︎
 
 ## Manipulación de strings
 
-En minería, gran parte de la información que llega a nuestras manos no son números, sino textos: Identificadores de equipos (`Pala 005`, `CAEX 312`), nombres de fases y stocks, códigos de tronaduras, destinos de acarreo, comentarios de turno, descripciones de fallas o nombres de litologías. Estos textos, que en programación llamamos ***strings*** (cadenas de caracteres), rara vez vienen limpios: Tienen espacios de más, mayúsculas inconsistentes, códigos que mezclan letras y números, y valores que *parecen* números pero están guardados como texto.
+Supongamos que en un registro de carguío identificamos una pala mediante el *string* `Pala 005`. Si nos interesa contabilizar los carguíos efectuados por dicha pala, ¿qué ocurrirá si en algunos registros ésta figura como `PALA 005` o si, al digitar su nombre, adicionamos un espacio al final del mismo? Para efectos del conteo tendremos tres identificadores distintos asociados a un mismo equipo. Algo similar ocurre con los nombres de fases, stocks, destinos de acarreo y litologías. En otros casos, como ocurre con los códigos de tronaduras, los identificadores de camiones (`CAEX 312`) o las descripciones de fallas registradas durante un turno, nos interesará extraer sólo una parte de la cadena de caracteres.
 
-En esta sección estudiaremos cómo representa <strong><font color='darkmagenta'>Pandas</font></strong> los textos y cómo manipularlos de manera vectorizada mediante el accesor `.str`. Al final, revisaremos qué hacer cuando el rendimiento de estas operaciones se vuelve un problema, y para ello presentaremos una librería nueva en el blog: <strong><font color='darkmagenta'>Numba</font></strong>.
+En la introducción a <strong><font color='darkmagenta'>Pandas</font></strong> resolvimos parte de este problema haciendo uso de los métodos `str.strip()` y `str.lower()`. Estudiaremos ahora cómo se almacenan los *strings* en una serie, cómo operar sobre éstos mediante el accesor `.str` y cómo proceder cuando una cantidad numérica se ha almacenado como texto. Hacia el final de esta sección introduciremos una librería que hasta ahora no habíamos utilizado en el blog, <strong><font color='darkmagenta'>Numba</font></strong>, a fin de comparar distintas alternativas de implementación de una misma operación.
 
 ### Strings, objetos y categorías
 
@@ -758,12 +764,12 @@ pd.Series(
 ).round(4)
 ```
 
-Las tres series tienen razones de cardinalidad muy bajas, menores al 5%: Son candidatas naturales a categorías. Un campo de comentarios libres, en cambio, tendría una razón cercana a 1, y convertirlo a categoría no ahorraría nada. Pero, como insistimos en la entrada anterior, la cardinalidad no es el único criterio: También importa el **significado**. Una pala es una entidad de un conjunto conocido y acotado; un comentario de turno no lo es. Estudiaremos las categorías a fondo en la última sección. En ésta nos concentraremos en el texto como texto.
+Las tres series tienen razones de cardinalidad muy bajas, menores al 5%: Son candidatas naturales a categorías. Un campo de comentarios libres, en cambio, tendría una razón cercana a 1, y convertirlo a categoría no ahorraría nada. Pero, como insistimos en la entrada anterior, la cardinalidad no es el único criterio: También importa el significado. Una pala es una entidad de un conjunto conocido y acotado; un comentario de turno no lo es. Estudiaremos las categorías a fondo en la última sección. En ésta nos concentraremos en el texto como texto.
 
 ::: {.callout-warning}
 ## El peligro de `object`
 
-El tipo `object` no garantiza que todos los elementos sean textos. Si una serie `object` contiene un número por error, las operaciones de texto lo transforman silenciosamente en `NaN`:
+Recordemos que una serie de tipo `object` puede contener objetos de distintos tipos. Consideremos, por ejemplo, la siguiente serie, en la cual hemos intercalado un número entre los *strings*:
 
 ```{python}
 # Construimos una serie object que mezcla textos, un número y un valor nulo.
@@ -773,7 +779,7 @@ mixed_codes = pd.Series(["Pala 005", 5, None], dtype="object")
 mixed_codes.str.upper()
 ```
 
-El número `5` no produjo un error, sino un `NaN`, y el valor nulo original se conservó como `None`. Un error silencioso como éste puede pasar inadvertido en un flujo de datos largo. Con el tipo `str`, en cambio, todos los elementos son textos o `NaN` por construcción. Por eso, salvo una razón específica, conviene trabajar con el tipo `str`.
+Notemos que obtuvimos un `NaN` en la posición que ocupaba el entero `5`, mientras que el `None` que ya teníamos en la serie se conservó como tal. Si sólo hubiésemos revisado la cantidad de registros vacíos después de aplicar el método, difícilmente habríamos advertido a qué se debía el incremento. De ahí la conveniencia de utilizar el tipo `str` cuando trabajamos exclusivamente con textos y `NaN`.
 :::
 
 ### El accesor `.str`
@@ -786,7 +792,7 @@ Los métodos del accesor `.str` comparten tres propiedades:
 2. **Propagan los `NaN`:** Si un elemento es `NaN`, el resultado en esa posición también lo es, en lugar de producir un error.
 3. **Conservan el índice:** El resultado es una serie con el mismo índice que la original, de modo que sigue alineada con el resto de nuestros datos.
 
-Muchos de estos métodos llevan el mismo nombre que los métodos de los *strings* de Python, como `lower()`, `split()` o `replace()`, y se comportan de manera análoga. Comencemos con las operaciones más simples: Largo, mayúsculas y minúsculas, y espacios.
+Varios de estos métodos poseen el mismo nombre y se comportan de manera análoga a los métodos de los *strings* de Python, como ocurre con `lower()`, `split()` y `replace()`. Comencemos por revisar el largo de las cadenas de caracteres, el uso de mayúsculas y minúsculas y el tratamiento de los espacios:
 
 ```{python}
 # Construimos una serie con destinos de acarreo escritos de manera inconsistente.
@@ -859,7 +865,7 @@ Como los identificadores tienen ocho caracteres, la posición `20` no existe y `
 
 #### Relleno y alineación
 
-En la dirección opuesta, a veces necesitamos **completar** textos hasta un largo fijo. Es muy común con códigos numéricos que perdieron sus ceros a la izquierda al pasar por una planilla, como una pala `5` que debería ser `005`. El método `str.zfill()` rellena con ceros a la izquierda, y `str.pad()` permite elegir el carácter, el largo y el lado del relleno:
+En la dirección opuesta, a veces necesitamos completar textos hasta un largo fijo. Es muy común con códigos numéricos que perdieron sus ceros a la izquierda al pasar por una planilla, como una pala `5` que debería ser `005`. El método `str.zfill()` rellena con ceros a la izquierda, y `str.pad()` permite elegir el carácter, el largo y el lado del relleno:
 
 ```{python}
 # Construimos números de palas que perdieron sus ceros a la izquierda.
@@ -901,7 +907,7 @@ pushback_is_mine = pushback_names.eq(pushback_names.index)
 )
 ```
 
-El método `eq()` compara cada valor con el elemento correspondiente del índice, y la suma por mina confirma que los 1874 registros pertenecen a las minas `B`, `C` y `D`: Ninguno de sus registros informa la fase de extracción. Éste es un hallazgo importante sobre la **calidad del dato**: Si quisiéramos analizar el desempeño por fase, sólo podríamos hacerlo para la `Mina A`. El texto `Mina B` en el campo `pushback` no es una fase llamada “Mina B”, sino la forma en que el sistema de origen indica que la fase no está disponible.
+El método `eq()` compara cada valor con el elemento correspondiente del índice, y la suma por mina confirma que los 1874 registros pertenecen a las minas `B`, `C` y `D`: Ninguno de sus registros informa la fase de extracción. Éste es un hallazgo importante sobre la calidad del dato: Si quisiéramos analizar el desempeño por fase, sólo podríamos hacerlo para la `Mina A`. El texto `Mina B` en el campo `pushback` no es una fase llamada “Mina B”, sino la forma en que el sistema de origen indica que la fase no está disponible.
 
 Con esta información podemos construir una clasificación del origen de cada registro. Usaremos el método `case_when()`, que conocimos en la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/), partiendo de una serie con el valor por defecto `"sin fase"`:
 
@@ -922,12 +928,14 @@ origin_type.value_counts()
 
 #### Búsqueda de subcadenas con `str.contains()`
 
-El método `str.contains()` evalúa si cada texto **contiene** un patrón en cualquier posición. Es el método de búsqueda más versátil, y tiene cuatro argumentos que conviene conocer:
+El método `str.contains()` evalúa si cada texto contiene un patrón en cualquier posición. Es el método de búsqueda más versátil, y tiene cuatro argumentos que conviene conocer:
 
 - `pat`: El patrón a buscar.
 - `case`: Si es `False`, la búsqueda ignora mayúsculas y minúsculas.
 - `regex`: Si es `True` (el valor por defecto), el patrón se interpreta como una expresión regular. Si es `False`, se busca literalmente.
-- `na`: El valor que debe asignarse a los `NaN` en el resultado. Por defecto se propaga el `NaN`, lo que impide usar el resultado directamente como máscara.
+- `na`: Valor que asignaremos en el resultado a los registros vacíos. El valor por defecto depende del tipo de dato de la serie.
+
+Busquemos los destinos que contienen la palabra “botadero”, independientemente del uso de mayúsculas y minúsculas. Imputaremos `na=False` a fin de excluir de la selección los registros vacíos:
 
 ```{python}
 # Buscamos destinos que contengan "botadero", sin distinguir mayúsculas.
@@ -938,7 +946,7 @@ El argumento `na=False` hace que el `NaN` se evalúe como `False`, de modo que l
 
 #### Expresiones regulares
 
-Hasta ahora hemos buscado textos fijos. Sin embargo, muchas búsquedas reales se expresan como **patrones**: “Un texto que termina en tres dígitos”, “una fase de la mina A con número mayor que 5” o “cualquier secuencia de espacios”. Para describir patrones existe un lenguaje especializado llamado **expresiones regulares** (del inglés *regular expressions*, o *regex*). Una expresión regular es un texto en el que ciertos caracteres tienen un significado especial. Los elementos más utilizados se resumen en la @tbl-elementos-regex.
+Hasta ahora hemos buscado textos fijos. Sin embargo, muchas búsquedas reales se expresan como patrones: “Un texto que termina en tres dígitos”, “una fase de la mina A con número mayor que 5” o “cualquier secuencia de espacios”. Para describir patrones existe un lenguaje especializado llamado expresiones regulares (del inglés *regular expressions*, o *regex*). Una expresión regular es un texto en el que ciertos caracteres tienen un significado especial. Los elementos más utilizados se resumen en la @tbl-elementos-regex.
 
 | Elemento | Significado | Ejemplo | Coincide con |
 |:---|:---|:---|:---|
@@ -973,10 +981,10 @@ El patrón `^Fase A-00[3-9]$` exige que el texto comience con `Fase A-00`, conti
 
 #### Coincidencias al inicio y coincidencias completas
 
-Además de `str.contains()`, existen dos métodos que restringen **dónde** debe encontrarse el patrón:
+Además de `str.contains()`, existen dos métodos que restringen dónde debe encontrarse el patrón:
 
-- `str.match()`: El patrón debe coincidir desde el **inicio** del texto, aunque el texto puede continuar después.
-- `str.fullmatch()`: El patrón debe coincidir con el texto **completo**.
+- `str.match()`: El patrón debe coincidir desde el inicio del texto, aunque el texto puede continuar después.
+- `str.fullmatch()`: El patrón debe coincidir con el texto completo.
 
 La diferencia es sutil pero importante cuando validamos formatos:
 
@@ -990,7 +998,7 @@ print(candidate_codes.str.match(r"Pala \d{3}").tolist())
 print(candidate_codes.str.fullmatch(r"Pala \d{3}").tolist())
 ```
 
-Cada línea muestra el resultado de evaluar los cinco códigos candidatos con `str.contains()`, `str.match()` y `str.fullmatch()`, respectivamente. Sólo `str.fullmatch()` acepta exclusivamente el formato correcto: `str.contains()` acepta `Pala 0051` y `Ex-Pala 005` porque contienen el patrón en alguna parte, y `str.match()` acepta `Pala 0051` porque comienza con el patrón. Para **validar** que un campo cumple un formato, `str.fullmatch()` es casi siempre la opción correcta. Verifiquemos que todos los identificadores de palas del archivo cumplen su formato:
+Cada línea muestra el resultado de evaluar los cinco códigos candidatos con `str.contains()`, `str.match()` y `str.fullmatch()`, respectivamente. Sólo `str.fullmatch()` acepta exclusivamente el formato correcto: `str.contains()` acepta `Pala 0051` y `Ex-Pala 005` porque contienen el patrón en alguna parte, y `str.match()` acepta `Pala 0051` porque comienza con el patrón. Para validar que un campo cumple un formato, `str.fullmatch()` es casi siempre la opción correcta. Verifiquemos que todos los identificadores de palas del archivo cumplen su formato:
 
 ```{python}
 # Validamos que todos los identificadores de palas tengan el formato esperado.
@@ -1039,7 +1047,7 @@ Los dígitos extraídos siguen siendo texto. Para operar con ellos como números
 pushback_numbers.astype("Int16").describe()
 ```
 
-Los grupos de captura también pueden tener **nombre**, con la sintaxis `(?P<nombre>...)`. En una serie, el nombre del grupo se convierte en el nombre de la serie resultante:
+Los grupos de captura también pueden tener nombre, con la sintaxis `(?P<nombre>...)`. En una serie, el nombre del grupo se convierte en el nombre de la serie resultante:
 
 ```{python}
 # Extraemos el tipo de origen mediante un grupo con nombre.
@@ -1056,12 +1064,12 @@ Los grupos de captura también pueden tener **nombre**, con la sintaxis `(?P<nom
 ::: {.callout-note}
 ## ¿Y si necesito todas las coincidencias?
 
-`str.extract()` retorna sólo la **primera** coincidencia de cada texto. Para obtener todas, existe `str.extractall()`, que retorna un DataFrame con un índice jerárquico: Los niveles del índice original más un nivel adicional que numera las coincidencias. Si sólo necesitamos la lista de coincidencias como valores de una serie, `str.findall()` retorna, para cada elemento, una lista con todas las coincidencias del patrón.
+`str.extract()` retorna sólo la primera coincidencia de cada texto. Para obtener todas, existe `str.extractall()`, que retorna un DataFrame con un índice jerárquico: Los niveles del índice original más un nivel adicional que numera las coincidencias. Si sólo necesitamos la lista de coincidencias como valores de una serie, `str.findall()` retorna, para cada elemento, una lista con todas las coincidencias del patrón.
 :::
 
 ### Divisiones y concatenaciones
 
-Muchos textos tienen una estructura con **separadores**: Un espacio entre el tipo de equipo y su número, un guion entre la mina y la fase, un punto y coma entre varios códigos de demora registrados en un mismo turno. El método `str.split()` divide cada texto según un separador y retorna, para cada elemento, una **lista** de fragmentos:
+Muchos textos tienen una estructura con separadores: Un espacio entre el tipo de equipo y su número, un guion entre la mina y la fase, un punto y coma entre varios códigos de demora registrados en un mismo turno. El método `str.split()` divide cada texto según un separador y retorna, para cada elemento, una lista de fragmentos:
 
 ```{python}
 # Dividimos el nombre de cada fase o stock en sus palabras.
@@ -1094,7 +1102,7 @@ El método `str.partition()` divide cada texto en exactamente tres partes: Lo an
 
 #### Listas que se convierten en filas con `explode()`
 
-Un caso muy frecuente en registros operacionales es que un mismo campo contenga **varios** valores separados por un carácter. Por ejemplo, un registro de turnos donde los operadores anotan todos los códigos de demora ocurridos durante el turno, separados por punto y coma:
+Un caso muy frecuente en registros operacionales es que un mismo campo contenga varios valores separados por un carácter. Por ejemplo, un registro de turnos donde los operadores anotan todos los códigos de demora ocurridos durante el turno, separados por punto y coma:
 
 ```{python}
 # Construimos un registro de códigos de demora por turno.
@@ -1122,7 +1130,7 @@ delay_codes_by_shift = pd.Series(
 delay_codes_by_shift
 ```
 
-Para contar cuántas veces ocurrió cada demora, primero dividimos cada texto en una lista de códigos y luego aplicamos el método `explode()`, que convierte cada elemento de una lista en una **fila distinta**, repitiendo la etiqueta del índice:
+Para contar cuántas veces ocurrió cada demora, primero dividimos cada texto en una lista de códigos y luego aplicamos el método `explode()`, que convierte cada elemento de una lista en una fila distinta, repitiendo la etiqueta del índice:
 
 ```{python}
 # Convertimos cada código de demora en una fila propia.
@@ -1146,7 +1154,7 @@ El código `D07` es el más frecuente: Aparece en tres de los cinco turnos. Esta
 
 #### Concatenaciones
 
-La operación inversa a dividir es concatenar. Ya vimos que el operador `+` concatena textos elemento a elemento. El método `str.cat()` ofrece más control: Sin argumentos adicionales, concatena **todos** los elementos de la serie en un único texto; con el argumento `others`, concatena elemento a elemento con otra serie alineada:
+La operación inversa a dividir es concatenar. Ya vimos que el operador `+` concatena textos elemento a elemento. El método `str.cat()` ofrece más control: Sin argumentos adicionales, concatena todos los elementos de la serie en un único texto; con el argumento `others`, concatena elemento a elemento con otra serie alineada:
 
 ```{python}
 # Unimos todos los destinos limpios en un único texto.
@@ -1165,7 +1173,7 @@ print(
 )
 ```
 
-El argumento `na_rep` define cómo representar los `NaN` en la concatenación; sin él, cualquier `NaN` produciría un resultado `NaN`. El método `str.join()`, por su parte, une los elementos de **cada lista** de una serie, deshaciendo un `str.split()`:
+El argumento `na_rep` define cómo representar los `NaN` en la concatenación; sin él, cualquier `NaN` produciría un resultado `NaN`. El método `str.join()`, por su parte, une los elementos de cada lista de una serie, deshaciendo un `str.split()`:
 
 ```{python}
 # Reconstruimos los nombres de fases uniendo sus fragmentos con un guion bajo.
@@ -1174,14 +1182,14 @@ pushback_parts.str.join("_").head(3)
 
 ### Reemplazo de textos
 
-El método `str.replace()` reemplaza las apariciones de un patrón por otro texto. Al igual que `str.contains()`, tiene un argumento `regex` que define si el patrón se interpreta literalmente o como una expresión regular. Por claridad, conviene **siempre** declararlo explícitamente:
+El método `str.replace()` reemplaza las apariciones de un patrón por otro texto. Al igual que `str.contains()`, tiene un argumento `regex` que define si el patrón se interpreta literalmente o como una expresión regular. Por claridad, conviene siempre declararlo explícitamente:
 
 ```{python}
 # Reemplazamos un texto literal.
 pushback_names.str.replace("Stock", "Acopio", regex=False).unique()[:6]
 ```
 
-Con `regex=True`, el reemplazo puede referirse a los grupos capturados mediante `\1`, `\2`, y así sucesivamente, lo que permite **reordenar** las partes de un texto. Por ejemplo, transformemos los nombres del tipo `Fase A-002` en un formato compacto del tipo `A-F02`:
+Con `regex=True`, el reemplazo puede referirse a los grupos capturados mediante `\1`, `\2`, y así sucesivamente, lo que permite reordenar las partes de un texto. Por ejemplo, transformemos los nombres del tipo `Fase A-002` en un formato compacto del tipo `A-F02`:
 
 ```{python}
 # Reordenamos las partes de los nombres de fases mediante grupos de captura.
@@ -1194,7 +1202,7 @@ Con `regex=True`, el reemplazo puede referirse a los grupos capturados mediante 
 
 El patrón captura la letra de la mina en el primer grupo y los dos últimos dígitos en el segundo, y el reemplazo `\1-F\2` los reordena. Los textos que no coinciden con el patrón, como los stocks, quedan intactos.
 
-El reemplazo también puede ser una **función**, que recibe cada coincidencia (un objeto de tipo `re.Match` del módulo de expresiones regulares de Python) y retorna el texto de reemplazo. Esto permite reemplazos que dependen del valor capturado:
+El reemplazo también puede ser una función, que recibe cada coincidencia (un objeto de tipo `re.Match` del módulo de expresiones regulares de Python) y retorna el texto de reemplazo. Esto permite reemplazos que dependen del valor capturado:
 
 ```{python}
 # Sumamos 100 al número de cada stock mediante una función de reemplazo.
@@ -1216,6 +1224,8 @@ Existen además algunos métodos de reemplazo especializados:
 - `str.removeprefix()` y `str.removesuffix()`: Eliminan un prefijo o sufijo exacto, si existe.
 - `str.translate()`: Reemplaza caracteres individuales según una tabla de traducción.
 - `str.normalize()`: Normaliza la representación Unicode de los caracteres, lo que resulta útil para eliminar tildes.
+
+Apliquemos estas operaciones a una serie de nombres de equipos que contienen tildes y, en algunos casos, el prefijo `EQ-`:
 
 ```{python}
 # Construimos nombres de equipos con tildes y prefijos inconsistentes.
@@ -1258,7 +1268,7 @@ print(repr(pyrite_grade_raw.dtype))
 pyrite_grade_raw.head()
 ```
 
-La serie se leyó como texto, a pesar de que los primeros valores son claramente números. Esto ocurre porque basta con **un solo valor** no numérico en toda la columna para que `pd.read_csv()` la lea como texto. Busquemos esos valores con una expresión regular que describa un número decimal válido, incluyendo la notación científica (por ejemplo, `2.4e-05`):
+La serie se leyó como texto, a pesar de que los primeros valores son claramente números. Esto ocurre porque basta con un solo valor no numérico en toda la columna para que `pd.read_csv()` la lea como texto. Busquemos esos valores con una expresión regular que describa un número decimal válido, incluyendo la notación científica (por ejemplo, `2.4e-05`):
 
 ```{python}
 # Definimos el patrón de un número decimal, con notación científica opcional.
@@ -1285,7 +1295,7 @@ pyrite_grade_wrong = pd.to_numeric(
 pyrite_grade_wrong.describe()
 ```
 
-Algo salió muy mal: La ley máxima de pirita es de más de 500 millones por ciento. El problema es que `str.replace()` eliminó **todos** los guiones, incluidos los que forman parte de la notación científica. Así, `5.48e-08` se convirtió en `5.48e08`, es decir, pasó de ser un número casi nulo a ser un número gigantesco. Veamos cuántos valores fueron corrompidos de esta forma:
+¿Una ley de pirita superior a los 500 millones por ciento? Revisemos qué hicimos. Al eliminar el guion mediante `str.replace()` eliminamos también el signo del exponente de los valores escritos en notación científica. Así, por ejemplo, el *string* `5.48e-08` quedó reducido a `5.48e08`. Ambos representan números perfectamente válidos, aun cuando el segundo es $10^{16}$ veces el primero. Verifiquemos cuántos registros modificamos de esta forma:
 
 ```{python}
 # Identificamos los valores en notación científica con exponente negativo.
@@ -1294,7 +1304,7 @@ scientific_mask = pyrite_grade_raw.str.contains("e-", regex=False, na=False)
 pyrite_grade_raw[scientific_mask]
 ```
 
-Cinco valores, de más de catorce mil, bastaron para arruinar cualquier estadístico basado en la media o la varianza. La forma correcta es reemplazar sólo los elementos que son **exactamente** un guion, usando `replace()`, que actúa sobre valores completos:
+De los más de catorce mil registros que componen la serie, modificamos de esta forma sólo cinco. Basta observar el orden de magnitud de los valores resultantes para hacernos una idea del efecto que tendrán sobre la media y la varianza de las leyes. En rigor, lo que deseábamos reemplazar era el contenido de aquellos registros cuyo único carácter era un guion. Para ello podemos aplicar directamente el método `replace()` a la serie:
 
 ```{python}
 # Segundo intento (correcto): Reemplazamos sólo los valores iguales a "-".
@@ -1310,7 +1320,7 @@ pyrite_grade_pct.describe()
 
 Ahora la ley máxima es menor al 10%, un valor razonable, y los dos guiones se sumaron a los 65 `NaN` originales. El método `pipe()` nos permite insertar una función que recibe una serie, como `pd.to_numeric()`, dentro de una cadena de métodos. Notemos que, en esta versión, no usamos `errors="coerce"`: Si quedara algún valor no numérico, `pd.to_numeric()` lanzaría un error en lugar de convertirlo silenciosamente en `NaN`. Preferimos que el código falle de manera visible ante un formato inesperado.
 
-Hay una lección más general en este ejemplo. El argumento `errors="coerce"` es cómodo, pero **oculta** los problemas: En el primer intento no produjo ningún error, y el daño sólo fue visible porque revisamos los estadísticos. Antes de convertir un texto a número, conviene identificar explícitamente los valores que no cumplen el formato esperado, como hicimos con `str.fullmatch()`, y decidir conscientemente qué hacer con cada caso. ◼︎
+Volvamos por un momento al primer intento. ¿Habríamos detectado el problema de haber omitido el argumento `errors="coerce"`? En el caso de `5.48e08`, tampoco. La conversión a número se efectúa sin inconvenientes, pues el error lo introdujimos al modificar el *string*, antes de llamar a `pd.to_numeric()`. De ahí que sea conveniente revisar, mediante `str.fullmatch()`, cuáles son los registros que se apartan del formato esperado y verificar los estadísticos de la serie una vez efectuada la conversión. ◼︎
 
 ### Optimización de operaciones con texto
 
@@ -1343,7 +1353,7 @@ La segunda usa el accesor `.str` para extraer los tres últimos caracteres y lue
 %timeit many_shovel_codes.str.extract(r"(\d+)$", expand=False).astype("int16")
 ```
 
-La selección por posición es más rápida que `apply()`, como era de esperar. Notemos, en cambio, que la versión con expresión regular es varias veces más lenta que la selección por posición, e incluso más lenta que `apply()`: Las expresiones regulares son muy expresivas, pero evaluar un patrón en cada elemento tiene un costo. **Si el formato es fijo, seleccionar por posición es más barato que buscar con un patrón.**
+Observamos que, para los identificadores de palas que hemos construido, la selección por posición toma una fracción del tiempo requerido por la expresión regular. Más aún, en esta prueba la aplicación de la expresión regular tarda más que la implementación mediante `apply()`. Recordemos que conocemos de antemano la posición que ocupa cada dígito del identificador, de modo que podemos extraerlos directamente.
 
 #### Una alternativa con <font color='darkmagenta'>Numpy</font>
 
@@ -1397,20 +1407,20 @@ np.array_equal(
 %timeit shovel_numbers_numpy(many_shovel_codes)
 ```
 
-La versión con <strong><font color='darkmagenta'>Numpy</font></strong> es algo más rápida que la selección por posición, aunque la diferencia es menor de lo que podríamos esperar (pronto veremos por qué). Además, tiene un costo: Depende de supuestos fuertes sobre el formato. Si un identificador tuviera siete caracteres, o un carácter con tilde, el resultado sería silenciosamente incorrecto. Por eso, antes de usar un truco así, debemos **validar** el formato, como hicimos con `str.fullmatch()` en la subsección de búsquedas.
+La implementación mediante <strong><font color='darkmagenta'>Numpy</font></strong> resultó algo más rápida que la selección por posición. Ahora bien, al reservar un número fijo de bytes por identificador estamos suponiendo que todos poseen el largo y la codificación que acabamos de utilizar. Un identificador de más de ocho caracteres podría quedar truncado y un carácter acentuado podría ocasionar un error al codificarlo en ASCII. Antes de efectuar la conversión podemos verificar el formato de los identificadores mediante `str.fullmatch()`, tal como hicimos en la subsección de búsquedas.
 
 #### Una alternativa con <font color='darkmagenta'>Numba</font>
 
-La aritmética de bytes funciona bien cuando el formato es completamente fijo. Pero... ¿Qué ocurre si la lógica es más compleja? Por ejemplo, si quisiéramos leer **todos** los dígitos de cada texto, sin importar en qué posición estén ni cuántos sean. Expresar esa lógica con operaciones vectorizadas de <strong><font color='darkmagenta'>Numpy</font></strong> es incómodo, y escribirla como un bucle de Python es lento. Ésta es exactamente la situación para la cual existe <strong><font color='darkmagenta'>Numba</font></strong>.
+La aritmética de bytes funciona bien cuando el formato es completamente fijo. Pero... ¿Qué ocurre si la lógica es más compleja? Por ejemplo, si quisiéramos leer todos los dígitos de cada texto, sin importar en qué posición estén ni cuántos sean. Expresar esa lógica con operaciones vectorizadas de <strong><font color='darkmagenta'>Numpy</font></strong> es incómodo, y escribirla como un bucle de Python es lento. Ésta es exactamente la situación para la cual existe <strong><font color='darkmagenta'>Numba</font></strong>.
 
 ::: {.callout-note}
 ## ¿Qué es <font color='darkmagenta'>Numba</font>?
 
 <strong><font color='darkmagenta'>Numba</font></strong> es un **compilador justo a tiempo** (JIT, del inglés *just-in-time*) para Python (Lam et al., 2015). Para entender qué significa esto, recordemos que Python es un lenguaje **interpretado**: Cada línea se traduce a instrucciones de la máquina mientras el programa se ejecuta, una y otra vez en cada iteración de un bucle, y cada operación verifica los tipos de sus operandos. Esta flexibilidad tiene un costo enorme en los bucles numéricos.
 
-Un **compilador**, en cambio, traduce el código completo a instrucciones de máquina **antes** de ejecutarlo, conociendo de antemano los tipos de todas las variables. <strong><font color='darkmagenta'>Numba</font></strong> hace exactamente eso con funciones individuales de Python: La primera vez que llamamos a una función decorada, inspecciona los tipos de sus argumentos, la compila a código de máquina mediante la infraestructura de compilación LLVM (del inglés *low level virtual machine*), y guarda el resultado. Las llamadas siguientes ejecutan directamente el código compilado, con un rendimiento comparable al del lenguaje de programación C.
+Un compilador, en cambio, traduce el código completo a instrucciones de máquina antes de ejecutarlo, conociendo de antemano los tipos de todas las variables. <strong><font color='darkmagenta'>Numba</font></strong> hace exactamente eso con funciones individuales de Python: La primera vez que llamamos a una función decorada, inspecciona los tipos de sus argumentos, la compila a código de máquina mediante la infraestructura de compilación LLVM (del inglés *low level virtual machine*), y guarda el resultado. Las llamadas siguientes ejecutan directamente el código compilado, con un rendimiento comparable al del lenguaje de programación C.
 
-<strong><font color='darkmagenta'>Numba</font></strong> tiene limitaciones importantes. Funciona muy bien con bucles, números y arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, pero **no entiende objetos de <strong><font color='darkmagenta'>Pandas</font></strong>**, como series o DataFrames, y su soporte de *strings* de Python es limitado. Por eso, la estrategia habitual es convertir los datos en arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, procesarlos con una función compilada y volver a construir una serie con el resultado.
+<strong><font color='darkmagenta'>Numba</font></strong> tiene limitaciones importantes. Funciona muy bien con bucles, números y arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, pero no entiende objetos de <strong><font color='darkmagenta'>Pandas</font></strong>, como series o DataFrames, y su soporte de *strings* de Python es limitado. Por eso, la estrategia habitual es convertir los datos en arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, procesarlos con una función compilada y volver a construir una serie con el resultado.
 
 Si no tenemos la librería instalada, podemos instalarla con `pip install numba`.
 :::
@@ -1421,7 +1431,7 @@ La forma más común de usar <strong><font color='darkmagenta'>Numba</font></str
 import numba
 ```
 
-Y definimos una función que recorre la matriz de bytes y acumula **todos** los dígitos de cada fila, sin importar su posición:
+Y definimos una función que recorre la matriz de bytes y acumula todos los dígitos de cada fila, sin importar su posición:
 
 ```{python}
 @numba.njit
@@ -1480,15 +1490,15 @@ Esta primera llamada tarda más de lo normal, porque incluye la compilación. Po
 %timeit digits_to_numbers_numba(shovel_code_bytes)
 ```
 
-El resultado es muy instructivo. La función compilada procesa más de un millón de textos en unos pocos milisegundos, varias veces más rápido que la aritmética vectorizada de <strong><font color='darkmagenta'>Numpy</font></strong>. Pero la **conversión** de la serie de texto a la matriz de bytes cuesta mucho más que el procesamiento mismo. Dicho de otra forma, en este problema el cuello de botella no está en el cálculo, sino en **mover los datos** desde la representación de <strong><font color='darkmagenta'>PyArrow</font></strong> hacia un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong>.
+Notemos que, una vez construida la matriz de bytes, la función compilada tarda apenas unos milisegundos en procesar más de un millón de identificadores, demorando varias veces menos que la implementación vectorizada de <strong><font color='darkmagenta'>Numpy</font></strong>. Sin embargo, si partimos de la serie original, debemos considerar también el tiempo que nos toma pasar de la representación utilizada por <strong><font color='darkmagenta'>PyArrow</font></strong> a un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong>. En este ejemplo empleamos más tiempo en efectuar dicha conversión que en decodificar los identificadores.
 
 Esto define cuándo vale la pena usar <strong><font color='darkmagenta'>Numba</font></strong>: Cuando la lógica es costosa en relación con la conversión, por ejemplo cuando aplicamos varias operaciones sobre la misma matriz de bytes, o cuando el algoritmo no puede expresarse con operaciones vectorizadas, como ocurre con cálculos que dependen del resultado de la iteración anterior.
 
 #### La optimización más simple: Trabajar sobre los valores únicos
 
-Antes de compilar nada, conviene hacerse una pregunta más básica: ¿Cuántos valores **distintos** estamos procesando? Nuestra serie tiene más de un millón de elementos, pero sólo 100 identificadores distintos. Decodificar el mismo texto cien mil veces es un desperdicio.
+Volvamos a los datos originales. Si bien nuestra serie contiene más de un millón de registros, en la operación sólo tenemos 100 palas distintas. ¿Podremos aprovechar el hecho de que el identificador de una misma pala se repite tantas veces en la serie?
 
-Ahí es donde las categorías vuelven a aparecer. Si convertimos la serie en una categoría, podemos decodificar sólo sus 100 valores únicos y luego **distribuir** el resultado a todas las filas usando los códigos enteros de cada una:
+En efecto, si convertimos la serie al tipo `category`, podemos decodificar sólo los 100 identificadores distintos y recuperar el resultado correspondiente a cada registro haciendo uso de los códigos de las categorías:
 
 ```{python}
 def shovel_numbers_categorical(codes):
@@ -1534,21 +1544,21 @@ np.array_equal(
 %timeit shovel_numbers_categorical(many_shovel_categories)
 ```
 
-Esta versión es la más rápida de todas, y por un margen enorme, sin compilar nada ni depender de supuestos sobre el formato de bytes. Si los datos ya vienen almacenados como categoría (por ejemplo, desde un archivo `parquet`, que conserva los tipos), el costo de la conversión a categoría desaparece por completo. Si no, debemos sumarlo, y aun así suele compensar cuando los valores se repiten mucho.
+Observamos que el menor tiempo de ejecución corresponde a la implementación que utiliza las categorías. Al comparar estos tiempos debemos tener presente si la serie ya era categórica al momento de leer los datos (por ejemplo, desde un archivo en formato Parquet que conserve dicho tipo de dato) o si tuvimos que convertirla a fin de efectuar esta operación. En este último caso debemos adicionar el tiempo empleado en la conversión.
 
-La moraleja del ejemplo tiene tres capas:
+A propósito de este ejemplo, conviene detenernos en tres aspectos de la comparación:
 
-1. **Elegir bien la operación de texto:** Seleccionar por posición es más barato que evaluar un patrón, y ambos son mejores que `apply()`.
-2. **Reducir el problema antes de acelerarlo:** Si hay pocos valores distintos, procesar sólo esos valores supera a cualquier optimización de bajo nivel.
-3. **Compilar cuando la lógica lo justifica:** <strong><font color='darkmagenta'>Numba</font></strong> brilla cuando el algoritmo es costoso o no se puede vectorizar, pero no elimina el costo de convertir los datos entre representaciones.
+1. Conociendo el formato de los identificadores pudimos seleccionar directamente los caracteres de interés. La expresión regular nos permitió efectuar la misma operación, aun cuando, en nuestro caso, tardó incluso más que `apply()`.
+2. Si una misma pala efectuó mil carguíos, ¿cuántas veces necesitamos decodificar su identificador? Basta hacerlo una vez y utilizar el código de la categoría para asignar el resultado a los mil registros. Si cada registro tuviese un identificador distinto, perderíamos esta ventaja.
+3. Al utilizar <strong><font color='darkmagenta'>Numba</font></strong> compilamos la función que opera sobre el arreglo. Tanto la construcción de dicho arreglo a partir de la serie como la construcción de la serie resultante requieren tiempo. La incidencia relativa de ambas operaciones dependerá de cuán costoso sea el cálculo que efectuemos sobre cada elemento y de si disponemos de una implementación vectorizada del mismo.
 
-Los tiempos exactos dependerán del equipo en que se ejecute este código, pero las proporciones entre las alternativas suelen mantenerse. ◼︎
+Los tiempos que obtengamos al repetir este ejercicio dependerán del equipo utilizado, del número de registros y, particularmente en la última implementación, del número de palas distintas que tengamos en la serie. ◼︎
 
 ## Manipulación de fechas y tiempos
 
-En la entrada sobre [tipos de datos](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/tipos-de-datos-en-pandas/) comentamos que <strong><font color='darkmagenta'>Pandas</font></strong> nació en el mundo financiero y que, por lo mismo, tiene un soporte excepcional para fechas y tiempos. También vimos cómo construir series de tipo `datetime64` a partir de objetos de Python, de textos y de segundos desde el `Unix epoch`. En esta sección profundizaremos en la teoría que sostiene esas representaciones, con especial atención a un tema que suele ignorarse hasta que produce un error en producción: **Las zonas horarias**.
+En la entrada sobre [tipos de datos](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/tipos-de-datos-en-pandas/) comentamos el origen de <strong><font color='darkmagenta'>Pandas</font></strong> en el análisis de series financieras y estudiamos cómo construir series de tipo `datetime64` a partir de objetos de Python, *strings* y segundos transcurridos desde el `Unix epoch`. Dejamos pendiente, entre otras cosas, el estudio de las zonas horarias.
 
-Este tema no es un tecnicismo. En una operación minera conviven sistemas que registran el tiempo de maneras distintas: El sistema de despacho de la flota (FMS, del inglés *fleet management system*) suele almacenar sus eventos en tiempo universal, mientras que el historizador de la planta, el sistema que almacena las señales de los sensores, suele registrarlos en hora local. Si cruzamos ambas fuentes sin cuidado, un camión puede aparecer descargando en el chancador horas antes o después de que el chancador reciba el mineral. Y, dos veces al año, el cambio de horario introduce horas que no existen y horas que ocurren dos veces.
+Supongamos que deseamos contrastar las horas de descarga de los camiones en el chancador con la potencia consumida por éste. Podemos obtener las primeras del sistema de despacho de la flota (FMS, del inglés *fleet management system*) y la segunda del historizador de la planta, sistema en el cual se almacenan las mediciones de los distintos sensores. Si el FMS registra las descargas en tiempo universal y el historizador almacena la potencia en hora local, ¿con qué medición de potencia debemos comparar una descarga efectuada a las `15:00` según el FMS? Para responder esta pregunta, en gran parte de Chile necesitaremos conocer también la fecha en que se efectuó la descarga, pues la diferencia entre ambas horas varía según se encuentre vigente el horario de verano o el de invierno.
 
 ### Instantes, relojes y zonas horarias
 
@@ -1559,7 +1569,7 @@ Comencemos por separar dos conceptos que en el lenguaje cotidiano confundimos:
 
 Para nombrar instantes sin ambigüedad existe el **tiempo universal coordinado** (UTC, del inglés *coordinated universal time*), una escala de tiempo de referencia global que no tiene cambios de horario. Cada lugar del mundo expresa su hora civil como un **desfase** (u *offset*) respecto de UTC. Por ejemplo, durante el invierno, Chile continental usa un desfase de -4 horas (UTC−4), y durante el verano usa UTC−3.
 
-Ahora bien, un desfase no basta para describir la hora de un lugar, porque el desfase **cambia** a lo largo del año y ha cambiado a lo largo de la historia, por decisiones legislativas. Una **zona horaria** es el conjunto completo de reglas que asigna, a cada instante, el desfase vigente en un lugar. Estas reglas se mantienen en una base de datos pública y colaborativa, conocida como la base de datos de zonas horarias de la IANA (del inglés *Internet Assigned Numbers Authority*), en la que cada zona se identifica con un nombre del tipo `Región/Ciudad`. La zona de Chile continental es `America/Santiago`.
+Ahora bien, un desfase no basta para describir la hora de un lugar, porque el desfase cambia a lo largo del año y ha cambiado a lo largo de la historia, por decisiones legislativas. Una zona horaria es el conjunto completo de reglas que asigna, a cada instante, el desfase vigente en un lugar. Estas reglas se mantienen en una base de datos pública y colaborativa, conocida como la base de datos de zonas horarias de la IANA (del inglés *Internet Assigned Numbers Authority*), en la que cada zona se identifica con un nombre del tipo `Región/Ciudad`. La zona de Chile continental es `America/Santiago`.
 
 Durante el período que cubren nuestros datos, las reglas de `America/Santiago` establecen dos cambios de horario por año:
 
@@ -1569,7 +1579,7 @@ Durante el período que cubren nuestros datos, las reglas de `America/Santiago` 
 ::: {.callout-note}
 ## ¿Por qué no usar simplemente el desfase?
 
-Podríamos pensar que basta con guardar cada hora civil junto a su desfase, como `2024-04-06 23:30-03:00`. Eso resuelve la ambigüedad de un instante individual, y de hecho es la forma estándar de escribir instantes en texto (la norma ISO 8601). Pero no permite **calcular**: Si a ese instante le sumamos un día... ¿Qué desfase corresponde al resultado? Para responder necesitamos las reglas de la zona, no sólo el desfase actual. Por eso <strong><font color='darkmagenta'>Pandas</font></strong> asocia a las fechas una zona horaria completa, como `America/Santiago`, y no sólo un desfase.
+Podríamos pensar que basta con guardar cada hora civil junto a su desfase, como `2024-04-06 23:30-03:00`. Eso resuelve la ambigüedad de un instante individual, y de hecho es la forma estándar de escribir instantes en texto (la norma ISO 8601). Pero no permite calcular: Si a ese instante le sumamos un día... ¿Qué desfase corresponde al resultado? Para responder necesitamos las reglas de la zona, no sólo el desfase actual. Por eso <strong><font color='darkmagenta'>Pandas</font></strong> asocia a las fechas una zona horaria completa, como `America/Santiago`, y no sólo un desfase.
 :::
 
 Con estos conceptos podemos distinguir dos tipos de fechas en <strong><font color='darkmagenta'>Pandas</font></strong>:
@@ -1577,13 +1587,13 @@ Con estos conceptos podemos distinguir dos tipos de fechas en <strong><font colo
 - Una fecha **ingenua** (del inglés *naive*) no tiene zona horaria asociada. Es sólo una hora civil, como la que vemos en un reloj de pared, sin información para saber a qué instante corresponde.
 - Una fecha **consciente** (del inglés *aware*) tiene una zona horaria asociada y, por lo tanto, identifica un instante único.
 
-Una regla de diseño ampliamente aceptada en ingeniería de datos es: **Almacenar y calcular en UTC, y convertir a hora local sólo para presentar resultados o para responder preguntas que dependen de la hora civil**, como “¿cuánto se produjo en el turno de noche?”.
+En el ejemplo del chancador nos convendría almacenar las fechas de ambas fuentes en UTC, a fin de comparar los instantes de descarga con los de medición de la potencia. Ahora bien, si nos preguntaran cuánto mineral se descargó durante el turno de noche, tendríamos que determinar a qué turno pertenece cada descarga conforme a la hora local de la faena.
 
 #### Cómo representa <font color='darkmagenta'>Pandas</font> el tiempo
 
 Internamente, <strong><font color='darkmagenta'>Pandas</font></strong> representa cada fecha como un **número entero de 64 bits** que cuenta cuántas unidades de tiempo han transcurrido desde el `Unix epoch` (el 1 de enero de 1970 a las `00:00:00` UTC). La unidad puede ser el segundo (`s`), el milisegundo (`ms`), el microsegundo (`us`) o el nanosegundo (`ns`), y aparece en el tipo de dato: `datetime64[us]` cuenta microsegundos. Elegir la unidad implica un compromiso entre resolución y rango: Con nanosegundos, un entero de 64 bits sólo alcanza para representar fechas entre los años 1677 y 2262, mientras que con microsegundos el rango supera largamente cualquier necesidad práctica.
 
-Una consecuencia importante de esta representación es que **una fecha consciente se almacena siempre como un instante en UTC**. La zona horaria es sólo un metadato que indica cómo mostrarla. Así, convertir una serie de una zona a otra no modifica los enteros almacenados: Sólo cambia la etiqueta de la zona y, con ella, la forma de imprimir los valores.
+Una consecuencia importante de esta representación es que una fecha consciente se almacena siempre como un instante en UTC. La zona horaria es sólo un metadato que indica cómo mostrarla. Así, convertir una serie de una zona a otra no modifica los enteros almacenados: Sólo cambia la etiqueta de la zona y, con ella, la forma de imprimir los valores.
 
 <strong><font color='darkmagenta'>Pandas</font></strong> ofrece varios objetos para trabajar con el tiempo, que se resumen en la @tbl-objetos-temporales-pandas.
 
@@ -1654,7 +1664,7 @@ print(pd.to_datetime(ambiguous_dates, format="%d/%m/%Y").tolist())
 print(pd.to_datetime(ambiguous_dates, format="%m/%d/%Y").tolist())
 ```
 
-Si no declaramos el formato, <strong><font color='darkmagenta'>Pandas</font></strong> intentará inferirlo a partir del primer valor distinto de `NaN` y lo aplicará a todos los demás. Con textos como éstos, en que ambas interpretaciones son posibles, el resultado puede ser silenciosamente incorrecto. **Siempre que conozcamos el formato, debemos declararlo.**
+De omitir el formato, <strong><font color='darkmagenta'>Pandas</font></strong> intentará inferirlo a partir del primer valor distinto de `NaN` y aplicarlo a los registros restantes. Notemos que si tanto el día como el mes son menores o iguales a 12, podemos intercambiarlos y seguir obteniendo una fecha válida. De ahí la conveniencia de explicitar el formato mediante el argumento `format` cuando lo conocemos.
 
 Usaremos un caso real del blog. El archivo <strong><font color='forestgreen'>`campaign_record.csv`</font></strong>, que proviene del artículo sobre el [modelamiento del nivel de llenado de un molino SAG](/articulos/jb-jc-modeling/), registra las campañas de revestimientos del molino: El intervalo de tiempo entre dos cambios consecutivos de sus revestimientos, que son las piezas de acero o goma que protegen el interior del molino y que se desgastan con la operación. Cada campaña tiene un identificador (`campaign_id`), una fecha de inicio (`init_date`), una fecha de término (`end_date`) y una duración informada en días (`duration`).
 
@@ -1713,9 +1723,9 @@ El 30 de febrero no existe, de modo que también se convierte en `NaT`. Identifi
 
 #### Secuencias regulares con `pd.date_range()`
 
-Ya usamos `pd.date_range()` para construir un `MultiIndex`. Esta función genera una secuencia regular de fechas a partir de un inicio, un término o un número de períodos, y una **frecuencia**. Las frecuencias se escriben mediante **alias**, como los de la @tbl-alias-frecuencias.
+Ya utilizamos `pd.date_range()` al construir un `MultiIndex`. Mediante esta función podemos generar una secuencia regular de fechas especificando, por ejemplo, la fecha inicial, el número de períodos y la frecuencia. En la @tbl-alias-frecuencias se presentan algunos de los **códigos de frecuencia** que podemos imputar al argumento `freq`.
 
-| Alias | Frecuencia | Etiqueta de cada período |
+| Código | Frecuencia | Etiqueta de cada período |
 |:---|:---|:---|
 | `s`, `min`, `h` | Segundos, minutos, horas | El inicio de cada intervalo |
 | `D` | Días calendario | La medianoche de cada día |
@@ -1725,9 +1735,9 @@ Ya usamos `pd.date_range()` para construir un `MultiIndex`. Esta función genera
 | `QS` y `QE` | Trimestres | El primer o el último día del trimestre |
 | `YS` y `YE` | Años | El primer o el último día del año |
 
-: Alias de frecuencias más usados en Pandas. {#tbl-alias-frecuencias}
+: Códigos de frecuencia de uso habitual en Pandas. {#tbl-alias-frecuencias}
 
-Los alias pueden ir precedidos de un multiplicador, como `15min` o `12h`. Por ejemplo, los inicios de los turnos de 12 horas de tres días:
+Podemos anteponer un multiplicador al código de frecuencia, como en `15min` o `12h`. Generemos, por ejemplo, las fechas de inicio de los turnos de 12 horas correspondientes a tres días de operación:
 
 ```{python}
 # Generamos los inicios de los turnos de 12 horas durante tres días.
@@ -1773,7 +1783,7 @@ print(truck_elevation_m.index.tz)
 print(truck_elevation_m.index.dtype)
 ```
 
-El atributo `tz` es `None`: El índice es **ingenuo**. Los valores son correctos, pero nada en la serie indica que representan horas UTC. Para declararlo usamos el método `tz_localize()`, que **asigna** una zona horaria a fechas ingenuas, interpretando sus valores como horas civiles de esa zona:
+El atributo `tz` es `None`: El índice es ingenuo. Los valores son correctos, pero nada en la serie indica que representan horas UTC. Para declararlo usamos el método `tz_localize()`, que asigna una zona horaria a fechas ingenuas, interpretando sus valores como horas civiles de esa zona:
 
 ```{python}
 # Declaramos que los instantes del índice están expresados en UTC.
@@ -1792,7 +1802,7 @@ Cuando los datos vienen como texto, podemos declarar la zona UTC en el mismo pas
 
 ### Conversión entre UTC y hora local
 
-Para expresar los mismos instantes en otra zona horaria usamos `tz_convert()`. A diferencia de `tz_localize()`, este método **sí** cambia las horas impresas, porque mantiene fijos los instantes y sólo cambia la forma de nombrarlos:
+Para expresar los mismos instantes en otra zona horaria usamos `tz_convert()`. A diferencia de `tz_localize()`, este método sí cambia las horas impresas, porque mantiene fijos los instantes y sólo cambia la forma de nombrarlos:
 
 ```{python}
 # Convertimos los instantes a la hora civil de Chile continental.
@@ -1801,7 +1811,7 @@ truck_elevation_scl_m = truck_elevation_utc_m.tz_convert("America/Santiago")
 truck_elevation_scl_m.head(3)
 ```
 
-El primer reporte, registrado a las `00:51` UTC del 1 de septiembre de 2026, ocurrió a las `20:51` del **31 de agosto** en hora chilena. La fecha cambió. Esto tiene consecuencias directas sobre cualquier agregación diaria. Contemos cuántos reportes tiene cada día según la fecha UTC y según la fecha local. El atributo `date` de un `DatetimeIndex` retorna la fecha (sin hora) de cada etiqueta, en la zona horaria del índice:
+El primer reporte, registrado a las `00:51` UTC del 1 de septiembre de 2026, ocurrió a las `20:51` del 31 de agosto en hora chilena. La fecha cambió. Esto tiene consecuencias directas sobre cualquier agregación diaria. Contemos cuántos reportes tiene cada día según la fecha UTC y según la fecha local. El atributo `date` de un `DatetimeIndex` retorna la fecha (sin hora) de cada etiqueta, en la zona horaria del índice:
 
 ```{python}
 # Contamos los reportes de cada día según la fecha UTC.
@@ -1822,7 +1832,7 @@ print(reports_per_utc_day)
 print(reports_per_local_day)
 ```
 
-Los mismos 12178 reportes se reparten de manera muy distinta. Según UTC, el camión casi no operó el 4 de septiembre; según la hora local, ese día ni siquiera existe en los datos, y aparece en cambio un 31 de agosto con 545 reportes. Ninguna de las dos versiones es incorrecta, pero responden preguntas distintas: Si el reporte de producción de la mina se cierra a medianoche **hora local**, la agregación debe hacerse en hora local.
+Los mismos 12178 reportes se reparten de manera muy distinta. Según UTC, el camión casi no operó el 4 de septiembre; según la hora local, ese día ni siquiera existe en los datos, y aparece en cambio un 31 de agosto con 545 reportes. Ninguna de las dos versiones es incorrecta, pero responden preguntas distintas: Si el reporte de producción de la mina se cierra a medianoche hora local, la agregación debe hacerse en hora local.
 
 En resumen, la @tbl-localize-versus-convert contrasta los dos métodos.
 
@@ -1847,7 +1857,7 @@ La primera conserva la hora civil de Santiago y la segunda, la hora UTC. En ambo
 
 ### Carga de datos en hora local
 
-Los datos en UTC son fáciles de manejar, porque UTC no tiene cambios de horario. El verdadero desafío aparece con datos registrados en **hora local**, que es lo habitual en los historizadores de planta.
+Los datos en UTC son fáciles de manejar, porque UTC no tiene cambios de horario. El verdadero desafío aparece con datos registrados en hora local, que es lo habitual en los historizadores de planta.
 
 **Ejemplo 5.4 – Localización de un historizador con cambios de horario:** El archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, que utilizamos en el artículo sobre el [modelamiento del nivel de llenado de un molino SAG](/articulos/jb-jc-modeling/), contiene datos simulados que emulan la descarga típica desde un historizador de planta, con un registro cada 15 minutos (correspondiente al promedio de ese intervalo) entre agosto de 2023 y octubre de 2025. Las campañas de revestimientos que leímos hace un momento corresponden a este mismo molino. El archivo incluye, entre otras variables, la potencia del motor del molino SAG (`sag_power_kw`), su velocidad, la presión de sus descansos, la alimentación fresca y total, el agua de proceso y el porcentaje de sólidos de la alimentación. Los instantes de la columna `timestamp` están expresados en **hora civil de Chile continental**, sin desfase.
 
@@ -1904,14 +1914,14 @@ except Exception as error:
     print(f"{type(error).__name__}: {error}")
 ```
 
-Ahora el problema es el opuesto: La hora `2024-04-06 23:00:00` ocurrió **dos veces**, y <strong><font color='darkmagenta'>Pandas</font></strong> no sabe a cuál de las dos corresponde el registro. Revisemos los registros alrededor del fin del horario de verano de 2024:
+Ahora el problema es el opuesto: La hora `2024-04-06 23:00:00` ocurrió dos veces, y <strong><font color='darkmagenta'>Pandas</font></strong> no sabe a cuál de las dos corresponde el registro. Revisemos los registros alrededor del fin del horario de verano de 2024:
 
 ```{python}
 # Revisamos los registros alrededor del fin del horario de verano de 2024.
 sag_power_kw.loc["2024-04-06 22:30":"2024-04-07 00:30"]
 ```
 
-Aquí la situación es más delicada. Si el historizador hubiera registrado la hora repetida dos veces, veríamos ocho registros entre las `23:00` y las `23:45`. Pero sólo hay cuatro, y todos tienen datos. Es decir, el historizador **colapsó** las dos horas en una sola, y no tenemos forma de saber si cada valor corresponde a la primera ocurrencia, a la segunda o a un promedio de ambas.
+Si registramos la potencia cada 15 minutos, ¿cuántas mediciones debiésemos tener entre las `23:00` y las `23:45` considerando ambas ocurrencias de esta hora? Ocho. Sin embargo, en el archivo sólo encontramos cuatro registros, todos con valores de potencia. A partir de éstos difícilmente podríamos establecer si se conservó la primera medición de cada par, la segunda o algún estadístico de ambas, como su media.
 
 El argumento `ambiguous` define qué hacer en este caso. Sus opciones principales son:
 
@@ -1968,13 +1978,13 @@ sag_power_utc_kw = sag_power_local_kw.tz_convert("UTC")
 )
 ```
 
-Para medir los intervalos convertimos el índice en una serie con `to_series()` y aplicamos `diff()`, que calcula la diferencia entre cada elemento y el anterior (lo estudiaremos con detalle en la siguiente sección). En UTC, casi todos los intervalos son de 15 minutos, como esperábamos. Pero aparecen dos intervalos de 2 horas y 15 minutos: Son las noches de fin del horario de verano, en que la hora repetida existió dos veces en la realidad, una vez la registró el historizador y nosotros eliminamos esa única copia ambigua. Los inicios del horario de verano, en cambio, no dejan huecos en UTC, porque la hora eliminada nunca existió.
+A fin de calcular el tiempo transcurrido entre dos mediciones consecutivas, convertimos el índice en una serie mediante `to_series()` y le aplicamos el método `diff()`, el cual resta a cada elemento el anterior. Estudiaremos este método con mayor detalle en la siguiente sección. Notemos que, una vez expresadas las fechas en UTC, obtenemos mayoritariamente intervalos de 15 minutos y dos intervalos de 2 horas y 15 minutos. ¿De dónde provienen estas dos horas adicionales? Al término de cada horario de verano debiésemos disponer de ocho mediciones durante las dos horas que en el reloj local comienzan a las `23:00`. De las ocho, el archivo contiene cuatro y, al descartar las fechas ambiguas, eliminamos estas últimas. Al inicio del horario de verano, en cambio, el salto del reloj local no produce una interrupción de la serie en UTC.
 
-Este ejemplo muestra por qué la regla “almacenar en UTC” es tan valiosa: Un historizador que registra en hora local **pierde información** dos veces al año, y ningún procesamiento posterior puede recuperarla. Lo mejor que podemos hacer es identificar el problema, documentar la decisión y evitar que se propague. ◼︎
+Si hubiésemos dispuesto de la fecha en UTC de cada medición, nos habría sido posible distinguir, por ejemplo, las dos mediciones efectuadas a las `23:15` de un mismo día. Al efectuar la conversión a hora local habríamos obtenido la misma hora para ambas, aun cuando sus desfases respecto de UTC habrían sido distintos. Éste es uno de los motivos por los cuales conviene conservar la fecha en UTC al registrar las mediciones en el historizador. ◼︎
 
 ### El accesor `.dt`
 
-Así como el accesor `.str` agrupa los métodos de texto, el accesor `.dt` agrupa los métodos y atributos de las series cuyos **valores** son fechas, duraciones o períodos. Si las fechas están en el **índice**, en cambio, no necesitamos el accesor: El `DatetimeIndex` expone directamente los mismos atributos, como ya hicimos con `index.date`.
+Así como el accesor `.str` agrupa los métodos de texto, el accesor `.dt` agrupa los métodos y atributos de las series cuyos valores son fechas, duraciones o períodos. Si las fechas están en el índice, en cambio, no necesitamos el accesor: El `DatetimeIndex` expone directamente los mismos atributos, como ya hicimos con `index.date`.
 
 #### Componentes de una fecha
 
@@ -2049,7 +2059,7 @@ print(load_start.dt.ceil("15min").head(3).tolist())
 print(load_start.dt.round("h").head(3).tolist())
 ```
 
-Como en este caso las fechas son **valores** de la serie y no su índice, usamos `dt.tz_localize()`, la versión del método accesible mediante el accesor. El truncamiento con `dt.floor()` es especialmente útil para agrupar eventos por intervalos: Todos los carguíos que comienzan entre las `01:00` y las `01:59` quedan etiquetados con `01:00`.
+Como en este caso las fechas son valores de la serie y no su índice, usamos `dt.tz_localize()`, la versión del método accesible mediante el accesor. El truncamiento con `dt.floor()` es especialmente útil para agrupar eventos por intervalos: Todos los carguíos que comienzan entre las `01:00` y las `01:59` quedan etiquetados con `01:00`.
 
 ::: {.callout-warning}
 ## Redondear cerca de un cambio de horario
@@ -2078,7 +2088,7 @@ Y el método `dt.to_period()` convierte cada fecha en el **período** de calenda
 campaign_start.dt.to_period("M")
 ```
 
-Un `Period` no es un instante, sino un intervalo con nombre propio: `2023-03` representa **todo** marzo de 2023. Los períodos son útiles cuando lo que importa es el intervalo de calendario y no un instante dentro de él, como ocurre en la planificación mensual de una mina. Notemos que, al convertir fechas conscientes en períodos, <strong><font color='darkmagenta'>Pandas</font></strong> descarta la zona horaria y emite una advertencia, porque un período no tiene zona.
+Un `Period` no es un instante, sino un intervalo con nombre propio: `2023-03` representa todo marzo de 2023. Los períodos son útiles cuando lo que importa es el intervalo de calendario y no un instante dentro de él, como ocurre en la planificación mensual de una mina. Notemos que, al convertir fechas conscientes en períodos, <strong><font color='darkmagenta'>Pandas</font></strong> descarta la zona horaria y emite una advertencia, porque un período no tiene zona.
 
 ### Matemáticas con fechas
 
@@ -2087,7 +2097,7 @@ Las fechas admiten operaciones aritméticas, con reglas que conviene conocer:
 - Una fecha menos otra fecha produce una **duración** (`Timedelta`).
 - Una fecha más o menos una duración produce una fecha.
 - Dos duraciones se suman, se restan y se dividen entre sí; una duración se multiplica o divide por un número.
-- Dos fechas **no** se suman: El resultado no tendría sentido.
+- Dos fechas no se suman: El resultado no tendría sentido.
 
 Calculemos la duración real de cada campaña de revestimientos, restando la fecha de inicio a la de término:
 
@@ -2114,7 +2124,7 @@ print(campaign_duration.dt.days.tolist())
 print((campaign_duration / pd.Timedelta(days=1)).round(2).tolist())
 ```
 
-- `dt.days` retorna el número de días **completos** de cada duración, descartando las horas.
+- `dt.days` retorna el número de días completos de cada duración, descartando las horas.
 - Dividir por `pd.Timedelta(days=1)` retorna la duración en días como un número decimal. Como vimos, dos duraciones pueden dividirse, y el resultado es un número sin unidades.
 
 La duración informada coincide con los días completos. La campaña 10, en cambio, duró medio día más de lo informado, porque terminó a las `19:59` y no a las `08:00`. Si usáramos estas duraciones para estimar una tasa de desgaste, la diferencia entre ambas convenciones sería pequeña, pero conviene saber cuál de las dos estamos usando.
@@ -2123,7 +2133,7 @@ Otras dos formas útiles de convertir duraciones en números son `dt.total_secon
 
 #### Duración entre eventos consecutivos
 
-Una pregunta operacionalmente más interesante es cuánto duró cada **detención** para cambiar revestimientos, es decir, el tiempo entre el término de una campaña y el inicio de la siguiente. Para calcularlo, necesitamos comparar el inicio de cada campaña con el término de la **anterior**. El método `shift()`, que estudiaremos en detalle en la próxima sección, desplaza los valores de una serie: Con `shift(-1)`, cada fila recibe el valor de la fila siguiente.
+Calculemos ahora el tiempo transcurrido entre el término de una campaña de revestimientos y el inicio de la siguiente. Si restásemos directamente ambas series de fechas, obtendríamos diferencias entre fechas correspondientes a una misma campaña. A fin de asociar a cada campaña la fecha de inicio de la siguiente, podemos desplazar los valores de esta última serie una posición hacia arriba mediante `shift(-1)`. En la próxima sección estudiaremos con mayor detalle el método `shift()`:
 
 ```{python}
 # Calculamos el tiempo entre el término de cada campaña y el inicio de la siguiente.
@@ -2137,9 +2147,9 @@ relining_downtime = (
 relining_downtime
 ```
 
-Las detenciones entre campañas duraron entre 60 y 384 horas, es decir, entre dos días y medio y dieciséis días. La última campaña no tiene una siguiente registrada, de modo que su detención es `NaN`. Notemos el uso de `sub()` y `div()`, las versiones como método de la resta y la división, que permiten mantener la cadena de métodos.
+Entre el término de una campaña y el inicio de la siguiente transcurrieron entre 60 y 384 horas, es decir, entre dos días y medio y dieciséis días. Para la última campaña obtenemos un `NaN`, pues desconocemos la fecha de inicio de la campaña siguiente. Notemos que, al utilizar los métodos `sub()` y `div()` para efectuar la resta y la división, respectivamente, podemos encadenar ambas operaciones.
 
-Ahora bien, ¿qué no podemos concluir? Una detención de 16 días no se explica sólo por el cambio de revestimientos: Puede incluir otras mantenciones aprovechadas en la misma parada, esperas de repuestos o cambios en el plan de producción. El dato nos dice **cuánto** duró la detención, no **por qué**.
+Ahora bien, ¿estuvo el molino detenido durante los dieciséis días? Hasta aquí sólo hemos calculado la diferencia entre dos fechas del registro de campañas. Aun si el molino hubiese permanecido detenido durante todo ese período, parte del tiempo podría haberse destinado a otras mantenciones o a la espera de repuestos. Más adelante contrastaremos estas fechas con la potencia del molino, a fin de verificar si efectivamente dejó de operar durante dichos intervalos.
 
 #### Duraciones físicas versus incrementos de calendario
 
@@ -2154,7 +2164,7 @@ print(noon_before_dst + pd.Timedelta(days=1))
 print(noon_before_dst + pd.DateOffset(days=1))
 ```
 
-Al sumar un `Timedelta` de un día, avanzamos exactamente 24 horas físicas. Como esa noche el reloj se adelantó una hora, el resultado es las `13:00` del domingo. Al sumar un `DateOffset` de un día, avanzamos al **mismo horario del día siguiente** según el calendario, es decir, las `12:00` del domingo, aunque físicamente sólo hayan transcurrido 23 horas.
+Al sumar un `Timedelta` de un día, avanzamos exactamente 24 horas físicas. Como esa noche el reloj se adelantó una hora, el resultado es las `13:00` del domingo. Al sumar un `DateOffset` de un día, avanzamos al mismo horario del día siguiente según el calendario, es decir, las `12:00` del domingo, aunque físicamente sólo hayan transcurrido 23 horas.
 
 ¿Cuál es el correcto? Depende de la pregunta. Si queremos saber cuándo se cumplirán 24 horas de operación continua de un equipo, usamos un `Timedelta`. Si queremos programar una inspección “a la misma hora de mañana”, usamos un `DateOffset`.
 
@@ -2176,7 +2186,7 @@ print(start_13 + pd.offsets.BusinessDay(3))
 
 **Ejemplo 5.5 – Componentes del tiempo de ciclo de acarreo:** El tiempo de ciclo de un camión es la suma de los tiempos de sus fases, y conocer cuánto aporta cada fase es el punto de partida para cualquier iniciativa de mejora de la productividad del acarreo: No es lo mismo un ciclo largo por esperas en la pala que uno largo por una ruta empinada. Calculemos la duración de cada fase de los ciclos de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, operando exclusivamente con series.
 
-Primero leemos los cinco instantes que delimitan las fases. Como todos comparten el mismo índice, `cycle_id`, las restas entre ellos quedarán automáticamente **alineadas** por ciclo, como aprendimos en la [primera parte](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-i/). Usamos una comprensión de diccionario para leer las cinco columnas con una sola instrucción:
+Primero leemos los cinco instantes que delimitan las fases. Como todos comparten el mismo índice, `cycle_id`, las restas entre ellos quedarán automáticamente alineadas por ciclo, como aprendimos en la [primera parte](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-i/). Usamos una comprensión de diccionario para leer las cinco columnas con una sola instrucción:
 
 ```{python}
 # Definimos las columnas con los instantes que delimitan cada fase.
@@ -2265,15 +2275,15 @@ fig.grid(alpha=0.3, axis="y")
 
 El argumento `rot=0` mantiene horizontales las etiquetas del eje. La @fig-componentes-tiempo-de-ciclo muestra que el viaje cargado y el carguío dominan el ciclo, con medianas de unos 10 y 7 minutos, respectivamente, mientras que el viaje vacío es más corto que el cargado, algo esperable en una mina a rajo abierto, donde el camión cargado sube desde el fondo del rajo.
 
-Notemos que las medianas de las fases **no suman** la mediana del ciclo: La mediana de una suma no es la suma de las medianas. Si necesitáramos una descomposición que sí sume, tendríamos que usar medias. Además, este resumen no distingue entre ciclos hacia el chancador y hacia el botadero, que recorren rutas distintas; con lo que veremos en la última sección, podremos separar ambos grupos.
+Notemos que, al sumar las medianas de los tiempos empleados en cada fase, obtenemos un valor distinto de la mediana del tiempo de ciclo. En efecto, el ciclo al cual corresponde la mediana del tiempo de carguío bien podría ser uno de los ciclos de mayor tiempo de transporte. Si calculásemos las medias de los tiempos de cada fase sobre un mismo conjunto de ciclos completos, la suma de éstas coincidiría con la media del tiempo de ciclo. Por otra parte, hasta aquí hemos considerado conjuntamente los viajes al chancador y al botadero, aun cuando las rutas son distintas. En la última sección veremos cómo distinguir ambos destinos.
 
-Finalmente, verifiquemos una propiedad de los datos que depende de la aritmética de fechas: ¿El fin de cada ciclo coincide con el inicio del ciclo siguiente del mismo camión? Si lo hace, no hay tiempo “perdido” entre ciclos. Para evaluarlo necesitamos el camión de cada ciclo y comparar dentro de cada camión, lo que requiere agrupar. Lo resolveremos en la próxima sección, una vez que conozcamos `groupby()` con más profundidad. ◼︎
+Queda pendiente una verificación. Si restamos al inicio de un ciclo la fecha de término del ciclo anterior, ¿cuánto tiempo transcurre entre ambos? Ojo que dos filas consecutivas del archivo bien podrían corresponder a camiones distintos. A fin de efectuar la resta debemos ordenar los ciclos cronológicamente y comparar los registros de un mismo camión. Retomaremos este problema una vez que hayamos estudiado el método `groupby()`. ◼︎
 
 ## Indexación con fechas y tiempos
 
-En la sección anterior trabajamos con fechas como **valores** de una serie. En ésta, las fechas pasan al **índice**, y la serie se convierte en una **serie de tiempo**: Una secuencia de observaciones de una misma variable, cada una asociada al instante en que fue medida. Como comentamos en la entrada sobre tipos de datos, si los instantes están equiespaciados hablamos de una serie de tiempo **regular**, y en caso contrario, de una serie **irregular**.
+Hasta aquí hemos utilizado las fechas como valores de una serie. Consideremos ahora la serie de potencias del molino SAG del ejemplo (5.4). Si utilizamos la fecha de cada medición como etiqueta de la potencia correspondiente, podremos seleccionar, por ejemplo, todas las potencias registradas durante un mes haciendo uso del índice de la serie. A una sucesión de observaciones de una variable, cada una de ellas asociada al instante en que fue efectuada, la denominamos **serie de tiempo**.
 
-Nos concentraremos en **series de tiempo univariables**, es decir, en una única variable que evoluciona en el tiempo, lo que calza perfectamente con nuestra decisión de trabajar sólo con series. Usaremos principalmente la potencia del molino SAG que localizamos en el ejemplo (5.4), una serie regular de 15 minutos, y la cota del camión `T01`, una serie irregular de reportes GPS.
+Como comentamos en la entrada sobre tipos de datos, si el tiempo transcurrido entre dos observaciones consecutivas es constante, diremos que la serie es **regular** y, en caso contrario, **irregular**. Estudiaremos series de tiempo univariables, es decir, aquellas en que registramos una sola variable en función del tiempo. Para ello utilizaremos la potencia del molino SAG, medida cada 15 minutos salvo las interrupciones que acabamos de revisar, y la cota del camión `T01`, obtenida a partir de sus reportes GPS.
 
 ### El índice temporal
 
@@ -2287,7 +2297,7 @@ print(sag_power_local_kw.index.freq)
 print(pd.infer_freq(sag_power_local_kw.index[:100]))
 ```
 
-El índice está ordenado, lo que es indispensable para la mayoría de las operaciones temporales. Su atributo `freq` es `None`: Aunque los datos *parecen* regulares, el índice no tiene una frecuencia declarada. La función `pd.infer_freq()` intenta deducir la frecuencia a partir de las etiquetas y, sobre los primeros cien registros, encuentra intervalos de 15 minutos. ¿Por qué no declararla directamente? Porque la serie completa **no** es perfectamente regular, como descubrimos en el ejemplo (5.4): Hay huecos en las noches de fin del horario de verano.
+El índice está ordenado, lo que es indispensable para la mayoría de las operaciones temporales. Su atributo `freq` es `None`: Aunque los datos *parecen* regulares, el índice no tiene una frecuencia declarada. La función `pd.infer_freq()` intenta deducir la frecuencia a partir de las etiquetas y, sobre los primeros cien registros, encuentra intervalos de 15 minutos. ¿Por qué no declararla directamente? Porque la serie completa no es perfectamente regular, como descubrimos en el ejemplo (5.4): Hay huecos en las noches de fin del horario de verano.
 
 El método `asfreq()` convierte una serie a una frecuencia regular, creando las etiquetas que falten y rellenándolas con `NaN`. Es la forma más directa de hacer visibles los huecos:
 
@@ -2301,7 +2311,7 @@ print(len(sag_power_regular_kw), sag_power_regular_kw.isna().sum())
 print(sag_power_regular_kw.index.freq)
 ```
 
-La nueva serie tiene 16 registros más, todos `NaN`, y su índice ya declara la frecuencia de 15 minutos. Notemos que `asfreq()` construye la grilla con **instantes** equiespaciados, de modo que respeta correctamente los cambios de horario: En la noche de fin del horario de verano crea las ocho etiquetas de la hora repetida (cuatro con UTC−3 y cuatro con UTC−4), y en la de inicio no crea ninguna etiqueta para la hora inexistente.
+La nueva serie posee 16 registros adicionales, todos ellos con valor `NaN`, y su índice tiene una frecuencia de 15 minutos. Al construir la grilla de instantes equiespaciados, `asfreq()` omite la hora inexistente al inicio del horario de verano. Al término de éste debiésemos obtener ocho etiquetas para la hora repetida, cuatro con desfase UTC−3 y cuatro con desfase UTC−4. Verifiquémoslo para abril de 2024:
 
 ```{python}
 # Revisamos la grilla regular durante la noche de fin del horario de verano de 2024.
@@ -2312,7 +2322,7 @@ Ahí están las ocho etiquetas de la hora repetida, todas vacías: Las cuatro pr
 
 ### Búsqueda y selección de datos
 
-La forma más expresiva de seleccionar en una serie de tiempo es la **indexación con cadenas parciales**, que ya usamos al pasar: Si entregamos a `.loc[]` un texto que representa un período incompleto, como un año, un mes o un día, <strong><font color='darkmagenta'>Pandas</font></strong> selecciona **todos** los registros contenidos en ese período.
+Al utilizar la **indexación con cadenas parciales** podemos imputar a `.loc[]` un *string* que contenga sólo el año, el año y el mes o la fecha sin la hora. En este último caso, si disponemos de registros cada 15 minutos, obtendremos todos los correspondientes al día en cuestión. Seleccionemos, por ejemplo, las potencias registradas el 15 de marzo de 2024:
 
 ```{python}
 # Seleccionamos todos los registros de un día.
@@ -2322,7 +2332,7 @@ print(len(power_one_day_kw))
 power_one_day_kw.head(3)
 ```
 
-Un día completo contiene 96 registros de 15 minutos. Con la misma lógica podemos seleccionar un mes o un año completos, y también rangos entre dos períodos parciales, donde ambos extremos se incluyen **completos**:
+Un día completo contiene 96 registros de 15 minutos. Con la misma lógica podemos seleccionar un mes o un año completos, y también rangos entre dos períodos parciales, donde ambos extremos se incluyen completos:
 
 ```{python}
 # Seleccionamos un mes completo y un rango entre dos meses.
@@ -2335,7 +2345,7 @@ El rango `"2024-03":"2024-05"` incluye marzo, abril y mayo completos, porque cad
 ::: {.callout-note}
 ## Las cadenas parciales y la zona horaria
 
-Cuando el índice es consciente, las cadenas parciales se interpretan en la **zona horaria del índice**. Así, `"2024-03-15"` selecciona el 15 de marzo en hora chilena, desde la `00:00` hasta las `23:45` locales. Si el índice estuviera en UTC, el mismo texto seleccionaría otro conjunto de registros, desplazado en tres o cuatro horas.
+Cuando el índice es consciente, las cadenas parciales se interpretan en la zona horaria del índice. Así, `"2024-03-15"` selecciona el 15 de marzo en hora chilena, desde la `00:00` hasta las `23:45` locales. Si el índice estuviera en UTC, el mismo texto seleccionaría otro conjunto de registros, desplazado en tres o cuatro horas.
 :::
 
 #### Métodos de selección temporal
@@ -2343,7 +2353,7 @@ Cuando el índice es consciente, las cadenas parciales se interpretan en la **zo
 Además de `.loc[]`, existen varios métodos especializados:
 
 - `truncate(before, after)`: Conserva los registros entre dos instantes. Es equivalente a un rango con `.loc[]`, pero se encadena con mayor naturalidad.
-- `between_time(start_time, end_time)`: Conserva los registros cuya **hora del día** esté entre dos horas, sin importar la fecha.
+- `between_time(start_time, end_time)`: Conserva los registros cuya hora del día esté entre dos horas, sin importar la fecha.
 - `at_time(time)`: Conserva los registros con una hora del día exacta.
 - `first(offset)` y `last(offset)`: Conservan el período inicial o final de la serie, expresado como una duración. En las versiones recientes de <strong><font color='darkmagenta'>Pandas</font></strong> están obsoletos, y se recomienda usar `.loc[]` con las fechas límite.
 
@@ -2361,9 +2371,9 @@ Como cada registro de 15 minutos se etiqueta con el inicio de su intervalo, el �
 
 #### Búsqueda del registro más cercano
 
-A veces necesitamos el valor de la serie en un instante que **no coincide** con ninguna etiqueta. Por ejemplo, la potencia del molino en el instante exacto en que comenzó una campaña de revestimientos, o en el instante de un evento registrado por otro sistema. Hay dos formas habituales de resolverlo.
+A veces necesitamos el valor de la serie en un instante que no coincide con ninguna etiqueta. Por ejemplo, la potencia del molino en el instante exacto en que comenzó una campaña de revestimientos, o en el instante de un evento registrado por otro sistema. Hay dos formas habituales de resolverlo.
 
-El método `asof()` retorna el último valor **disponible** hasta un instante dado, es decir, el valor de la etiqueta más reciente que no sea posterior a ese instante. Es la pregunta natural para una señal de sensor: “¿Cuál era la última lectura conocida en ese momento?”
+¿Cuál era la última lectura de potencia de que disponíamos a las `10:11`? Mediante el método `asof()` podemos obtener el último valor válido registrado hasta el instante consultado, incluyendo la medición efectuada en dicho instante, de existir ésta:
 
 ```{python}
 # Definimos un instante que no coincide con ninguna etiqueta del índice.
@@ -2373,7 +2383,7 @@ query_time = pd.Timestamp("2024-03-15 10:11:00", tz="America/Santiago")
 sag_power_local_kw.asof(query_time)
 ```
 
-El valor retornado corresponde a la etiqueta de las `10:00`, la última lectura anterior a las `10:11`. Si, en cambio, queremos el registro más **cercano**, sin importar si es anterior o posterior, usamos el método `get_indexer()` del índice con el argumento `method="nearest"`, que retorna la **posición** de la etiqueta más cercana a cada instante consultado:
+El valor retornado corresponde a la etiqueta de las `10:00`, la última lectura anterior a las `10:11`. Si, en cambio, queremos el registro más cercano, sin importar si es anterior o posterior, usamos el método `get_indexer()` del índice con el argumento `method="nearest"`, que retorna la posición de la etiqueta más cercana a cada instante consultado:
 
 ```{python}
 # Buscamos la posición de la etiqueta más cercana al instante consultado.
@@ -2386,7 +2396,7 @@ nearest_position = sag_power_local_kw.index.get_indexer(
 sag_power_local_kw.iloc[nearest_position]
 ```
 
-Ahora obtenemos la etiqueta de las `10:15`, que está a sólo 4 minutos del instante consultado, mientras que la de las `10:00` está a 11 minutos. Las dos preguntas son distintas: `asof()` nunca mira hacia el futuro, mientras que la búsqueda del más cercano sí lo hace. Notemos que `get_indexer()` recibe una **lista** de instantes, de modo que puede resolver muchas consultas a la vez de manera vectorizada. Ésta es una herramienta clave para cruzar eventos de dos sistemas que registran en instantes distintos.
+Ahora obtenemos la etiqueta de las `10:15`, que está a sólo 4 minutos del instante consultado, mientras que la de las `10:00` está a 11 minutos. Las dos preguntas son distintas: `asof()` nunca mira hacia el futuro, mientras que la búsqueda del más cercano sí lo hace. Notemos que `get_indexer()` recibe una lista de instantes, de modo que puede resolver muchas consultas a la vez de manera vectorizada. Ésta es una herramienta clave para cruzar eventos de dos sistemas que registran en instantes distintos.
 
 #### Máscaras sobre componentes del calendario
 
@@ -2404,7 +2414,7 @@ sag_power_local_kw[sunday_noon_mask].head()
 
 ### Datos faltantes en series de tiempo
 
-En la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/) estudiamos con detalle cómo detectar, eliminar, rellenar e interpolar registros vacíos. En una serie de tiempo, esas mismas herramientas adquieren matices nuevos, porque el índice nos dice **cuánto tiempo** separa a cada observación de sus vecinas. Distinguiremos dos situaciones:
+En la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-ii/) estudiamos con detalle cómo detectar, eliminar, rellenar e interpolar registros vacíos. En una serie de tiempo, esas mismas herramientas adquieren matices nuevos, porque el índice nos dice cuánto tiempo separa a cada observación de sus vecinas. Distinguiremos dos situaciones:
 
 1. **Valores faltantes:** La etiqueta existe, pero su valor es `NaN`. Es lo que ocurre con los once reportes del camión `T01` cuya cota no fue registrada.
 2. **Etiquetas faltantes:** El instante ni siquiera aparece en el índice. Es lo que ocurre en una serie irregular cuando el GPS pierde la señal y no envía reportes, o en la grilla del historizador durante la hora ambigua.
@@ -2436,7 +2446,7 @@ duplicated_reports_m = truck_elevation_utc_m[
 )
 ```
 
-El argumento `keep=False` marca como duplicadas **todas** las apariciones de una etiqueta repetida, no sólo las segundas. Las 36 etiquetas repetidas tienen un único valor distinto: Son copias exactas, probablemente reportes reenviados por el equipo. Podemos eliminarlas sin pérdida de información, conservando la primera aparición:
+El argumento `keep=False` marca como duplicadas todas las apariciones de una etiqueta repetida, no sólo las segundas. Las 36 etiquetas repetidas tienen un único valor distinto: Son copias exactas, probablemente reportes reenviados por el equipo. Podemos eliminarlas sin pérdida de información, conservando la primera aparición:
 
 ```{python}
 # Eliminamos los reportes duplicados, conservando la primera aparición.
@@ -2447,7 +2457,7 @@ truck_elevation_clean_m = truck_elevation_utc_m[
 print(truck_elevation_clean_m.index.is_unique)
 ```
 
-Si los duplicados hubieran tenido valores distintos, la decisión sería otra: Podríamos promediarlos con `groupby(level=0).mean()`, o investigar cuál de los dos es correcto. **Eliminar duplicados sin revisar sus valores es una forma silenciosa de descartar información.**
+En este caso, da lo mismo cuál de los reportes repetidos conservemos. Si a una misma fecha tuviésemos asociadas dos cotas distintas, al utilizar `keep="first"` estaríamos escogiendo una de ellas conforme al orden en que leímos los registros. Dependiendo del origen de la duplicidad, podría interesarnos promediar ambas cotas mediante `groupby(level=0).mean()` o revisar con cuál de ellas debemos quedarnos.
 
 El segundo defecto es la **cadencia irregular**. Revisemos los intervalos entre reportes consecutivos:
 
@@ -2463,7 +2473,7 @@ report_intervals_s = (
 report_intervals_s.describe()
 ```
 
-La mediana es de 20 segundos, pero hay intervalos de hasta 100 segundos, que corresponden a pérdidas de señal. Para interpolar los `NaN` de una serie irregular, no basta con la interpolación lineal que conocimos en la entrada anterior, porque ésta supone que las observaciones están **equiespaciadas**: Usa la posición de cada registro, no su instante. El argumento `method="time"` corrige esto, ponderando la interpolación por el tiempo transcurrido entre las observaciones. Comparemos ambas alternativas en torno a un `NaN` cuyo vecino posterior está lejos en el tiempo:
+Si bien la mediana de los tiempos entre reportes consecutivos es de 20 segundos, tenemos intervalos de hasta 100 segundos, lo que podría deberse a pérdidas de señal. Recordemos que, por defecto, el método `interpolate()` supone que los registros están equiespaciados. Si tenemos tres registros consecutivos y desconocemos la cota del segundo, ¿a qué distancia de los otros dos lo ubicamos al interpolar? Comparemos la interpolación lineal por posición con la que obtenemos al imputar `method="time"`, la cual considera el tiempo transcurrido entre los reportes:
 
 ```{python}
 # Construimos una serie pequeña con un NaN y vecinos irregulares.
@@ -2485,7 +2495,7 @@ print(irregular_example_m.interpolate(method="time").iloc[1])
 
 El `NaN` está a 20 segundos del primer reporte y a 80 segundos del último. La interpolación por posición lo ubica a mitad de camino entre ambos valores, 305 m, ignorando los tiempos. La interpolación temporal lo ubica en el 20% del recorrido, 302 m, que es lo coherente si la cota varía de manera aproximadamente lineal en el tiempo.
 
-Apliquemos la interpolación temporal a la serie completa, pero limitando su alcance. El argumento `limit_area="inside"` restringe la interpolación a los `NaN` **rodeados** de valores válidos, sin extrapolar en los extremos de la serie:
+Apliquemos la interpolación temporal a la serie completa, pero limitando su alcance. El argumento `limit_area="inside"` restringe la interpolación a los `NaN` rodeados de valores válidos, sin extrapolar en los extremos de la serie:
 
 ```{python}
 # Interpolamos los NaN ponderando por el tiempo transcurrido.
@@ -2497,15 +2507,15 @@ truck_elevation_filled_m = truck_elevation_clean_m.interpolate(
 print(truck_elevation_filled_m.isna().sum())
 ```
 
-El tercer defecto es más sutil y lo abordaremos en la subsección de remuestreo: Una serie irregular no se puede comparar directamente con otra, ni resumir por intervalos fijos, sin antes llevarla a una grilla común.
+Aun después de interpolar los `NaN`, seguimos teniendo intervalos de distinta duración entre reportes consecutivos. En efecto, al interpolar modificamos los valores de la serie, conservando su índice. Cuando estudiemos el remuestreo veremos cómo obtener, a partir de estos mismos registros, una serie de cotas medias por minuto.
 
-¿Qué no permite concluir esta limpieza? Interpolar once valores en una serie de más de doce mil reportes no cambia ninguna conclusión global, pero tampoco **recupera** lo que el GPS no midió. Si un `NaN` coincidiera con un evento relevante, por ejemplo el instante exacto en que el camión cruza una rampa, la interpolación lo suavizaría. Como insistimos en la entrada anterior, interpolar es estimar, no observar. ◼︎
+Volvamos a los 302 m que obtuvimos al interpolar la cota del segundo registro. Supongamos que el camión recorrió los primeros 20 segundos por un tramo horizontal a 300 m de cota e inició el ascenso por la rampa inmediatamente después. En tal caso habríamos sobreestimado su cota en 2 m, aun cuando ambas mediciones extremas fuesen correctas. De los más de doce mil reportes de la serie interpolamos sólo once. La incidencia que tengan estas estimaciones dependerá, entre otras cosas, de si nos interesa calcular la cota media de todo el recorrido o la pendiente del tramo en que se encontraba el camión al perderse la señal. ◼︎
 
 ### Desplazamientos
 
-Muchas preguntas sobre series de tiempo comparan cada observación con otra **anterior**: ¿Cuánto cambió la potencia respecto de hace una hora? ¿Cuál fue el tonelaje de ayer? Para responderlas necesitamos **desplazar** la serie en el tiempo.
+Muchas preguntas sobre series de tiempo comparan cada observación con otra anterior: ¿Cuánto cambió la potencia respecto de hace una hora? ¿Cuál fue el tonelaje de ayer? Para responderlas necesitamos desplazar la serie en el tiempo.
 
-El método `shift()`, que ya usamos en la sección anterior, desplaza los **valores** de una serie un número de posiciones, manteniendo fijo el índice. Con `shift(1)`, cada etiqueta recibe el valor de la etiqueta anterior; el primer registro queda vacío, porque no tiene un anterior:
+El método `shift()`, que ya usamos en la sección anterior, desplaza los valores de una serie un número de posiciones, manteniendo fijo el índice. Con `shift(1)`, cada etiqueta recibe el valor de la etiqueta anterior; el primer registro queda vacío, porque no tiene un anterior:
 
 ```{python}
 # Seleccionamos una hora de la serie y la desplazamos una posición.
@@ -2515,7 +2525,7 @@ print(power_one_hour_kw.round(0).tolist())
 print(power_one_hour_kw.shift(1).round(0).tolist())
 ```
 
-En una serie regular, desplazar una posición equivale a desplazar 15 minutos. Pero si la serie tiene huecos, como la nuestra, desplazar posiciones puede comparar observaciones separadas por más tiempo del que creemos. Para desplazar según el **tiempo**, usamos el argumento `freq`, que en lugar de mover los valores **mueve el índice**:
+En una serie regular, desplazar una posición equivale a desplazar 15 minutos. Pero si la serie tiene huecos, como la nuestra, desplazar posiciones puede comparar observaciones separadas por más tiempo del que creemos. Para desplazar según el tiempo, usamos el argumento `freq`, que en lugar de mover los valores mueve el índice:
 
 ```{python}
 # Desplazamos el índice una hora hacia adelante.
@@ -2535,7 +2545,7 @@ power_change_1h_kw = sag_power_local_kw - sag_power_local_kw.shift(freq="1h")
 power_change_kw.nsmallest(3).round(0)
 ```
 
-Las caídas más bruscas, de más de 10 MW en 15 minutos, corresponden a detenciones del molino: La potencia cae desde su nivel de operación hasta un valor mínimo en un único intervalo. Notemos que `power_change_1h_kw` tiene un índice que es la **unión** de ambos índices, el original y el desplazado, porque el alineamiento crea etiquetas para todos los instantes presentes en al menos una de las dos series. Revisemos cuántas quedan vacías:
+Las caídas más bruscas, de más de 10 MW en 15 minutos, corresponden a detenciones del molino: La potencia cae desde su nivel de operación hasta un valor mínimo en un único intervalo. Notemos que `power_change_1h_kw` tiene un índice que es la unión de ambos índices, el original y el desplazado, porque el alineamiento crea etiquetas para todos los instantes presentes en al menos una de las dos series. Revisemos cuántas quedan vacías:
 
 ```{python}
 # Revisamos el largo y los NaN del cambio horario.
@@ -2554,7 +2564,7 @@ En <strong><font color='darkmagenta'>Pandas</font></strong>, las ventanas se def
 - **Ventana de largo fijo:** `rolling(4)` considera las últimas cuatro **observaciones**, sin importar cuánto tiempo abarquen.
 - **Ventana temporal:** `rolling("1h")` considera las observaciones de la última **hora**, sin importar cuántas sean. Requiere un índice temporal ordenado.
 
-En una serie regular sin huecos ambas son equivalentes. En una serie con huecos o irregular, sólo la ventana temporal tiene un significado físico constante. `rolling()` no calcula nada por sí mismo: Retorna un objeto que espera una agregación, como `mean()`, `median()`, `std()`, `min()`, `max()` o `quantile()`.
+Si disponemos de un registro cada 15 minutos, en una hora tendremos cuatro registros. De faltar uno de ellos en el índice, para reunir los últimos cuatro tendremos que remontarnos más atrás en el tiempo. El método `rolling()` nos permite especificar la ventana sobre la cual aplicaremos posteriormente un método de agregación, como `mean()`, `median()`, `std()`, `min()`, `max()` o `quantile()`. Comparemos las medias móviles que obtenemos al especificar una ventana de cuatro registros y una de una hora:
 
 ```{python}
 # Calculamos la media móvil de la última hora con ambos tipos de ventana.
@@ -2592,7 +2602,7 @@ week_upper_kw = week_mean_kw + 2 * power_std_6h_kw.loc[week_start:week_end]
 week_lower_kw = week_mean_kw - 2 * power_std_6h_kw.loc[week_start:week_end]
 ```
 
-Calculamos los estadígrafos móviles **antes** de seleccionar la semana, para que las primeras ventanas de la semana incluyan las observaciones del día anterior. Si seleccionáramos primero, las primeras seis horas de la semana tendrían ventanas incompletas. Exigimos al menos 12 observaciones (tres horas) en cada ventana con `min_periods=12`. Ahora graficamos:
+Calculamos los estadígrafos móviles antes de seleccionar la semana, para que las primeras ventanas de la semana incluyan las observaciones del día anterior. Si seleccionáramos primero, las primeras seis horas de la semana tendrían ventanas incompletas. Exigimos al menos 12 observaciones (tres horas) en cada ventana con `min_periods=12`. Ahora graficamos:
 
 ```{python}
 #| label: fig-banda-movil-potencia-sag
@@ -2649,7 +2659,7 @@ fig.grid(alpha=0.3)
 
 Usamos el método `fill_between()` del objeto gráfico, que sombrea el área entre dos curvas: Recibe las coordenadas horizontales (las fechas) y los límites inferior y superior de la banda, y el argumento `alpha` controla su transparencia.
 
-La @fig-banda-movil-potencia-sag muestra que, durante la operación normal, la potencia fluctúa dentro de una banda estrecha en torno a 14 MW. Cuando ocurre una detención, la media móvil cae con **retardo**, porque necesita acumular observaciones bajas, y la desviación estándar móvil se dispara, ensanchando la banda durante varias horas. Este comportamiento es una propiedad de cualquier ventana que termina en la observación actual: Suaviza, pero también **atrasa**. Notemos además que, durante las detenciones, el límite superior de la banda supera los 20 MW, una potencia que el molino nunca alcanza. Una banda de dos desviaciones estándar supone, implícitamente, una variabilidad simétrica en torno a la media, y cuando la ventana mezcla operación y detención ese supuesto deja de tener sentido físico.
+La @fig-banda-movil-potencia-sag muestra que, durante la operación normal, la potencia fluctúa dentro de una banda estrecha en torno a 14 MW. Cuando ocurre una detención, la media móvil cae con retardo, porque necesita acumular observaciones bajas, y la desviación estándar móvil se dispara, ensanchando la banda durante varias horas. Este comportamiento es una propiedad de cualquier ventana que termina en la observación actual: Suaviza, pero también atrasa. Notemos además que, durante las detenciones, el límite superior de la banda supera los 20 MW, una potencia que el molino nunca alcanza. Una banda de dos desviaciones estándar supone, implícitamente, una variabilidad simétrica en torno a la media, y cuando la ventana mezcla operación y detención ese supuesto deja de tener sentido físico.
 
 ::: {.callout-tip}
 ## Tip: Medianas móviles para señales con saltos
@@ -2659,7 +2669,7 @@ La media móvil es sensible a valores extremos: Una sola lectura anómala despla
 
 #### Medias móviles exponenciales
 
-Una alternativa a la ventana de largo fijo es la **media móvil exponencial**, que pondera **todas** las observaciones anteriores con pesos que decaen exponencialmente hacia el pasado: Las observaciones recientes pesan más y las antiguas, cada vez menos, sin un corte abrupto. Se calcula con el método `ewm()` (del inglés *exponentially weighted moving*), cuyo argumento `halflife` define la **vida media**: El tiempo después del cual una observación pesa la mitad que la más reciente.
+Al calcular una **media móvil exponencial**, las ponderaciones de las observaciones decrecen exponencialmente conforme nos alejamos del instante para el cual calculamos la media. De esta forma, una medición antigua sigue interviniendo en el cálculo, aun cuando su incidencia sea cada vez menor. Mediante el argumento `halflife` del método `ewm()` (del inglés *exponentially weighted moving*) podemos especificar la **vida media**. Si ésta es de una hora, a una medición efectuada hace una hora le corresponde la mitad de la ponderación de la medición actual y a una efectuada hace dos horas, la cuarta parte. Utilicemos las fechas del índice a fin de considerar el tiempo efectivamente transcurrido entre las mediciones:
 
 ```{python}
 # Calculamos una media móvil exponencial con vida media de una hora.
@@ -2680,7 +2690,7 @@ Cuando `halflife` es una duración, debemos entregar también los instantes de c
 - **Submuestreo** (del inglés *downsampling*): Pasar a una frecuencia **menor**, por ejemplo de 15 minutos a días. Cada nuevo período agrupa varias observaciones, que deben resumirse con una agregación.
 - **Sobremuestreo** (del inglés *upsampling*): Pasar a una frecuencia **mayor**, por ejemplo de días a horas. Aparecen nuevas etiquetas sin observaciones, que deben rellenarse o dejarse vacías.
 
-El método `resample()` funciona de manera parecida a `rolling()`: Recibe una frecuencia y retorna un objeto que espera una agregación. La diferencia es que las ventanas de `resample()` **no se traslapan**: Cada observación pertenece a exactamente un período.
+El método `resample()` funciona de manera parecida a `rolling()`: Recibe una frecuencia y retorna un objeto que espera una agregación. La diferencia es que las ventanas de `resample()` no se traslapan: Cada observación pertenece a exactamente un período.
 
 #### Submuestreo
 
@@ -2718,7 +2728,7 @@ daily_feed_t = fresh_feed_t.resample("D").sum()
 daily_feed_t.describe().round(0)
 ```
 
-El molino trata unas 66 mil toneladas diarias en un día típico. El resultado es una serie con frecuencia diaria, cuyas etiquetas son la medianoche **local** de cada día, porque el índice original estaba en hora local. Ahora bien, ¿todos los días tienen el mismo número de observaciones? Contémoslas con `size()`:
+El molino trata unas 66 mil toneladas diarias en un día típico. El resultado es una serie con frecuencia diaria, cuyas etiquetas son la medianoche local de cada día, porque el índice original estaba en hora local. Ahora bien, ¿todos los días tienen el mismo número de observaciones? Contémoslas con `size()`:
 
 ```{python}
 # Contamos las observaciones que componen cada día.
@@ -2732,7 +2742,7 @@ El molino trata unas 66 mil toneladas diarias en un día típico. El resultado e
 
 La mayoría de los días tiene 96 observaciones, pero cinco tienen sólo 92 y uno tiene una sola. Los días de 92 observaciones son los días con cambio de horario: Los de inicio del horario de verano duran realmente 23 horas, y los de fin del horario de verano perdieron la hora ambigua que eliminamos. El día con una observación es el último de la serie, que sólo contiene el registro de medianoche.
 
-Esto tiene una consecuencia práctica: **Sumar por día local produce días de distinta duración física.** Comparar el tonelaje del día de inicio del horario de verano con el de un día normal favorece al día normal, que tuvo una hora más de operación. Si la comparación importa, podemos normalizar por el número de horas efectivamente registradas, o agregar en UTC, donde todos los días duran 24 horas (aunque entonces los días no coinciden con la jornada de la planta).
+Supongamos que alimentamos el chancador a razón de 1000 tph durante todo el día. El día en que adelantamos los relojes totalizaremos 23000 t, mientras que al día siguiente totalizaremos 24000 t, aun cuando hayamos mantenido exactamente el mismo ritmo de alimentación. Si nos interesa comparar los ritmos medios de alimentación, podemos dividir el tonelaje de cada día por el número de horas cubiertas por los registros respectivos. También podríamos agrupar las mediciones por día en UTC, teniendo presente que los límites de cada día ya no coincidirán con la medianoche local de la faena.
 
 #### Turnos con `offset`
 
@@ -2745,7 +2755,7 @@ shift_feed_t = fresh_feed_t.resample("12h", offset="8h").sum()
 shift_feed_t.head(4).round(0)
 ```
 
-Cada etiqueta indica el **inicio** del turno: `2023-08-01 08:00` es el turno de día del 1 de agosto. El primer período comienza el 31 de julio a las `20:00`, porque la serie comienza en la medianoche del 1 de agosto, en medio del turno de noche: Ese primer turno está **incompleto**, con sólo 8 de sus 12 horas, y no debe compararse con los demás. Siempre que remuestreamos, los períodos de los extremos pueden estar incompletos.
+Cada etiqueta indica el inicio del turno: `2023-08-01 08:00` es el turno de día del 1 de agosto. El primer período comienza el 31 de julio a las `20:00`, porque la serie comienza en la medianoche del 1 de agosto, en medio del turno de noche: Ese primer turno está incompleto, con sólo 8 de sus 12 horas, y no debe compararse con los demás. Siempre que remuestreamos, los períodos de los extremos pueden estar incompletos.
 
 Los argumentos `label` y `closed` controlan, respectivamente, si cada período se etiqueta con su inicio o con su término, y qué extremo del intervalo le pertenece. Por defecto, los períodos se etiquetan con su inicio e incluyen su extremo izquierdo, lo que coincide con la convención del historizador, que etiqueta cada promedio de 15 minutos con el inicio de su intervalo.
 
@@ -2764,11 +2774,11 @@ print(three_days_t.resample("h").ffill().head(3))
 - `asfreq()` crea las etiquetas y las deja vacías, salvo las que coinciden con las originales.
 - `ffill()` (del inglés *forward fill*) propaga cada valor hacia adelante hasta la siguiente observación.
 
-Ninguna de las dos es correcta en general. Propagar el tonelaje **diario** a cada hora produce valores 24 veces mayores que el tonelaje horario real. Sobremuestrear no crea información: Sólo cambia la forma de representar la que ya teníamos, y la estrategia de relleno debe ser coherente con el significado de la variable. Para una magnitud **acumulada**, como un tonelaje, lo coherente sería repartir el total entre las horas; para una magnitud **instantánea**, como una temperatura, interpolar o propagar puede ser razonable.
+Supongamos que durante un día de 24 horas enviamos 24000 t a chancado. Si propagamos este valor a cada una de las horas y volvemos a sumar, ¡obtendremos 576000 t! Podríamos distribuir las 24000 t en partes iguales, asignando 1000 t a cada hora. Si bien recuperaríamos el tonelaje diario al sumar, estaríamos suponiendo que el ritmo de alimentación fue constante durante todo el día. Al sobremuestrear una variable como la temperatura, en cambio, podría ser razonable interpolar entre dos mediciones consecutivas o propagar la última medición disponible, dependiendo de la frecuencia con que midamos y de la rapidez con que varíe la temperatura.
 
 #### Remuestreo de series irregulares
 
-El remuestreo es también la forma natural de llevar una serie **irregular** a una grilla regular. Retomemos la cota limpia del camión `T01` y calculemos su cota media en intervalos de un minuto:
+El remuestreo es también la forma natural de llevar una serie irregular a una grilla regular. Retomemos la cota limpia del camión `T01` y calculemos su cota media en intervalos de un minuto:
 
 ```{python}
 # Llevamos la cota del camión a una grilla regular de un minuto.
@@ -2783,7 +2793,7 @@ Siete minutos no tienen ningún reporte, porque coinciden con las pérdidas de s
 
 ### Agregaciones que conservan el índice
 
-El remuestreo y las agregaciones con `groupby()` **reducen** la serie: Producen un valor por grupo. A veces, sin embargo, queremos el resultado de la agregación **en cada observación original**, por ejemplo para comparar cada registro con el promedio de su día. Para esto existe el método `transform()`, que aplica una agregación por grupo y **difunde** el resultado a todas las observaciones del grupo, conservando el índice original.
+Supongamos que deseamos calcular, para cada registro de potencia del molino, cuánto se aparta éste de la potencia media del día correspondiente. Si calculamos la media por día mediante `resample()` o `groupby()`, tendremos una sola media asociada a cada día. Para efectuar la resta nos convendría disponer de otra serie, indexada de la misma forma que la serie de potencias, en la cual a cada registro le corresponda la media de su día. Podemos obtener dicha serie haciendo uso del método `transform()`.
 
 Para agrupar por día sobre una serie de tiempo usamos `pd.Grouper()` con una frecuencia, que ya conocimos en la primera sección:
 
@@ -2800,7 +2810,7 @@ print(len(daily_mean_power_kw) == len(sag_power_local_kw))
 daily_mean_power_kw.head(3).round(0)
 ```
 
-La serie resultante tiene el mismo largo y el mismo índice que la original, y todas las observaciones de un mismo día comparten el mismo valor. Con ella podemos calcular, por ejemplo, la **desviación** de cada registro respecto del promedio de su día:
+La serie resultante tiene el mismo largo y el mismo índice que la original, y todas las observaciones de un mismo día comparten el mismo valor. Con ella podemos calcular, por ejemplo, la desviación de cada registro respecto del promedio de su día:
 
 ```{python}
 # Calculamos la desviación de cada registro respecto de la media de su día.
@@ -2811,7 +2821,7 @@ power_deviation_kw.describe().round(0)
 
 Como ambas series comparten el índice, la resta se alinea registro a registro sin ninguna preparación adicional. Esta operación es la base de muchas normalizaciones, como estandarizar cada observación con la media y la desviación estándar de su grupo.
 
-`transform()` también acepta otras agregaciones, como `"median"`, `"std"`, `"max"` o `"count"`, e incluso funciones propias. Además, existe una alternativa con `resample()`: Calcular la media diaria y luego **reindexarla** a las etiquetas originales, propagando cada valor diario con `reindex(..., method="ffill")`. El resultado es el mismo, pero `transform()` expresa la intención con mayor claridad.
+`transform()` también acepta otras agregaciones, como `"median"`, `"std"`, `"max"` o `"count"`, e incluso funciones propias. Además, existe una alternativa con `resample()`: Calcular la media diaria y luego reindexarla a las etiquetas originales, propagando cada valor diario con `reindex(..., method="ffill")`. El resultado es el mismo, pero `transform()` expresa la intención con mayor claridad.
 
 ### Agrupaciones con `groupby()`
 
@@ -2821,11 +2831,11 @@ Ya hemos usado `groupby()` varias veces: Con niveles de un índice jerárquico, 
 2. **Aplicar:** A cada grupo se le aplica una operación, que puede ser una agregación (como `mean()`), una transformación (como `transform()`) o un filtro.
 3. **Combinar:** Los resultados de todos los grupos se reúnen en una nueva serie.
 
-Lo más interesante es la variedad de **claves** que admite una serie. Puede ser un nivel del índice (`level=...`), un `pd.Grouper()`, un arreglo o índice del mismo largo que la serie, o **otra serie** alineada por índice.
+Lo más interesante es la variedad de claves que admite una serie. Puede ser un nivel del índice (`level=...`), un `pd.Grouper()`, un arreglo o índice del mismo largo que la serie, o otra serie alineada por índice.
 
 #### Agrupación por componentes del calendario
 
-Una clave muy útil son los propios componentes del índice temporal. Por ejemplo, el **perfil diario** de la potencia: La potencia mediana a cada hora del día, sobre todo el período.
+También podemos agrupar los registros haciendo uso de las componentes de las fechas del índice. A fin de estudiar el **perfil diario** de la potencia del molino, agrupemos las mediciones de todo el período conforme a la hora local en que se efectuaron y calculemos la mediana de cada grupo, expresada en MW:
 
 ```{python}
 # Calculamos la potencia mediana para cada hora del día, en MW.
@@ -2872,9 +2882,9 @@ fig.set_ylabel("Potencia mediana (MW)", fontsize=12, labelpad=8)
 fig.grid(alpha=0.3, axis="y")
 ```
 
-Recortamos el eje vertical con `set_ylim()` para que las barras no partan desde cero, porque de lo contrario todas parecerían idénticas. Esta decisión debe usarse con cuidado, porque **exagera visualmente** diferencias pequeñas. La @fig-perfil-diario-potencia-sag muestra un perfil casi plano, en torno a 13.8 MW, con dos excepciones claras: Las horas que comienzan a las `08:00` y a las `20:00`, cuya potencia mediana es entre 0.1 y 0.3 MW menor que la de sus vecinas. Esas dos horas coinciden con los **cambios de turno** habituales en una planta concentradora.
+Recortamos el eje vertical con `set_ylim()` para que las barras no partan desde cero, porque de lo contrario todas parecerían idénticas. Esta decisión debe usarse con cuidado, porque exagera visualmente diferencias pequeñas. La @fig-perfil-diario-potencia-sag muestra un perfil casi plano, en torno a 13.8 MW, con dos excepciones claras: Las horas que comienzan a las `08:00` y a las `20:00`, cuya potencia mediana es entre 0.1 y 0.3 MW menor que la de sus vecinas. Esas dos horas coinciden con los cambios de turno habituales en una planta concentradora.
 
-¿Podemos concluir que los cambios de turno *causan* una caída de potencia? No con este análisis. La coincidencia es sugerente, y es plausible que durante el traspaso de turno se posterguen ajustes o se reduzca la alimentación por precaución, pero un perfil de medianas sólo muestra una **asociación** con la hora del día. Para atribuirla al cambio de turno tendríamos que descartar otras explicaciones, por ejemplo rutinas de inspección programadas a esas horas, y revisar si la caída aparece también en la alimentación. Lo que sí entrega el perfil es una pregunta concreta para conversar con la operación.
+De atribuir esta disminución al cambio de turno, ¿qué esperaríamos observar en la alimentación del molino a esas mismas horas? Si durante la entrega del turno disminuyese el tonelaje alimentado, podríamos revisar en qué medida coinciden ambas disminuciones día a día. También convendría averiguar si a esas horas se efectúan inspecciones u otras actividades programadas. Al calcular la mediana para cada hora agrupamos las mediciones de distintos días, de modo que a partir de la figura difícilmente podríamos distinguir entre estas explicaciones.
 
 #### Agrupación por otra serie
 
@@ -2898,7 +2908,7 @@ shift_name = (
 )
 ```
 
-El turno de día va desde las `08:00` hasta las `19:45`, y el resto corresponde al turno de noche. La alimentación media es muy similar en ambos turnos: El turno de noche alimenta en promedio cerca de un 3% más. Si agrupamos por dos claves, el resultado tiene un **índice jerárquico**, lo que conecta esta sección con la primera:
+El turno de día va desde las `08:00` hasta las `19:45`, y el resto corresponde al turno de noche. La alimentación media es muy similar en ambos turnos: El turno de noche alimenta en promedio cerca de un 3% más. Si agrupamos por dos claves, el resultado tiene un índice jerárquico, lo que conecta esta sección con la primera:
 
 ```{python}
 # Calculamos el tonelaje mensual por turno, en millones de toneladas.
@@ -2914,7 +2924,7 @@ monthly_shift_feed_mt.head(4).round(3)
 
 #### Agrupación con operaciones dentro de cada grupo
 
-Finalmente, `groupby()` permite aplicar dentro de cada grupo operaciones que **no** son agregaciones, como `shift()` o `diff()`. Esto nos permite cerrar la pregunta que dejamos abierta en el ejemplo (5.5): ¿El fin de cada ciclo de acarreo coincide con el inicio del ciclo siguiente **del mismo camión**? Primero leemos el camión de cada ciclo:
+Finalmente, `groupby()` permite aplicar dentro de cada grupo operaciones que no son agregaciones, como `shift()` o `diff()`. Esto nos permite cerrar la pregunta que dejamos abierta en el ejemplo (5.5): ¿El fin de cada ciclo de acarreo coincide con el inicio del ciclo siguiente del mismo camión? Primero leemos el camión de cada ciclo:
 
 ```{python}
 # Leemos el camión de cada ciclo.
@@ -2927,7 +2937,7 @@ cycle_truck = read_series(
 cycle_truck.value_counts().sort_index()
 ```
 
-Ahora, dentro de cada camión, desplazamos el inicio de los ciclos una posición hacia atrás, de modo que cada ciclo reciba el inicio del ciclo **siguiente del mismo camión**. Como los ciclos están ordenados por camión y tiempo, `groupby(cycle_truck).shift(-1)` hace exactamente eso:
+Ahora, dentro de cada camión, desplazamos el inicio de los ciclos una posición hacia atrás, de modo que cada ciclo reciba el inicio del ciclo siguiente del mismo camión. Como los ciclos están ordenados por camión y tiempo, `groupby(cycle_truck).shift(-1)` hace exactamente eso:
 
 ```{python}
 # Obtenemos el inicio del ciclo siguiente del mismo camión.
@@ -2957,7 +2967,7 @@ pd.Series(
 )
 ```
 
-La mayoría de los ciclos empalma exactamente con el siguiente: El FMS registra la operación como una sucesión continua de ciclos, de modo que el tiempo improductivo entre ciclos (esperas, cambios de turno, colaciones) queda **dentro** de alguna fase y no entre ciclos. Los ciclos con hueco corresponden a interrupciones en el registro, y los ocho sin ciclo siguiente son el último ciclo de cada camión. Notemos que este análisis nos dice cómo **registra** el FMS los ciclos, no cuánto tiempo productivo tiene la flota: Esa pregunta exigiría conocer los estados de cada equipo, que este archivo no contiene.
+Observamos que, para la mayoría de los ciclos, la fecha de término coincide con la de inicio del ciclo siguiente del mismo camión. Los ocho ciclos para los cuales desconocemos la fecha de inicio del ciclo siguiente corresponden al último registro de cada uno de los ocho camiones. Ahora bien, si un camión permaneció media hora esperando ser cargado y dicha espera quedó incluida en una de las fases del ciclo, obtendremos igualmente una diferencia nula entre ciclos. Para cuantificar el tiempo improductivo de la flota tendríamos que disponer de los estados de los equipos y revisar, adicionalmente, qué ocurrió durante los intervalos que quedaron sin registro.
 
 ### Operaciones acumulativas
 
@@ -2966,9 +2976,9 @@ Las **operaciones acumulativas** calculan, para cada observación, un estadígra
 - `cumsum()`: Suma acumulada.
 - `cumprod()`: Producto acumulado.
 - `cummax()` y `cummin()`: Máximo y mínimo acumulados, es decir, el récord hasta la fecha.
-- `expanding()`: Una ventana que **crece** desde el inicio de la serie, y que acepta cualquier agregación, como `expanding().mean()`.
+- `expanding()`: Una ventana que crece desde el inicio de la serie, y que acepta cualquier agregación, como `expanding().mean()`.
 
-La suma acumulada es la herramienta natural para comparar la producción real contra un plan: El tonelaje acumulado del mes, día a día, contra la meta mensual. Para que la suma **se reinicie** cada mes, la combinamos con `groupby()`:
+La suma acumulada es la herramienta natural para comparar la producción real contra un plan: El tonelaje acumulado del mes, día a día, contra la meta mensual. Para que la suma se reinicie cada mes, la combinamos con `groupby()`:
 
 ```{python}
 # Calculamos el tonelaje acumulado de cada mes, día a día, en millones de toneladas.
@@ -3009,7 +3019,7 @@ is_stopped = sag_power_local_kw.lt(5000)
 is_stopped.mean().round(4)
 ```
 
-El molino está detenido en cerca del 7% de los registros. Ahora necesitamos agrupar los registros detenidos **consecutivos** en episodios. El truco consiste en detectar cada **cambio de estado** comparando cada valor con el anterior, y luego numerar los episodios con una suma acumulada:
+El molino está detenido en cerca del 7% de los registros. Ahora necesitamos agrupar los registros detenidos consecutivos en episodios. El truco consiste en detectar cada cambio de estado comparando cada valor con el anterior, y luego numerar los episodios con una suma acumulada:
 
 ```{python}
 # Detectamos los cambios de estado y numeramos los episodios con una suma acumulada.
@@ -3141,15 +3151,15 @@ Para dibujar las líneas verticales usamos `axvline()`, un método del objeto gr
 
 Los resultados de la conciliación son mixtos, y vale la pena leerlos con cuidado:
 
-- **Campañas 10, 12 y 13:** Existe una detención larga que comienza a pocas horas del término registrado, con una duración compatible con la detención entre campañas. El registro y la señal cuentan la misma historia.
-- **Campaña 11:** La detención más cercana comienza unos cinco días **antes** del término registrado. Puede que el registro tenga un error de fecha, o que se trate de otra detención y el cambio de revestimientos no haya dejado una huella clara en la potencia diaria.
+- **Campañas 10, 12 y 13:** La detención comienza a pocas horas del término registrado para cada campaña y su duración es similar al tiempo transcurrido hasta el inicio de la campaña siguiente.
+- **Campaña 11:** La detención más cercana comienza unos cinco días antes del término registrado. Conviene verificar si la fecha se digitó correctamente o si estamos asociando a la campaña una detención debida a otro motivo. También es posible que el cambio de revestimientos sea difícil de identificar a partir de la potencia diaria.
 - **Campañas 14 y 15:** No hay una detención larga cerca del término registrado: La más cercana a la campaña 14 ocurre 38 días después, y la más cercana a la campaña 15, cuatro meses antes. En particular, el registro indica 16 días entre el término de la campaña 14 y el inicio de la 15, pero la potencia muestra al molino operando durante ese período, con detenciones breves.
 
-¿Qué podemos concluir? Que las dos fuentes **no son consistentes entre sí** en la mitad de los casos. ¿Qué no podemos concluir? Cuál de las dos está equivocada. Un registro de campañas puede contener fechas de planificación en lugar de fechas reales, y una señal de potencia puede tener períodos rellenados por el historizador. Lo que este análisis sí entrega es una lista concreta de fechas que deben **verificarse** con el área de mantenimiento antes de usar el registro para, por ejemplo, modelar el desgaste de los revestimientos. Ese tipo de conciliación entre fuentes es una de las tareas más valiosas, y menos glamorosas, del trabajo con datos de planta. ◼︎
+De las seis fechas de término que pudimos contrastar con la potencia del molino, tres requieren de una revisión adicional. Volvamos al caso de la campaña 14. Si hubiésemos utilizado directamente la diferencia entre las fechas del registro de campañas, habríamos asignado dieciséis días de detención a un molino para el cual disponemos de mediciones de potencia compatibles con su operación durante parte importante de dicho período. Antes de utilizar estas fechas para modelar el desgaste de los revestimientos, convendría verificar con el área de mantenimiento si corresponden a las fechas programadas o a las efectivas y revisar si se rellenaron intervalos de la señal en el historizador. Cualquiera de estas circunstancias podría explicar parte de las diferencias observadas. ◼︎
 
 ## Manipulación de categorías
 
-Llegamos a la última familia de datos especializados. Ya nos hemos encontrado con las categorías varias veces: En la entrada sobre tipos de datos las presentamos como un tipo que ahorra memoria; en la entrada anterior las construimos con `pd.cut()` y revisamos tres atributos de su accesor; en esta entrada las vimos aparecer en los niveles de un `MultiIndex` y las usamos para decodificar identificadores de palas a gran velocidad. Es momento de estudiarlas de manera sistemática.
+Recordemos que, al decodificar los identificadores de las palas del ejemplo (5.3), efectuamos la operación sobre sólo 100 *strings* y utilizamos los códigos de las categorías para recuperar el resultado correspondiente a cada registro. En la entrada sobre tipos de datos estudiamos el efecto de esta representación sobre la memoria ocupada por una serie y en la entrada anterior utilizamos `pd.cut()` para construir categorías ordenadas. Ya las hemos encontrado también al estudiar los niveles de un `MultiIndex`. Retomemos los atributos `categories`, `codes` y `ordered` del accesor `.cat` y estudiemos cómo intervienen en las operaciones que podemos efectuar sobre estas series.
 
 ### Datos categóricos
 
@@ -3179,7 +3189,7 @@ print(cycle_destination_cat.cat.categories)
 print(cycle_destination_cat.cat.codes.head().tolist())
 ```
 
-Al convertir con `astype("category")`, <strong><font color='darkmagenta'>Pandas</font></strong> **infiere** las categorías a partir de los valores únicos presentes, las ordena alfabéticamente y las declara no ordenadas (`ordered=False`). El código `0` corresponde a `Botadero sur` y el `1`, a `Chancador primario`, porque ése es su orden alfabético, no porque uno sea anterior al otro.
+Al convertir con `astype("category")`, <strong><font color='darkmagenta'>Pandas</font></strong> infiere las categorías a partir de los valores únicos presentes, las ordena alfabéticamente y las declara no ordenadas (`ordered=False`). El código `0` corresponde a `Botadero sur` y el `1`, a `Chancador primario`, porque ése es su orden alfabético, no porque uno sea anterior al otro.
 
 Podemos declarar las categorías explícitamente construyendo un `CategoricalDtype`, lo que nos permite fijar el dominio y el orden en lugar de dejar que se infieran:
 
@@ -3204,7 +3214,9 @@ La pregunta más básica sobre una variable categórica es cuántas veces aparec
 
 - `normalize`: Si es `True`, retorna proporciones en lugar de conteos.
 - `sort` y `ascending`: Controlan si el resultado se ordena por frecuencia y en qué sentido. Con `sort=False`, se conserva el orden de aparición (o el orden de las categorías, si la serie es categórica).
-- `dropna`: Si es `False`, cuenta también los `NaN` como una categoría más.
+- `dropna`: Si es `False`, incluye en el conteo los registros con valor `NaN`.
+
+Comparemos los conteos que obtenemos al aplicar `value_counts()` a la serie original de destinos y a la serie categórica:
 
 ```{python}
 # Comparamos los conteos de la serie de texto y de la serie categórica.
@@ -3212,7 +3224,7 @@ print(cycle_destination.value_counts())
 print(cycle_destination_cat.value_counts())
 ```
 
-La diferencia es sutil pero importante: La serie categórica informa también la categoría `Stock intermedio`, con frecuencia **cero**. La serie de texto no puede hacerlo, porque no sabe que esa categoría existe. Cuando reportamos frecuencias, mostrar explícitamente las categorías sin observaciones evita que el lector concluya que no existían. Las proporciones se obtienen con `normalize=True`:
+La diferencia es sutil pero importante: La serie categórica informa también la categoría `Stock intermedio`, con frecuencia cero. La serie de texto no puede hacerlo, porque no sabe que esa categoría existe. Cuando reportamos frecuencias, mostrar explícitamente las categorías sin observaciones evita que el lector concluya que no existían. Las proporciones se obtienen con `normalize=True`:
 
 ```{python}
 # Calculamos la proporción de ciclos hacia cada destino.
@@ -3223,7 +3235,7 @@ Casi tres de cada cuatro ciclos terminan en el chancador primario. En una mina a
 
 #### Frecuencias de variables numéricas
 
-El método `value_counts()` también acepta el argumento `bins`, que divide una variable **numérica** en intervalos de igual ancho y cuenta las observaciones de cada uno. Es una forma rápida de construir una tabla de frecuencias, similar a un histograma:
+El método `value_counts()` también acepta el argumento `bins`, que divide una variable numérica en intervalos de igual ancho y cuenta las observaciones de cada uno. Es una forma rápida de construir una tabla de frecuencias, similar a un histograma:
 
 ```{python}
 # Leemos la carga útil de cada ciclo, en toneladas.
@@ -3257,7 +3269,7 @@ trips_by_truck_destination = (
 trips_by_truck_destination.head(6)
 ```
 
-El argumento `observed` controla qué hacer con las categorías sin observaciones. Con `observed=False`, el resultado incluye **todas** las combinaciones de categorías, aunque tengan frecuencia cero, como `Stock intermedio` para cada camión. Con `observed=True`, sólo incluye las combinaciones observadas. Ninguna de las dos es correcta en general: `observed=False` es preferible para reportes, donde importa mostrar el dominio completo, y `observed=True` para cálculos, donde las combinaciones vacías sólo agregan ruido.
+El argumento `observed` controla qué hacer con las categorías sin observaciones. Con `observed=False`, el resultado incluye todas las combinaciones de categorías, aunque tengan frecuencia cero, como `Stock intermedio` para cada camión. Con `observed=True`, sólo incluye las combinaciones observadas. Ninguna de las dos es correcta en general: `observed=False` es preferible para reportes, donde importa mostrar el dominio completo, y `observed=True` para cálculos, donde las combinaciones vacías sólo agregan ruido.
 
 ::: {.callout-note}
 ## Las tablas de contingencia
@@ -3267,11 +3279,11 @@ La serie `trips_by_truck_destination` es una **tabla de contingencia** escrita e
 
 ### Beneficios de las categorías
 
-Ya conocemos el beneficio más visible de las categorías: El ahorro de memoria. Pero no es el único, y en muchos casos ni siquiera es el más importante. Resumamos los cuatro beneficios principales.
+Volvamos a los identificadores de palas. Al convertirlos al tipo `category`, ¿qué ganamos con almacenar por separado los identificadores y los códigos asociados a cada uno de ellos?
 
-**El primer beneficio es la memoria.** Como vimos en la sección de *strings*, una serie categórica almacena cada valor distinto una sola vez y representa cada fila con un código entero pequeño. Con 100 palas y 14537 registros, la representación categórica ocupaba menos del 7% de la memoria de la representación `str`.
+Como vimos al estudiar la manipulación de *strings*, en una serie de 14537 registros correspondientes a 100 palas distintas, la serie categórica ocupó menos del 7% de la memoria requerida por la serie de tipo `str`. En efecto, cada uno de los 100 identificadores se almacena una sola vez, requiriéndose únicamente un entero pequeño por registro para identificar la pala correspondiente.
 
-**El segundo beneficio es la velocidad.** Las operaciones que comparan, agrupan o cuentan valores trabajan sobre los códigos enteros en lugar de los textos. Comparemos el tiempo de `value_counts()` sobre la serie de más de un millón de identificadores de palas que construimos en el ejemplo (5.3), en sus versiones de texto y categórica:
+Consideremos ahora el conteo de los carguíos efectuados por cada pala. Una vez codificados los identificadores, podemos efectuar el conteo sobre los enteros asociados a éstos. Algo similar ocurre al comparar o agrupar registros. Comparemos los tiempos de ejecución del método `value_counts()` para las dos representaciones de la serie de más de un millón de registros que construimos en el ejemplo (5.3):
 
 ```{python}
 %timeit many_shovel_codes.value_counts()
@@ -3280,7 +3292,7 @@ Ya conocemos el beneficio más visible de las categorías: El ahorro de memoria.
 
 La versión categórica es más rápida, porque contar enteros pequeños es más barato que contar textos. La diferencia es moderada porque el tipo `str` respaldado por <strong><font color='darkmagenta'>PyArrow</font></strong> ya está muy optimizado; frente al antiguo tipo `object`, la ventaja de las categorías sería mucho mayor.
 
-**El tercer beneficio es la validación.** Una serie categórica sólo admite valores de su dominio. Si intentamos asignar un valor que no es una de sus categorías, <strong><font color='darkmagenta'>Pandas</font></strong> lanza un error en lugar de aceptarlo silenciosamente:
+Hay otra propiedad de las series categóricas que resulta de particular interés al modificar sus valores. Retomemos la serie de destinos e intentemos asignar a su primer registro un destino que no hemos incluido entre sus categorías:
 
 ```{python}
 # Intentamos asignar un destino que no pertenece al dominio declarado.
@@ -3292,9 +3304,9 @@ except Exception as error:
     print(f"{type(error).__name__}: {error}")
 ```
 
-Este comportamiento es valioso en un flujo de datos: Un error tipográfico, como `Botadero  sur` con dos espacios, o un destino nuevo que nadie declaró, se detecta de inmediato en lugar de contaminar los reportes. Usamos `copy()` para no modificar la serie original durante la prueba.
+A fin de conservar los destinos originales efectuamos la asignación sobre una copia de la serie, obtenida mediante `copy()`. Notemos que obtendríamos el mismo error si, al digitar el nombre de un destino ya existente, adicionásemos un espacio entre dos palabras, por ejemplo `Botadero  sur`. En ambos casos estamos intentando asignar a un registro un valor ajeno al conjunto de categorías que declaramos.
 
-**El cuarto beneficio es la semántica.** Una serie categórica comunica, en su propio tipo de dato, cuál es el dominio de la variable y si sus categorías tienen orden. Esto permite que las operaciones posteriores, como ordenar, comparar o graficar, respeten ese significado sin que tengamos que recordarlo en cada paso.
+Adicionalmente, en el tipo de dato de la serie podemos especificar si existe una relación de orden entre sus categorías. Pensemos, por ejemplo, en las leyes de un mineral clasificadas como marginales, bajas, medias y altas. Si ordenásemos alfabéticamente estos cuatro *strings*, ¿en qué posición quedaría la ley marginal? Al declarar el orden de las categorías podemos utilizarlo posteriormente al comparar, ordenar o graficar las leyes.
 
 ::: {.callout-warning}
 ## Cuándo no usar categorías
@@ -3376,13 +3388,13 @@ grade_class_from_text = grade_class_text.astype(grade_class_dtype)
 grade_class_from_text.equals(grade_class)
 ```
 
-El método `equals()` verifica que ambas series tengan los mismos valores, el mismo índice y el mismo tipo. Si el texto contuviera una clase escrita de otra forma, como `Media` con mayúscula, ese valor se convertiría en `NaN`, porque no pertenece al dominio declarado. Por eso conviene **normalizar** el texto con el accesor `.str` antes de convertirlo, tal como hicimos en la entrada anterior.
+El método `equals()` verifica que ambas series tengan los mismos valores, el mismo índice y el mismo tipo. Si el texto contuviera una clase escrita de otra forma, como `Media` con mayúscula, ese valor se convertiría en `NaN`, porque no pertenece al dominio declarado. Por eso conviene normalizar el texto con el accesor `.str` antes de convertirlo, tal como hicimos en la entrada anterior.
 
 Finalmente, los métodos `cat.as_ordered()` y `cat.as_unordered()` permiten activar o desactivar el orden de una serie categórica existente, sin cambiar sus categorías.
 
 ### El accesor `.cat`
 
-El accesor `.cat` agrupa los atributos y métodos para inspeccionar y modificar las **categorías** de una serie, sin tocar directamente sus valores. Ya conocemos sus tres atributos de inspección:
+El accesor `.cat` agrupa los atributos y métodos para inspeccionar y modificar las categorías de una serie, sin tocar directamente sus valores. Ya conocemos sus tres atributos de inspección:
 
 - `cat.categories`: El índice de categorías.
 - `cat.codes`: La serie de códigos enteros.
@@ -3436,7 +3448,7 @@ print(cycle_destination_cat.cat.add_categories("Botadero norte").cat.categories)
 
 Después de agregar `Botadero norte`, el error que obtuvimos al asignar ese destino desaparecería, porque ahora forma parte del dominio. Ésta es la forma correcta de incorporar un valor nuevo: Ampliar explícitamente el dominio, en lugar de dejar que se cuele sin control.
 
-El método más delicado es `cat.set_categories()`, porque reemplaza el dominio completo **por nombre**. Cualquier valor que no esté en el nuevo dominio se convierte en `NaN`, sin error:
+El método más delicado es `cat.set_categories()`, porque reemplaza el dominio completo por nombre. Cualquier valor que no esté en el nuevo dominio se convierte en `NaN`, sin error:
 
 ```{python}
 # Reemplazamos el dominio con una lista que contiene un nombre mal escrito.
@@ -3448,7 +3460,7 @@ mistyped_destination = cycle_destination_cat.cat.set_categories(
 mistyped_destination.isna().sum()
 ```
 
-Bastó con escribir `Botadero Sur` con mayúscula para que los 340 ciclos hacia el botadero se convirtieran en `NaN`. Para cambiar el **nombre** de una categoría, el método correcto es `cat.rename_categories()`; `cat.set_categories()` está pensado para redefinir el dominio, y debe usarse sabiendo que descarta los valores que quedan fuera.
+Bastó con escribir `Botadero Sur` con mayúscula para que los 340 ciclos hacia el botadero se convirtieran en `NaN`. Para cambiar el nombre de una categoría, el método correcto es `cat.rename_categories()`; `cat.set_categories()` está pensado para redefinir el dominio, y debe usarse sabiendo que descarta los valores que quedan fuera.
 
 Finalmente, `cat.reorder_categories()` cambia el orden de las categorías, lo que afecta los códigos, el orden de los resultados de `value_counts(sort=False)` y el orden de los ejes en los gráficos:
 
@@ -3467,7 +3479,7 @@ Cerremos la sección con algunas situaciones que aparecen cuando las categorías
 
 #### Combinar series categóricas
 
-Si concatenamos dos series categóricas con **dominios distintos**, <strong><font color='darkmagenta'>Pandas</font></strong> no puede conservar el tipo categórico, porque no sabe qué dominio debería tener el resultado, y lo convierte al tipo de sus valores:
+Si concatenamos dos series categóricas con dominios distintos, <strong><font color='darkmagenta'>Pandas</font></strong> no puede conservar el tipo categórico, porque no sabe qué dominio debería tener el resultado, y lo convierte al tipo de sus valores:
 
 ```{python}
 # Construimos destinos de dos días con dominios inferidos distintos.
@@ -3478,7 +3490,7 @@ day_2_destination = pd.Series(["Chancador primario", "Stock intermedio"], dtype=
 pd.concat([day_1_destination, day_2_destination], ignore_index=True).dtype
 ```
 
-La solución más robusta es declarar un **único** `CategoricalDtype` y usarlo en todas las series que representan la misma variable, como hicimos con `destination_dtype`. Así, todas comparten dominio y códigos, y la concatenación conserva el tipo:
+La solución más robusta es declarar un único `CategoricalDtype` y usarlo en todas las series que representan la misma variable, como hicimos con `destination_dtype`. Así, todas comparten dominio y códigos, y la concatenación conserva el tipo:
 
 ```{python}
 # Concatenamos ambas series después de convertirlas al mismo tipo categórico.
@@ -3491,7 +3503,7 @@ pd.concat(
 ).dtype
 ```
 
-Cuando no conocemos el dominio de antemano, la función `union_categoricals()`, del módulo `pandas.api.types`, combina series categóricas construyendo la **unión** de sus dominios.
+Cuando no conocemos el dominio de antemano, la función `union_categoricals()`, del módulo `pandas.api.types`, combina series categóricas construyendo la unión de sus dominios.
 
 #### Categorías en el índice
 
@@ -3591,24 +3603,24 @@ fig.legend(title="Origen")
 fig.grid(alpha=0.3)
 ```
 
-Usamos líneas en lugar de barras porque, al tratarse de clases **ordenadas**, la forma del perfil entre una clase y la siguiente es informativa. El eje horizontal aparece en el orden `marginal`, `baja`, `media` y `alta` sin que hayamos ordenado nada, porque el índice categórico conserva el orden declarado.
+Usamos líneas en lugar de barras porque, al tratarse de clases ordenadas, la forma del perfil entre una clase y la siguiente es informativa. El eje horizontal aparece en el orden `marginal`, `baja`, `media` y `alta` sin que hayamos ordenado nada, porque el índice categórico conserva el orden declarado.
 
 La @fig-leyes-por-origen muestra que el mineral de las fases se concentra en las clases de ley baja y media, mientras que el de los stocks tiene una mayor proporción de ley marginal, algo coherente con la práctica habitual de acopiar el mineral de menor ley para procesarlo cuando la alimentación directa desde el rajo no alcanza. El mineral sin fase informada, que proviene de las minas `B`, `C` y `D`, muestra un perfil propio, con una mayor proporción de ley alta.
 
-¿Qué no podemos concluir? Que el origen **determina** la ley. Las clases de ley usan límites ilustrativos, y las minas sin fase informada son yacimientos distintos, con su propia geología. Además, el tonelaje de cada origen se concentra en períodos distintos, de modo que estas diferencias pueden reflejar tanto el tipo de origen como el momento en que se explotó cada uno. Lo que el gráfico sí permite es **describir** la composición del mineral enviado a chancado, una información clave para anticipar la recuperación metalúrgica. ◼︎
+Ahora bien, las minas `B`, `C` y `D` poseen características geológicas propias y los períodos en que cada una aportó mineral a la alimentación del chancador son distintos. Si, además, modificásemos las leyes utilizadas como límites en este ejemplo para definir las cuatro clases, cambiarían las proporciones que acabamos de graficar. Por lo tanto, si bien la figura nos permite describir la composición del mineral enviado a chancado según su procedencia, sería aventurado atribuir las diferencias de ley exclusivamente al origen del mineral. Para efectos de anticipar la recuperación metalúrgica nos interesaría revisar también cómo varía dicha composición en el tiempo. ◼︎
 
 ## Comentarios finales
 
-Con esta entrada cerramos el recorrido por las series de <strong><font color='darkmagenta'>Pandas</font></strong>. Si en la primera parte aprendimos qué es una serie y en la segunda cómo transformarla, en esta tercera parte aprendimos que la forma de manipular una serie depende de **qué representan** su índice y sus valores.
+Con esta entrada finalizamos el estudio de la manipulación de series de <strong><font color='darkmagenta'>Pandas</font></strong>. A lo largo de estas tres entradas hemos efectuado una serie de operaciones sobre columnas individuales de un DataFrame. Aun cuando en buena parte de los ejemplos nos interesaba modificar los valores de una columna, en varias oportunidades tuvimos que detenernos a revisar cómo estaba indexada la serie correspondiente.
 
-El índice jerárquico nos mostró que una etiqueta puede ser una tupla, y que esa estructura tiene reglas propias: Las selecciones parciales eliminan niveles, los rangos exigen un índice ordenado, los niveles conservan valores fantasma y, sobre todo, un gráfico necesita que decidamos qué nivel va en el eje y qué nivel distingue las series. También vimos que un índice jerárquico no es una tabla disfrazada, sino una forma larga de representar información que más adelante podremos *pivotear* hacia una tabla.
+Consideremos, por ejemplo, el tonelaje mensual enviado a chancado. Al seleccionar una mina en el primer nivel del `MultiIndex` obtuvimos una serie indexada por mes, la cual pudimos graficar directamente. Para comparar los tonelajes de varias minas sobre un mismo eje temporal repetimos la selección para cada una de ellas. Más adelante veremos cómo disponer estos mismos tonelajes en una tabla, utilizando los meses como índice y los nombres de las minas como etiquetas de sus columnas. A propósito de estas selecciones, estudiamos también el ordenamiento del índice, la eliminación de niveles al efectuar selecciones parciales y la permanencia de etiquetas en los niveles aun después de filtrar la serie.
 
-La sección de *strings* nos dejó un conjunto amplio de herramientas (búsquedas, extracciones, divisiones y reemplazos, con y sin expresiones regulares) y dos advertencias. La primera, ilustrada por las leyes de pirita, es que una operación de texto mal elegida puede corromper silenciosamente los datos, y que `errors="coerce"` oculta problemas en lugar de resolverlos. La segunda es que la optimización más efectiva rara vez es la más sofisticada: Antes de compilar con <strong><font color='darkmagenta'>Numba</font></strong> o de manipular bytes con <strong><font color='darkmagenta'>Numpy</font></strong>, conviene preguntarse cuántos valores distintos estamos procesando realmente.
+Al estudiar el accesor `.str` efectuamos búsquedas, extracciones, particiones y reemplazos de *strings*, tanto directamente como mediante expresiones regulares. Resulta interesante que el error que cometimos al convertir las leyes de pirita a números se haya debido a la eliminación de un solo carácter. Más aún, de haber verificado únicamente el tipo de dato de la serie resultante, habríamos dado por buena la conversión. En el caso de los identificadores de palas, conocer el formato de cada identificador y la cantidad de palas distintas nos permitió reducir considerablemente el número de operaciones requeridas, aspecto que conviene revisar antes de recurrir a la manipulación de bytes mediante <strong><font color='darkmagenta'>Numpy</font></strong> o a la compilación de una función mediante <strong><font color='darkmagenta'>Numba</font></strong>.
 
-Las fechas fueron, probablemente, la sección más exigente. Distinguimos instantes de horas civiles, fechas ingenuas de fechas conscientes, duraciones físicas de incrementos de calendario, y localizar de convertir. El caso del historizador mostró que los cambios de horario no son una curiosidad: Producen horas inexistentes y ambiguas que obligan a tomar decisiones explícitas y que, en el peor caso, destruyen información que ningún procesamiento posterior puede recuperar. La regla de almacenar en UTC y convertir sólo para presentar es la mejor defensa.
+En lo que respecta a la manipulación de fechas, bien vale la pena recordar la diferencia entre localizar una fecha y convertirla de una zona horaria a otra. En el primer caso debemos conocer en qué zona horaria se registró la hora civil y, eventualmente, a cuál de dos instantes corresponde una misma lectura del reloj. En el segundo ya conocemos el instante que deseamos representar en otra zona horaria. Esta distinción nos permitió interpretar los intervalos que obtuvimos al restar fechas consecutivas del historizador y revisar por qué, al adicionar un día de calendario a una fecha, no siempre transcurren 24 horas.
 
-Con las fechas en el índice, las series de tiempo nos abrieron un repertorio completo: Selecciones con cadenas parciales y por hora del día, búsquedas del registro más cercano, desplazamientos por posición y por tiempo, ventanas móviles fijas, temporales y exponenciales, remuestreos en ambas direcciones, transformaciones que conservan el índice, agrupaciones por calendario o por otras series y operaciones acumulativas. El ejemplo de las detenciones del molino reunió casi todas esas herramientas para conciliar dos fuentes de datos y terminó, honestamente, con una lista de preguntas para el área de mantenimiento en lugar de una conclusión. Y el perfil diario de potencia nos recordó que encontrar una asociación con la hora del día no es lo mismo que explicarla.
+Una vez indexadas las series por fecha pudimos seleccionar registros por período y por hora del día, buscar el registro más cercano a un instante dado y desplazar tanto los valores como las etiquetas de la serie. Estudiamos también el cálculo de estadígrafos en ventanas de largo fijo y de duración fija, la ponderación exponencial, el remuestreo, las agrupaciones, las transformaciones y las operaciones acumulativas. Al combinar varias de estas operaciones pudimos identificar, a partir de la potencia del molino SAG, tres términos de campaña cuyas fechas convendría revisar con el área de mantenimiento. En cambio, para explicar las disminuciones de potencia que observamos en torno a los cambios de turno requeriríamos información adicional acerca de la operación del molino.
 
-Finalmente, las categorías nos mostraron que su valor va más allá de la memoria: También aceleran operaciones, validan el dominio de una variable, conservan categorías sin observaciones y, cuando son ordinales, permiten comparar, ordenar y graficar respetando su significado.
+Finalmente, al clasificar las leyes del mineral enviado a chancado, nos interesaba que la ley marginal precediese a la ley baja, aun cuando al ordenar alfabéticamente sus nombres ocurriese lo contrario. Al declarar las categorías pudimos especificar dicho orden, conservar en el análisis clases sin observaciones y restringir los valores que podíamos asignar a la serie. Dependiendo del número de categorías y del número de registros, esta representación puede reducir también la memoria requerida y los tiempos de ejecución de algunas operaciones.
 
-Con esto, ya disponemos de una base sólida para trabajar con cualquier variable individual, sea numérica, textual, temporal o categórica. El siguiente paso natural es estudiar cómo conviven varias de estas series dentro de una misma estructura: El DataFrame. Allí, cada una de las operaciones que estudiamos sobre series volverá a aparecer, pero con un desafío adicional: Preservar la correspondencia entre todas las columnas de una tabla mientras las transformamos.
+En el ejemplo de los ciclos de acarreo utilizamos una serie para identificar el camión, otra para determinar el destino del viaje y varias series de fechas para calcular la duración de las distintas fases del ciclo. Supongamos que deseamos ordenar los ciclos conforme a su duración y conservar, para cada uno de ellos, el camión que lo efectuó, su destino y las fechas correspondientes. Si ordenásemos cada una de estas series por separado, ¿qué ocurriría con la correspondencia entre sus registros? En la siguiente entrada comenzaremos a estudiar la manipulación de DataFrames, lo que nos permitirá efectuar este tipo de operaciones sobre varias columnas simultáneamente.

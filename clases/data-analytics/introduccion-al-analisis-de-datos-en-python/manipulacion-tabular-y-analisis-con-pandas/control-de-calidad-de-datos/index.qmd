@@ -1,0 +1,2004 @@
+---
+title: "Control de calidad de datos"
+subtitle: "Criterios, puntajes y diagnóstico de las señales de un historizador de planta"
+section_href: "/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/"
+toc: true
+toc-depth: 4
+page-layout: article
+jupyter: nerdyminer
+number-offset: 10
+resources:
+  - datasets/pi_data.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que, al revisar los registros de un molino SAG, nos encontramos con que la potencia consumida fue de 13800 kW. ¿Tendremos algún reparo en utilizar este valor para calcular el consumo específico de energía? ¿Y si, al revisar los registros de los tres últimos meses, nos encontramos con que la potencia consumida fue siempre de 13800 kW?
+
+En esta entrada estudiaremos la calidad de los datos registrados por el historizador de una planta concentradora. Para ello, utilizaremos <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Pandas</font></strong> para evaluar seis criterios de calidad, calcular un puntaje y clasificar cada una de las señales del molino. Posteriormente, introduciremos defectos de magnitud y duración conocidas en una de estas señales y estudiaremos en qué condiciones logramos detectarlos.
+:::
+
+::: {.class-keywords}
+[Pandas]{.class-keyword}
+[Numpy]{.class-keyword}
+[Calidad de datos]{.class-keyword}
+[QA/QC]{.class-keyword}
+[Máscara de operación]{.class-keyword}
+[Estadísticos robustos]{.class-keyword}
+[Valores atípicos]{.class-keyword}
+[Puntaje de calidad]{.class-keyword}
+[Defectos sintéticos]{.class-keyword}
+[Análisis de sensibilidad]{.class-keyword}
+:::
+
+::: {.callout-note}
+## Sobre las fuentes de las clases de <font color='darkmagenta'>Pandas</font>
+
+Esta clase forma parte de una serie inspirada en el libro *Effective Pandas 2: Opinionated Patterns for Data Manipulation*, de Matt Harrison (2024), al que damos todo el crédito. El recorrido por <strong><font color='darkmagenta'>Pandas</font></strong> sigue la misma estructura del libro y adopta su filosofía de trabajo, en particular el encadenamiento de métodos, la elección cuidadosa de tipos de datos y la preferencia por operaciones vectorizadas por sobre los ciclos. Esta entrada y la anterior, en cambio, no tienen un capítulo equivalente en el libro: Son un cierre propio de la serie, en el que reunimos las herramientas de las clases anteriores en dos problemas completos. Para las dimensiones de la calidad de datos seguimos a Wang y Strong (1996); para los estadísticos robustos, a Tukey (1977) y a Iglewicz y Hoaglin (1993). Las referencias completas están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Introducción
+
+En la [entrada anterior](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/etl-y-elt-con-pandas/) verificamos, entre otras cosas, que los índices estuviesen en UTC, que no hubiese horas repetidas, que el tonelaje fuese mayor o igual a cero y que el porcentaje de sólidos estuviese comprendido entre un 50% y un 85%. Volvamos al caso de la potencia. Si el historizador registra 13800 kW cada 15 minutos, ¿qué ocurre al verificar la unicidad del índice?
+
+Pues bien, cada uno de los registros tiene asociada una fecha y hora distinta. Lo que se repite es el valor de la columna de potencia, el que, por lo demás, está dentro del rango de operación del molino.
+
+Ahora bien, ¿podemos atribuirle esta anomalía al transmisor de potencia? Para ello, tendríamos que revisar, por ejemplo, si el valor registrado por el sistema de control también se mantuvo constante. Si éste varió, nos interesará saber cómo se transfirieron los datos al historizador y qué valor se registró al interrumpirse la comunicación entre ambos sistemas.
+
+Antes de efectuar estos cálculos, recordemos algunas de las operaciones que estudiamos en las entradas anteriores y veamos en qué las utilizaremos:
+
+| Pieza del sistema | Dónde la vimos | Lo que agregaremos ahora |
+|---|---|---|
+| `NaN` y su significado | Segunda y tercera parte de series | Fracción de `NaN` durante la operación y longitud de los huecos |
+| Agrupaciones por mes | Tercera parte de series y segunda parte de DataFrames | Métricas mensuales y persistencia de un defecto entre meses |
+| Rachas de valores consecutivos | Tercera parte de series | Huecos y mesetas medidos como rachas |
+| Cuantiles, mediana y rango intercuartílico | Primera parte de series | Estadísticos robustos y cercos de Tukey |
+| Estilos de DataFrames | Tercera parte de DataFrames | Tablas de diagnóstico con colores por resultado |
+| Validación de tipos, claves y rangos | Entrada anterior | Evaluación y clasificación de las señales del molino |
+
+: Piezas del sistema de control de calidad revisadas en entradas anteriores y lo que agregaremos en esta entrada. {#tbl-contenidos-previos-calidad}
+
+::: {.callout-important}
+## Un comentario sobre gráficos y visualización
+
+Al igual que en las entradas anteriores, usaremos la API de graficación de <strong><font color='darkmagenta'>Pandas</font></strong>, construida sobre <strong><font color='darkmagenta'>Matplotlib</font></strong>, y explicaremos sólo lo necesario de esta última. Los diagramas los construiremos con <strong><font color='dodgerblue'>Mermaid</font></strong>.
+:::
+
+Comenzamos importando las librerías que usaremos durante toda la entrada:
+
+```{python}
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+```
+
+Como en las entradas anteriores, ajustamos el estilo y la resolución de los gráficos:
+
+```{python}
+# Seteamos algunas opciones de visualización para los gráficos.
+plt.style.use("bmh")
+plt.rcParams["figure.dpi"] = 90
+```
+
+## ¿Qué es la calidad de datos?
+
+Para ilustrar a qué nos referimos con la **calidad de los datos**, supongamos que nos falta un registro de potencia y que queremos calcular la energía consumida por el molino durante el mes. Si la potencia media durante esos 15 minutos hubiese sido de 13800 kW, al omitir el registro dejaríamos de contabilizar 3450 kWh. ¿Qué porcentaje del consumo mensual representa esta cantidad? ¿Qué ocurriría si, en cambio, quisiésemos estudiar el consumo de energía durante la hora en que nos faltó el registro?
+
+Si la potencia se hubiese mantenido constante durante esa hora, habríamos omitido la cuarta parte de la energía consumida. De ahí que, al evaluar si los datos son aptos para el uso que queremos darles (del inglés *fitness for use*), en el sentido de Wang y Strong (1996), debamos precisar, entre otras cosas, el período sobre el cual efectuaremos el cálculo.
+
+### Aseguramiento y control de calidad
+
+En la industria minera, la sigla **QA/QC** es familiar por otro contexto: El muestreo y el análisis químico de leyes. Allí, el **aseguramiento de calidad** (del inglés *quality assurance*, QA) reúne las prácticas que **previenen** los errores, como los protocolos de muestreo, la preparación de las muestras y la calibración de los equipos de laboratorio; el **control de calidad** (del inglés *quality control*, QC) reúne las mediciones que **detectan** los errores ya ocurridos, como los estándares, los blancos y los duplicados que se insertan en cada lote de muestras. La distinción se traslada sin cambios a los datos de un historizador:
+
+- **Aseguramiento:** La calibración periódica de los instrumentos, la configuración correcta de los rangos y de la compresión en el historizador, el contrato de datos de la entrada anterior. Ocurre antes de que existan los datos.
+- **Control:** La revisión de los datos registrados en busca de síntomas de falla. Ocurre después, y es lo que construiremos en esta entrada.
+
+Seguiremos la costumbre de llamar a cada uno de nuestros criterios por la sigla QA, numerados de QA1 a QA6, aunque, estrictamente, son controles: Miden síntomas en los datos ya registrados.
+
+### Dimensiones de la calidad
+
+Wang y Strong (1996) organizaron los atributos de la calidad de datos en dimensiones. No todas se pueden medir mirando sólo la señal. La **exactitud**, por ejemplo, exige comparar con una referencia independiente, como un análisis de laboratorio o un patrón de calibración. La @tbl-dimensiones-calidad resume las dimensiones que sí podemos evaluar con los datos del historizador y el criterio que asociaremos a cada una:
+
+| Dimensión | Pregunta que responde | Síntoma típico en un historizador | Criterio |
+|---|---|---|---|
+| Completitud | ¿Están los datos que deberían estar? | `NaN` dispersos por fallas de comunicación | QA1 |
+| Continuidad | ¿Hay períodos largos sin datos? | Huecos de días o semanas tras una falla del instrumento | QA2 |
+| Estabilidad | ¿Mide la señal lo mismo a lo largo del tiempo? | Un cambio de escala tras una calibración, una deriva lenta | QA3 |
+| Resolución | ¿Distingue la señal valores cercanos? | Un valor de sustitución que se repite, una cuantización gruesa | QA4 |
+| Vitalidad | ¿Responde la señal al proceso? | Un sensor pegado que repite el mismo valor durante horas | QA5 |
+| Validez | ¿Son físicamente posibles los valores? | Valores fuera del rango del instrumento o picos aislados | QA6 |
+| Consistencia | ¿Concuerdan las señales unidas por una relación física? | Un balance de masa que deja de cerrar | Balances entre señales |
+
+: Dimensiones de la calidad de datos que evaluaremos y el criterio asociado a cada una. {#tbl-dimensiones-calidad}
+
+Notemos lo que falta en la tabla. Ningún criterio puede afirmar que una señal es **exacta**: Un transmisor de potencia descalibrado en un 5%, que responde al proceso con resolución y continuidad perfectas, aprobará todos nuestros criterios. El control de calidad basado sólo en la señal detecta síntomas de falla, no confirma la verdad. Por eso la última dimensión de la tabla, la consistencia, no mira una señal sino varias: Compara instrumentos unidos por una relación física, y es lo más cerca que llegaremos de la exactitud sin un patrón externo. Volveremos sobre este límite al final de la entrada.
+
+## El caso de estudio
+
+Trabajaremos con las señales del mismo molino SAG de la entrada anterior. Recordemos el circuito y la ubicación de sus instrumentos en la @fig-circuito-molino-sag-calidad:
+
+```{mermaid}
+%%| label: fig-circuito-molino-sag-calidad
+%%| fig-cap: "Circuito de molienda SAG del caso de estudio y ubicación de sus instrumentos. La alimentación fresca se mide en la correa que llega desde el acopio; el agua de proceso se agrega en el chute de alimentación; los pebbles, fragmentos que el molino no logra moler, se separan en el harnero de descarga, se chancan y vuelven al molino, de modo que la alimentación total es la suma de la fresca y la recirculación. La potencia, la velocidad y la presión de los descansos se miden en el propio molino."
+flowchart TB
+    ST[("Acopio de<br/>mineral grueso")] --> CF["Correa de<br/>alimentación"]
+    CF -->|"Alimentación fresca<br/>fresh_feed_tph"| CH["Chute de<br/>alimentación"]
+    AG[("Agua de<br/>proceso")] -->|"process_water_m3h"| CH
+    CH -->|"Alimentación total<br/>total_feed_tph<br/>feed_solids_pct"| SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_speed_rpm<br/>bearing_pressure_psi<br/>liner_age_min")
+    SAG --> HD["Harnero de<br/>descarga"]
+    HD -->|"Sobretamaño<br/>(pebbles)"| PC["Chancador<br/>de pebbles"]
+    PC -->|"Recirculación"| CH
+    HD -->|"Bajo tamaño"| MB["Molienda secundaria<br/>y flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ST,CF ore
+    class AG water
+    class CH,HD,PC,MB equipment
+    class SAG mill
+```
+
+Los datos provienen del archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, que contiene datos simulados que emulan la descarga típica desde un historizador de planta: Un registro cada 15 minutos, con el promedio de ese intervalo, entre agosto de 2023 y octubre de 2025, para las ocho señales de la figura. Las fechas están en hora civil de Chile continental, sin desfase, y la columna `liner_age_min`, como ya sabemos, mide la edad de los revestimientos en horas pese a su nombre:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pi_data.csv" download="pi_data.csv">Descargar pi_data.csv</a>
+</div>
+
+Leamos el archivo y apliquemos, en una sola cadena, las decisiones que ya tomamos en la entrada anterior: Interpretamos las fechas en hora local, descartamos las horas inexistentes y ambiguas de los cambios de horario, expresamos el índice en UTC y corregimos los nombres de las columnas:
+
+```{python}
+# Leemos las señales del historizador y expresamos su índice en UTC.
+signals = (
+    pd.read_csv("datasets/pi_data.csv", parse_dates=["timestamp"])
+    .assign(
+        timestamp=lambda d: d["timestamp"]
+        .dt.tz_localize(
+            "America/Santiago",
+            nonexistent="NaT",
+            ambiguous="NaT",
+        )
+        .dt.tz_convert("UTC")
+    )
+    .dropna(subset=["timestamp"])
+    .set_index("timestamp")
+    .rename(
+        columns={
+            "sag_power_kw": "power_kw",
+            "sag_speed_rpm": "speed_rpm",
+            "liner_age_min": "liner_age_h",
+        }
+    )
+)
+
+print(signals.shape)
+signals.isna().sum()
+```
+
+Quedan 78125 registros de ocho señales. Las horas inexistentes de los cambios de horario, que traían `NaN` en todas las columnas, desaparecieron al localizar las fechas, y la única señal con `NaN` es la edad de los revestimientos, con 3403. Ya sabemos que esos `NaN` tienen un significado propio, y en esta entrada pondremos a prueba esa interpretación.
+
+Necesitamos también un **catálogo de señales**: El tipo de cada señal y su rango físico, tomados del contrato de datos de la entrada anterior. Distinguimos dos tipos de señal, porque, como veremos, no todos los criterios tienen sentido para ambos. Las señales **de proceso** miden una magnitud física que fluctúa con la operación; los **contadores** acumulan una cantidad que crece de manera monótona y se reinicia en ciertos eventos:
+
+```{python}
+# Declaramos el tipo y el rango físico de cada señal.
+catalog = pd.DataFrame(
+    {
+        "signal_type": ["proceso"] * 7 + ["contador"],
+        "min_value": [0, 0, 0, 0, 0, 0, 50, 0],
+        "max_value": [20000, 11, 1200, 5000, 5000, 2000, 85, 6000],
+        "unit": ["kW", "rpm", "psi", "t/h", "t/h", "m³/h", "%", "h"],
+    },
+    index=signals.columns,
+)
+
+catalog
+```
+
+Por último, como el historizador entrega meses de hora local, evaluaremos la calidad mes a mes según el calendario local. Construyamos una serie con el mes local de cada registro, alineada con el índice de las señales:
+
+```{python}
+# Asignamos a cada registro su mes calendario local.
+months = pd.Series(
+    signals.index.tz_convert("America/Santiago").strftime("%Y-%m"),
+    index=signals.index,
+    name="month",
+)
+
+months.value_counts().sort_index().head(4)
+```
+
+Hay 27 meses, de agosto de 2023 a octubre de 2025. El primero y el último están incompletos, algo que deberemos recordar al interpretar los resultados de esos meses.
+
+## La máscara de operación
+
+Supongamos que la balanza que mide la alimentación de mineral al molino registra 0 t/h durante ocho horas consecutivas. Si durante esas ocho horas la correa estuvo detenida y vacía, éste es precisamente el valor que esperaríamos obtener. Incluso podríamos aprovechar la detención para revisar el ajuste del cero de la balanza. En cambio, si la correa estuvo transportando mineral, nos interesará averiguar por qué la balanza registró ese valor.
+
+Como nos interesa estudiar las señales durante la operación del molino, comenzaremos por construir una **máscara de operación**, es decir, una serie Booleana que nos permita seleccionar los registros correspondientes a los períodos en que el molino estuvo operando.
+
+### Los pisos de las detenciones
+
+¿Cómo se ven los datos durante una detención? Observemos la potencia, la alimentación fresca, la presión de los descansos y la velocidad en una semana con detenciones:
+
+```{python}
+# Seleccionamos una semana con detenciones y rotulamos las señales con sus unidades.
+week = (
+    signals
+    .loc[
+        "2024-05-24":"2024-05-31",
+        ["power_kw", "fresh_feed_tph", "bearing_pressure_psi", "speed_rpm"],
+    ]
+    .rename(
+        columns={
+            "power_kw": "Potencia\n[kW]",
+            "fresh_feed_tph": "Alimentación\nfresca [t/h]",
+            "bearing_pressure_psi": "Presión de los\ndescansos [psi]",
+            "speed_rpm": "Velocidad\n[rpm]",
+        }
+    )
+)
+```
+
+```{python}
+#| label: fig-semana-con-detenciones
+#| fig-cap: "Cuatro señales del molino SAG durante la última semana de mayo de 2024, que incluye un cambio de revestimientos. Durante las detenciones, cada señal cae a un valor fijo: Su piso."
+axes = week.plot(
+    subplots=True,
+    figsize=(9, 7),
+    linewidth=0.8,
+    legend=False,
+    sharex=True,
+)
+
+# Rotulamos cada panel con el nombre de su señal.
+for ax_i, column_i in zip(axes, week.columns):
+    ax_i.set_ylabel(column_i)
+axes[-1].set_xlabel("")
+
+axes[0].figure.suptitle(
+    "Señales del molino SAG, 24 al 31 de mayo de 2024",
+    fontweight="bold",
+)
+plt.show()
+```
+
+Durante la detención larga del final de la semana, cada señal cae a un valor fijo, que llamaremos su **piso**: La potencia no baja de cierto valor, la alimentación y la presión de los descansos tampoco, y la velocidad cae a cero. Esos pisos son típicos de los datos de un historizador. Pueden ser el consumo real de los equipos auxiliares, el cero vivo de un transmisor con salida de 4 a 20 mA o un valor que el sistema de control escribe cuando el equipo está fuera de servicio. Contemos cuántas veces aparece el valor mínimo de cada señal:
+
+```{python}
+# Contamos los registros que repiten exactamente el mínimo de cada señal.
+floor_counts = (
+    signals
+    .drop(columns=["liner_age_h", "feed_solids_pct"])
+    .apply(lambda s: pd.Series({"floor": s.min(), "records": s.eq(s.min()).sum()}))
+    .T
+)
+
+floor_counts
+```
+
+Cada señal repite su mínimo exacto en decenas o miles de registros: Son los pisos de las detenciones. Dejamos fuera la edad de los revestimientos, que no tiene piso, y el porcentaje de sólidos, que durante las detenciones no cae a un valor fijo, sino que toma valores erráticos, desde cerca de 100% hasta un valor centinela del orden de $10^{35}$: Con el molino detenido no hay pulpa que medir. Si no los excluyéramos, un criterio que busca valores repetidos los confundiría con un sensor pegado, y uno que busca valores atípicos los marcaría como anomalías. La máscara de operación resuelve ambos problemas de una vez.
+
+### Operación y operación estable
+
+Usaremos la potencia como **señal maestra** de la máscara: Diremos que el molino opera en el registro $k$ si su potencia $P_{k}$ supera un umbral $P_{\min}$:
+
+::: {.eq-scroll}
+$$
+o_{k} = \begin{cases} 1 & \text{si } P_{k} > P_{\min} \\ 0 & \text{si no} \end{cases} \tag{10.1}
+$$
+:::
+
+Al igual que en la entrada anterior, utilizaremos $P_{\min} = 5000$ kW. Observemos que este valor es bastante inferior a los 14000 kW en torno a los cuales opera habitualmente el molino. Ahora bien, si el molino parte a mitad de un intervalo de 15 minutos, la potencia media del intervalo bien podría superar los 5000 kW. De acuerdo con la ecuación (10.1), incluiríamos este registro al calcular, por ejemplo, la mediana de la alimentación de mineral.
+
+Para excluir parte de los registros correspondientes a las partidas y detenciones, diremos que el molino se encuentra en **operación estable** en el registro $k$ si se encuentra operando tanto en dicho registro como en los registros inmediatamente anterior y posterior:
+
+::: {.eq-scroll}
+$$
+e_{k} = o_{k-1}\, o_{k}\, o_{k+1} \tag{10.2}
+$$
+:::
+
+El producto vale 1 sólo si los tres factores valen 1. En <strong><font color='darkmagenta'>Pandas</font></strong>, la ecuación (10.2) es el mínimo de una ventana móvil centrada de tres registros: Si alguno de los tres vale 0, el mínimo es 0. Construyamos ambas máscaras:
+
+```{python}
+# Construimos la máscara de operación y la de operación estable.
+operating = signals["power_kw"].gt(5000)
+stable = (
+    operating
+    .rolling(
+        3,
+        center=True,
+        min_periods=1,
+    )
+    .min()
+    .astype(bool)
+)
+
+pd.DataFrame(
+    {
+        "registros": [operating.sum(), stable.sum()],
+        "fraccion": [operating.mean(), stable.mean()],
+    },
+    index=["operación", "operación estable"],
+).round(4)
+```
+
+El molino estuvo operando durante el 93.4% del tiempo. Al exigir que estuviese operando también en los registros vecinos, excluimos un 0.8% adicional del total de registros. Observemos que, al especificar `min_periods=1`, en cada extremo de la serie efectuamos el cálculo con el registro del extremo y su único vecino. En lo sucesivo, evaluaremos las señales durante la operación estable, en el sentido que acabamos de definir.
+
+::: {.callout-warning}
+## La máscara también es una decisión
+
+Volvamos al caso en que la potencia registrada se mantiene en 14000 kW durante una detención. Al aplicar la máscara, incluiríamos en la evaluación de la balanza todas las horas en que ésta registró, correctamente, 0 t/h. Por esta razón, antes de atribuirle una anomalía a la balanza, nos convendría contrastar los períodos de operación obtenidos a partir de la potencia con los que obtendríamos a partir de la velocidad del molino o del estado del motor.
+:::
+
+## Arquitectura del sistema
+
+Con la máscara definida, el sistema funciona en dos etapas, como muestra la @fig-arquitectura-calidad. En la primera, cada señal se evalúa con seis criterios, QA1 a QA6, sobre los registros de operación estable. Cada criterio produce una métrica y una **bandera** Booleana, que vale verdadero cuando el criterio detecta un problema. En la segunda etapa, las banderas se combinan en un **puntaje de calidad**, con una compuerta que descarta de inmediato las señales casi vacías o casi pegadas, y el puntaje se traduce en una clase:
+
+::: {.zoomable-diagram}
+```{mermaid}
+%%| label: fig-arquitectura-calidad
+%%| fig-cap: "Arquitectura del sistema de control de calidad. Las señales del historizador se filtran con la máscara de operación estable; cada señal se evalúa con los criterios aplicables según su tipo, que producen una bandera cada uno; las banderas se combinan en un puntaje de calidad entre 0 y 6, y una compuerta envía directamente a la clase Malo las señales con más de la mitad de sus datos ausentes o planos."
+flowchart TB
+    HS[("Señales del<br/>historizador")] --> MK["Máscara de operación<br/>estable<br/>potencia > 5000 kW"]
+    CT[("Catálogo<br/>tipo y rango físico")] --> EV
+    MK --> EV["Evaluación por señal"]
+    EV --> Q1["QA1<br/>Completitud"]
+    EV --> Q2["QA2<br/>Continuidad"]
+    EV --> Q3["QA3<br/>Estabilidad"]
+    EV --> Q4["QA4<br/>Resolución"]
+    EV --> Q5["QA5<br/>Vitalidad"]
+    EV --> Q6["QA6<br/>Validez"]
+    Q1 --> SC["Puntaje de calidad<br/>QS entre 0 y 6"]
+    Q2 --> SC
+    Q3 --> SC
+    Q4 --> SC
+    Q5 --> SC
+    Q6 --> SC
+    SC --> GT{"Compuerta<br/>φ > 0.5 o ψ > 0.5"}
+    GT -->|"No"| CL["Clase según QS<br/><br/>Muy bueno<br/>Bueno<br/>Regular<br/>Malo"]
+    GT -->|"Sí"| BD["Clase Malo"]
+
+    classDef source fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef criterion fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef target fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef error fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class HS,CT source
+    class MK,EV,GT step
+    class Q1,Q2,Q3,Q4,Q5,Q6 criterion
+    class SC,CL target
+    class BD error
+```
+:::
+
+Supongamos que nos faltan ocho días consecutivos de registros de una señal durante la operación estable y que disponemos de todos los demás registros de los 27 meses. ¿Qué ocurrirá al evaluar su completitud y su continuidad? El porcentaje de datos faltantes podría superar el 20% en el mes en cuestión. Sin embargo, para activar QA1, tendríamos que superar dicho porcentaje en más de la mitad de los meses. En cambio, bastará con que la duración de este único período supere los siete días de operación para que se active QA2.
+
+Exigiremos que las anomalías se repitan en una determinada fracción de los meses al evaluar QA1, QA3 y QA6. Para QA2, QA4 y QA5 utilizaremos la duración y frecuencia de los períodos sin datos, la frecuencia con que se repiten los valores y la fracción del tiempo en mesetas, respectivamente. En la @tbl-criterios-calidad se resumen las métricas y los umbrales que utilizaremos en cada caso:
+
+| Criterio | Métrica | Se activa si |
+|---|---|---|
+| QA1 – Completitud | Fracción mensual de `NaN`, $\phi_{m}$ | $\phi_{m} > 0.20$ en más del 50% de los meses |
+| QA2 – Continuidad | Duración de los huecos de `NaN` consecutivos | Hay un hueco de más de 7 días, o 4 o más huecos de más de 4 horas cada 30 días |
+| QA3 – Estabilidad | Puntaje $z$ modificado de la mediana mensual y razón de rangos intercuartílicos | $\lvert z_{m} \rvert > 3.5$ o una razón fuera de $[1/3,\, 3]$ en más de un tercio de los meses |
+| QA4 – Resolución | Frecuencia del valor más repetido y número de valores distintos | El valor más repetido supera el 30% o hay menos de 10 valores distintos |
+| QA5 – Vitalidad | Fracción del tiempo en mesetas, $\psi$ | $\psi > 0.10$, con mesetas de al menos 4 registros iguales |
+| QA6 – Validez | Fracción mensual fuera del rango físico y fuera de los cercos de Tukey | Más de 0.1% fuera de rango o más de 1% fuera de los cercos en más de un tercio de los meses |
+
+: Los seis criterios del sistema de control de calidad, su métrica y la condición que activa su bandera. {#tbl-criterios-calidad}
+
+Declaremos los umbrales en un diccionario. Cada clave lleva el prefijo del criterio que la usa:
+
+```{python}
+# Declaramos todos los umbrales del sistema en un solo lugar.
+thresholds = {
+    "qa1_nan_fraction": 0.20,
+    "qa1_month_fraction": 0.50,
+    "qa2_max_gap_h": 7 * 24,
+    "qa2_gap_h": 4,
+    "qa2_gaps_per_30d": 4,
+    "qa3_z": 3.5,
+    "qa3_iqr_ratio_low": 1 / 3,
+    "qa3_iqr_ratio_high": 3,
+    "qa4_top_share": 0.30,
+    "qa4_min_distinct": 10,
+    "qa4_floor_fraction": 0.02,
+    "qa5_flat_records": 4,
+    "qa5_flat_fraction": 0.10,
+    "qa6_range_fraction": 0.001,
+    "qa6_tukey_k": 3,
+    "qa6_tukey_fraction": 0.01,
+    "qa6_bowley": 0.3,
+    "month_fraction": 1 / 3,
+    "gate": 0.5,
+}
+```
+
+¿De dónde salen estos números? Algunos tienen una justificación física o estadística clara, como el 3.5 del puntaje $z$ modificado, que proponen Iglewicz y Hoaglin (1993), o el factor 3 de los cercos de Tukey, que Tukey (1977) reserva para los valores “muy alejados”. Otros son convenciones razonables, como los 7 días de QA2 o el 30% de QA4, que se eligen pensando en el uso de los datos. Ninguno es sagrado, y por eso dedicaremos una sección completa a estudiar cuánto dependen los resultados de ellos.
+
+Una herramienta que usarán varios criterios es la detección de **rachas**: Secuencias de registros consecutivos que cumplen una condición, como ser `NaN` o repetir el valor anterior. Ya la usamos en la tercera parte de series para rellenar huecos breves. Escribamos una función que entregue la longitud de cada racha verdadera de una máscara:
+
+```{python}
+def run_lengths(mask):
+    """
+    Calcula la longitud de cada racha de valores verdaderos consecutivos.
+
+    Parámetros:
+    -----------
+    mask : Serie o arreglo Booleano.
+
+    Retorna:
+    --------
+    Una serie con el número de registros de cada racha verdadera, en orden de aparición.
+    """
+    # Marcamos el comienzo de cada racha y numeramos las rachas.
+    values = np.asarray(mask, dtype=bool)
+    starts = np.r_[True, values[1:] != values[:-1]]
+    run_id = np.cumsum(starts)
+
+    # Medimos cada racha y conservamos sólo las verdaderas.
+    runs = pd.Series(values).groupby(run_id).agg(["first", "size"])
+    return runs.loc[runs["first"], "size"].reset_index(drop=True)
+```
+
+La técnica es la misma de la tercera parte de series. El arreglo `starts` vale verdadero donde el valor cambia respecto del anterior, y su suma acumulada asigna un número distinto a cada racha. La función `np.r_[True, ...]` antepone un verdadero, porque el primer registro siempre comienza una racha. Probémosla con una máscara pequeña:
+
+```{python}
+# Probamos la función con una máscara de ejemplo.
+run_lengths([False, True, True, False, True, True, True, False])
+```
+
+Dos rachas verdaderas, de 2 y 3 registros. Con la máscara, el catálogo, los meses, los umbrales y las rachas, tenemos todo lo necesario para construir los criterios.
+
+## Los seis criterios
+
+Cada criterio será una función con la misma firma: Recibe la señal ya filtrada por la operación estable, la serie de meses correspondiente y el diccionario de umbrales, y entrega un diccionario con sus métricas y su bandera. Esa firma común permitirá, más adelante, aplicarlos todos en un ciclo. Preparemos los datos de operación estable:
+
+```{python}
+# Filtramos las señales y los meses por la operación estable.
+stable_signals = signals.loc[stable]
+stable_months = months.loc[stable]
+
+print(stable_signals.shape)
+```
+
+### QA1 – Completitud
+
+El primer criterio mide cuántos datos faltan. Para cada señal y cada mes $m$, la **fracción de `NaN`** es el número de registros con `NaN` dividido por el número de registros de operación estable del mes:
+
+::: {.eq-scroll}
+$$
+\phi_{m} = \frac{\big\lvert \{\, k \in m : e_{k} = 1,\ x_{k} \text{ es NaN} \,\}\big\rvert}{\big\lvert \{\, k \in m : e_{k} = 1 \,\}\big\rvert} \tag{10.3}
+$$
+:::
+
+donde $\lvert \cdot \rvert$ cuenta los elementos de un conjunto. Medir $\phi_{m}$ sólo en la operación estable es importante: Un `NaN` durante una detención puede ser legítimo, como el de los sólidos con el molino detenido, pero uno durante la operación es siempre información perdida. La bandera se activa si $\phi_{m}$ supera el 20% en más de la mitad de los meses. Notemos que la persistencia está en el criterio: Un mes con 60% de `NaN` por una falla de comunicaciones no basta para activarlo. Calculamos también $\phi$ global, la fracción de `NaN` de todo el período, que usará la compuerta:
+
+```{python}
+def qa1_completeness(x, months, thresholds):
+    """
+    Evalúa la completitud de una señal durante la operación estable.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal.
+    thresholds : Diccionario de umbrales del sistema.
+
+    Retorna:
+    --------
+    Un diccionario con la fracción global de NaN, la fracción de meses incompletos y la bandera.
+    """
+    # Calculamos la fracción de NaN de cada mes y la fracción de meses que superan el umbral.
+    monthly_nan = x.isna().groupby(months).mean()
+    failing_months = monthly_nan.gt(thresholds["qa1_nan_fraction"]).mean()
+
+    return {
+        "phi": x.isna().mean(),
+        "qa1_months": failing_months,
+        "QA1": failing_months > thresholds["qa1_month_fraction"],
+    }
+```
+
+Apliquemos el criterio a las ocho señales. Como la función recibe una serie, la aplicamos a cada columna con `apply()`, que entrega una serie de diccionarios, y la convertimos en una tabla con `pd.DataFrame()` y `.T`:
+
+```{python}
+# Evaluamos la completitud de cada señal.
+qa1_results = pd.DataFrame(
+    stable_signals.apply(
+        qa1_completeness,
+        months=stable_months,
+        thresholds=thresholds,
+    ).to_dict()
+).T
+
+qa1_results
+```
+
+Los argumentos con nombre de `apply()`, como `months` y `thresholds`, se entregan a la función junto con cada columna. Las siete señales de proceso están completas durante la operación estable, y la edad de los revestimientos tiene un 3% de `NaN` en ese período. Ninguna activa QA1. Ese 3%, sin embargo, es sorprendente: Esperábamos que los `NaN` de la edad de los revestimientos ocurrieran sólo durante los cambios de revestimientos, con el molino detenido. El criterio siguiente nos dirá dónde están.
+
+### QA2 – Continuidad
+
+La completitud global no distingue entre 300 `NaN` dispersos y 300 `NaN` consecutivos, pero el efecto es muy distinto: Los primeros se interpolan sin problema, como hicimos en la entrada anterior, mientras que un hueco de varios días es información irrecuperable. El segundo criterio mide los **huecos**: Rachas de `NaN` consecutivos durante la operación estable, cuya duración es el número de registros por 15 minutos. Como los registros fuera de la operación estable ya se excluyeron, la duración se mide en un **reloj de operación**: Una detención de dos días en medio de un hueco no lo alarga, porque esos registros no están en la señal filtrada.
+
+El criterio tiene dos condiciones, porque hay dos maneras de que una señal sea discontinua. La primera es un hueco muy largo, de más de 7 días: Una semana sin datos rompe cualquier análisis que dependa de la continuidad, como una serie de tiempo o un balance mensual. La segunda es una señal que se interrumpe con frecuencia: 4 o más huecos de más de 4 horas cada 30 días de operación, que delatan un instrumento o una comunicación inestable aunque cada hueco, por sí solo, sea breve:
+
+```{python}
+def qa2_continuity(x, months, thresholds, interval_h=0.25):
+    """
+    Evalúa la continuidad de una señal a partir de sus huecos de NaN consecutivos.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal, que este criterio no usa.
+    thresholds : Diccionario de umbrales del sistema.
+    interval_h : Duración de cada registro, en horas.
+
+    Retorna:
+    --------
+    Un diccionario con el hueco más largo, la frecuencia de huecos relevantes y la bandera.
+    """
+    # Medimos la duración de cada hueco y el tiempo total de operación, en horas.
+    gaps_h = run_lengths(x.isna()) * interval_h
+    operating_days = len(x) * interval_h / 24
+
+    # Calculamos el hueco más largo y los huecos relevantes cada 30 días.
+    longest_h = gaps_h.max() if len(gaps_h) else 0.0
+    gaps_per_30d = gaps_h.gt(thresholds["qa2_gap_h"]).sum() / (operating_days / 30)
+
+    return {
+        "longest_gap_h": longest_h,
+        "gaps_per_30d": gaps_per_30d,
+        "QA2": (longest_h > thresholds["qa2_max_gap_h"])
+        or (gaps_per_30d >= thresholds["qa2_gaps_per_30d"]),
+    }
+```
+
+La función recibe `months` aunque no lo use, para mantener la firma común de todos los criterios. Evaluemos las señales:
+
+```{python}
+# Evaluamos la continuidad de cada señal.
+qa2_results = pd.DataFrame(
+    stable_signals.apply(
+        qa2_continuity,
+        months=stable_months,
+        thresholds=thresholds,
+    ).to_dict()
+).T
+
+qa2_results
+```
+
+Las señales de proceso no tienen huecos, y la edad de los revestimientos activa QA2: Su hueco más largo dura 364 horas de operación, más de 15 días. ¿Dónde está ese hueco? Busquemos los bloques de `NaN` de la señal completa, sin filtrar, y la fracción de cada bloque en que el molino operaba:
+
+```{python}
+# Identificamos cada bloque de NaN consecutivos de la edad de los revestimientos.
+liner_is_nan = signals["liner_age_h"].isna()
+liner_blocks = (
+    pd.DataFrame(
+        {
+            "is_nan": liner_is_nan,
+            "block": liner_is_nan.ne(liner_is_nan.shift()).cumsum(),
+            "operating": operating,
+        }
+    )
+    .loc[liner_is_nan]
+    .reset_index()
+    .groupby("block")
+    .agg(
+        start=("timestamp", "first"),
+        end=("timestamp", "last"),
+        records=("is_nan", "size"),
+        operating_fraction=("operating", "mean"),
+    )
+    .reset_index(drop=True)
+)
+
+liner_blocks.round({"operating_fraction": 3})
+```
+
+Los seis bloques de `NaN` coinciden con los intervalos entre campañas del registro de revestimientos que usamos en la entrada anterior. Pero la fracción de operación cuenta dos historias muy distintas. En el primer bloque, a comienzos de agosto de 2023, y en los de mayo y noviembre de 2024, el molino estaba detenido casi todo el tiempo: Son cambios de revestimientos, y los `NaN` son legítimos. En cambio, en los bloques de diciembre de 2023, abril de 2025 y septiembre de 2025, el molino operó prácticamente todo el tiempo. El de abril de 2025 dura 16 días con el molino operando un 95% del tiempo, y un cambio de revestimientos de un molino SAG exige detenerlo.
+
+**Ejemplo 10.1 – Una contradicción entre dos fuentes:** Grafiquemos la potencia y la edad de los revestimientos alrededor del bloque de abril de 2025:
+
+```{python}
+# Seleccionamos el período alrededor del bloque de abril de 2025.
+april_2025 = signals.loc["2025-04-01":"2025-05-10", ["power_kw", "liner_age_h"]]
+```
+
+```{python}
+#| label: fig-edad-revestimientos-abril-2025
+#| fig-cap: "Potencia del molino SAG (panel superior) y edad de los revestimientos (panel inferior) entre el 1 de abril y el 10 de mayo de 2025. Durante los 16 días en que la edad de los revestimientos no tiene valor, la potencia muestra al molino operando casi sin interrupciones."
+axes = april_2025.plot(
+    subplots=True,
+    figsize=(9, 5),
+    linewidth=0.8,
+    legend=False,
+    sharex=True,
+)
+axes[0].set_ylabel("Potencia [kW]")
+axes[1].set_ylabel("Edad de los\nrevestimientos [h]")
+axes[1].set_xlabel("")
+axes[0].figure.suptitle(
+    "Potencia y edad de los revestimientos, abril de 2025",
+    fontweight="bold",
+)
+plt.show()
+```
+
+El 11 de abril de 2025, los revestimientos acumulaban unas 3500 horas de operación. El 27 de abril, al reanudarse el registro, su edad era de cero horas. A juzgar por estas dos observaciones, ¿en qué fecha se efectuó el cambio de revestimientos?
+
+Al revisar la potencia durante esos 16 días, observamos que, salvo algunas detenciones breves, el molino estuvo operando. Las demás señales de proceso también dan cuenta de ello. Nos interesaría, entonces, comparar las fechas de término e inicio de ambas campañas con las de la orden de trabajo correspondiente al cambio de revestimientos. En particular, tendríamos que verificar si la fecha en que se reinició el contador coincide con aquélla en que el molino volvió a operar con los revestimientos nuevos. ◼︎
+
+Recordemos que en el ejemplo (9.1) de la entrada anterior utilizamos la edad de los revestimientos. Si quisiésemos repetir ese análisis, tendríamos que revisar los tres bloques sin datos que identificamos al evaluar QA2. Descontar las horas de detención nos permitió cuantificar cuántas horas de operación del molino quedaron sin una edad de revestimientos asociada.
+
+### QA3 – Estabilidad
+
+Una señal estable mide lo mismo a lo largo del tiempo: Su nivel típico y su dispersión típica cambian con el proceso, pero no saltan de un mes a otro por razones instrumentales. El tercer criterio busca meses cuyo nivel o dispersión se alejan del comportamiento habitual de la señal. Para describir cada mes usaremos estadísticos **robustos**, que no se dejan arrastrar por unos pocos valores extremos: La **mediana** mensual $\tilde{x}_{m}$ para el nivel y el **rango intercuartílico** mensual $\mathrm{IQR}_{m}$, la diferencia entre los percentiles 75 y 25, para la dispersión.
+
+Para decidir si la mediana de un mes es anormal, la comparamos con la mediana de todas las medianas mensuales, $\tilde{x}$, mediante el **puntaje $z$ modificado** de Iglewicz y Hoaglin (1993):
+
+::: {.eq-scroll}
+$$
+z_{m} = \frac{\tilde{x}_{m} - \tilde{x}}{s} \quad ;\quad s = \max\big(1.4826 \cdot \mathrm{MAD},\ 0.5 \cdot \widetilde{\mathrm{IQR}}\big) \tag{10.4}
+$$
+:::
+
+donde $\mathrm{MAD}$ es la **desviación absoluta mediana** de las medianas mensuales, es decir, la mediana de $\lvert \tilde{x}_{m} - \tilde{x} \rvert$, y $\widetilde{\mathrm{IQR}}$ es la mediana de los rangos intercuartílicos mensuales. El factor 1.4826 convierte la MAD en una estimación de la desviación estándar cuando los datos son Gaussianos, de modo que $z_{m}$ se lee como un puntaje $z$ clásico, pero inmune a los meses extremos. El máximo de la ecuación (10.4) cumple una función práctica: Si las medianas mensuales de una señal son casi idénticas, la MAD es diminuta y cualquier variación pequeña produciría un $z_{m}$ enorme. El segundo término impone un piso a la escala, equivalente a un cuarto del rango intercuartílico típico de un mes: Un cambio de nivel que no supere esa fracción de la dispersión habitual de la señal no tiene importancia práctica.
+
+Para la dispersión, comparamos el rango intercuartílico de cada mes con el típico mediante su razón:
+
+::: {.eq-scroll}
+$$
+r_{m} = \frac{\mathrm{IQR}_{m}}{\widetilde{\mathrm{IQR}}} \tag{10.5}
+$$
+:::
+
+Un mes es anormal si $\lvert z_{m} \rvert > 3.5$, o si su dispersión es menos de un tercio o más del triple de la típica, es decir, si $r_{m} \notin [1/3,\, 3]$. La bandera se activa si más de un tercio de los meses son anormales. La función devuelve, además de la bandera, los meses anormales, que serán útiles para el diagnóstico:
+
+```{python}
+def qa3_stability(x, months, thresholds):
+    """
+    Evalúa la estabilidad del nivel y la dispersión mensual de una señal.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal.
+    thresholds : Diccionario de umbrales del sistema.
+
+    Retorna:
+    --------
+    Un diccionario con el mayor |z| mensual, la fracción de meses anormales,
+    esos meses y la bandera.
+    """
+    # Describimos cada mes por su mediana y su rango intercuartílico.
+    monthly = x.groupby(months).quantile([0.25, 0.5, 0.75]).unstack()
+    median_m = monthly[0.5]
+    iqr_m = monthly[0.75] - monthly[0.25]
+
+    # Calculamos el puntaje z modificado de cada mes y la razón de dispersiones.
+    deviation_m = median_m - median_m.median()
+    mad = deviation_m.abs().median()
+    scale = max(1.4826 * mad, 0.5 * iqr_m.median())
+    z_m = deviation_m / scale
+    ratio_m = iqr_m / iqr_m.median()
+
+    # Marcamos los meses anormales y la fracción que representan.
+    abnormal_m = (
+        z_m.abs().gt(thresholds["qa3_z"])
+        | ratio_m.lt(thresholds["qa3_iqr_ratio_low"])
+        | ratio_m.gt(thresholds["qa3_iqr_ratio_high"])
+    )
+
+    return {
+        "max_abs_z": z_m.abs().max(),
+        "qa3_months": abnormal_m.mean(),
+        "qa3_abnormal": ", ".join(abnormal_m[abnormal_m].index),
+        "QA3": abnormal_m.mean() > thresholds["month_fraction"],
+    }
+```
+
+Usamos `quantile()` con una lista de probabilidades sobre un objeto agrupado: El resultado tiene un índice jerárquico de mes y probabilidad, y `unstack()` lleva las probabilidades a las columnas. La estabilidad no tiene sentido para un contador, cuyo nivel crece por definición, así que evaluaremos sólo las señales de proceso:
+
+```{python}
+# Evaluamos la estabilidad de las señales de proceso.
+process_columns = catalog.index[catalog["signal_type"].eq("proceso")]
+
+qa3_results = pd.DataFrame(
+    stable_signals[process_columns].apply(
+        qa3_stability,
+        months=stable_months,
+        thresholds=thresholds,
+    ).to_dict()
+).T
+
+qa3_results
+```
+
+Ninguna señal activa QA3. El mayor $\lvert z_{m} \rvert$, de 3.23, corresponde a la potencia, y está cerca del umbral. Tres señales tienen algún mes anormal, siempre por la dispersión y nunca por el nivel. El caso más interesante es la presión de los descansos, con tres meses anormales: Diciembre de 2023, noviembre de 2024 y mayo de 2025. Los dos primeros coinciden con cambios de revestimientos, y el tercero es el mes siguiente a la campaña de abril de 2025 que discutimos en QA2.
+
+**Ejemplo 10.2 – ¿Proceso o instrumento?:** Comparemos la distribución mensual de la presión de los descansos mediante un diagrama de caja por mes:
+
+```{python}
+# Ordenamos la presión de los descansos por mes en columnas.
+bearing_by_month = (
+    stable_signals["bearing_pressure_psi"]
+    .to_frame()
+    .assign(month=stable_months)
+    .pivot(columns="month", values="bearing_pressure_psi")
+)
+```
+
+```{python}
+#| label: fig-presion-descansos-mensual
+#| fig-cap: "Distribución mensual de la presión de los descansos del molino SAG durante la operación estable. Los meses con cambio de revestimientos muestran una dispersión mucho mayor que la habitual."
+ax = bearing_by_month.plot(
+    kind="box",
+    figsize=(9, 4.5),
+    rot=90,
+    showfliers=False,
+)
+ax.set_ylabel("Presión de los\ndescansos [psi]")
+ax.set_title(
+    "Presión de los descansos por mes",
+    loc="left",
+    fontweight="bold",
+)
+plt.show()
+```
+
+Observemos que, en los tres meses que identificamos anteriormente, la altura de la caja, es decir, el rango intercuartílico de la presión de los descansos, es varias veces la de las cajas de los meses restantes. ¿Qué relación podría tener esto con el cambio de revestimientos? Al vaciar el molino y volver a cargarlo, varía el peso de la carga y, por consiguiente, la presión en los descansos. Una vez verificadas las fechas de los cambios, podríamos repetir el cálculo excluyendo los días inmediatamente posteriores a cada uno de ellos y comparar los rangos intercuartílicos obtenidos.
+
+Ahora bien, ¿cuántos meses tendrían que presentar anomalías para que se activase QA3? La tercera parte de 27 es 9. Como exigimos que la fracción de meses sea estrictamente mayor que un tercio, tendríamos que haber identificado, a lo menos, 10 meses. En este caso identificamos sólo 3. ◼︎
+
+### QA4 – Resolución
+
+Una señal con buena resolución distingue valores cercanos: Dos registros de potencia rara vez coinciden en todos sus decimales. Cuando un mismo valor exacto se repite en una fracción importante de los registros, algo lo está produciendo artificialmente. Puede ser un **valor de sustitución**, que el sistema escribe cuando pierde la comunicación con el instrumento, como el último valor válido o un valor por defecto; puede ser una **cuantización** gruesa, por ejemplo un transmisor configurado para informar en pasos de 50 m³/h; o puede ser una señal que, en realidad, es un estado discreto disfrazado de medición continua.
+
+El cuarto criterio usa dos métricas: La fracción de registros que ocupa el valor más repetido y el número de valores distintos. La bandera se activa si el valor más repetido supera el 30% de los registros o si hay menos de 10 valores distintos. Antes de calcularlas, excluimos los valores cercanos a cero, menores que un 2% del percentil 95 de la señal: Aunque la operación estable elimina los pisos de las detenciones, algunas señales pueden valer legítimamente cero durante la operación, como el agua de proceso de un circuito que a veces opera sin ella, y no queremos confundir ese cero con un valor de sustitución:
+
+```{python}
+def qa4_resolution(x, months, thresholds):
+    """
+    Evalúa la resolución de una señal a partir de sus valores exactos repetidos.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal, que este criterio no usa.
+    thresholds : Diccionario de umbrales del sistema.
+
+    Retorna:
+    --------
+    Un diccionario con la fracción del valor más repetido, el número de valores
+    distintos y la bandera.
+    """
+    # Excluimos los valores cercanos a cero, que pueden ser legítimos.
+    values = x.dropna()
+    values = values.loc[values.gt(thresholds["qa4_floor_fraction"] * values.quantile(0.95))]
+
+    # Medimos la frecuencia del valor más repetido y el número de valores distintos.
+    top_share = values.value_counts(normalize=True).iloc[0]
+    n_distinct = values.nunique()
+
+    return {
+        "top_share": top_share,
+        "n_distinct": n_distinct,
+        "QA4": (top_share > thresholds["qa4_top_share"])
+        or (n_distinct < thresholds["qa4_min_distinct"]),
+    }
+```
+
+Evaluemos las ocho señales:
+
+```{python}
+# Evaluamos la resolución de cada señal.
+qa4_results = pd.DataFrame(
+    stable_signals.apply(
+        qa4_resolution,
+        months=stable_months,
+        thresholds=thresholds,
+    ).to_dict()
+).T
+
+qa4_results
+```
+
+Todas las señales tienen decenas de miles de valores distintos, y ningún valor se repite en más de un 0.01% de los registros. Es lo esperable en un archivo de promedios de 15 minutos: Aunque el instrumento informara valores cuantizados, el promedio de varias lecturas rara vez coincide exactamente con otro. Ojo con esta observación, porque tiene una consecuencia práctica: Promediar oculta algunos defectos. Si el historizador hubiera entregado los valores instantáneos, un valor de sustitución que se repite cada vez que falla la comunicación sería evidente; en los promedios, queda mezclado con las lecturas válidas del mismo intervalo. Por eso, cuando el historizador lo permite, conviene evaluar la calidad sobre los datos crudos y no sobre los agregados.
+
+### QA5 – Vitalidad
+
+Una señal viva responde al proceso: Su valor cambia de un registro al siguiente, aunque sea en los decimales. Un **sensor pegado**, en cambio, repite el mismo valor durante horas o días. Es una de las fallas más peligrosas, porque el valor repetido suele ser plausible, el último que el instrumento midió antes de fallar, y no viola ningún rango. La diferencia con QA4 está en el orden: QA4 cuenta repeticiones en cualquier parte de la señal; QA5 busca repeticiones **consecutivas**.
+
+Definimos una **meseta** como una racha de al menos $L$ registros consecutivos con exactamente el mismo valor, y medimos la fracción del tiempo de operación estable que ocupan las mesetas:
+
+::: {.eq-scroll}
+$$
+\psi = \frac{\text{registros que pertenecen a una meseta de largo} \geq L}{\text{registros de operación estable}} \tag{10.6}
+$$
+:::
+
+Con $L = 4$, una meseta dura al menos una hora. La bandera se activa si $\psi > 0.10$, es decir, si la señal pasa más de un 10% del tiempo pegada. Notemos que la métrica no exige persistencia mensual: Un sensor pegado durante tres meses seguidos, sobre un período de dos años, ya ocupa más del 10% del tiempo. Para calcular $\psi$, usamos de nuevo las rachas. Un registro repite al anterior si su valor es igual al del registro previo; una racha de $n$ repeticiones forma una meseta de $n + 1$ registros, porque incluye el registro inicial que se repite:
+
+```{python}
+def qa5_vitality(x, months, thresholds):
+    """
+    Evalúa la vitalidad de una señal a partir del tiempo que pasa en mesetas.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal, que este criterio no usa.
+    thresholds : Diccionario de umbrales del sistema.
+
+    Retorna:
+    --------
+    Un diccionario con la fracción del tiempo en mesetas y la bandera.
+    """
+    # Marcamos los registros que repiten exactamente el valor anterior.
+    repeats = x.eq(x.shift()) & x.notna()
+
+    # Una racha de n repeticiones forma una meseta de n + 1 registros.
+    plateaus = run_lengths(repeats) + 1
+    plateau_records = plateaus.loc[plateaus.ge(thresholds["qa5_flat_records"])].sum()
+    psi = plateau_records / len(x)
+
+    return {
+        "psi": psi,
+        "QA5": psi > thresholds["qa5_flat_fraction"],
+    }
+```
+
+Evaluemos las señales:
+
+```{python}
+# Evaluamos la vitalidad de cada señal.
+qa5_results = pd.DataFrame(
+    stable_signals.apply(
+        qa5_vitality,
+        months=stable_months,
+        thresholds=thresholds,
+    ).to_dict()
+).T
+
+qa5_results
+```
+
+Ninguna señal tiene mesetas: $\psi = 0$ en las ocho. De nuevo, los promedios de 15 minutos juegan a favor de la señal, porque un promedio exacto repetido cuatro veces seguidas es casi imposible si el instrumento está vivo. La contracara es la misma de QA4: Si un sensor se pegara durante sólo una parte de un intervalo, el promedio no lo mostraría como una meseta.
+
+### QA6 – Validez
+
+Al revisar el porcentaje de sólidos, podemos encontrarnos con un valor de 214071%, con uno de 45% o con uno que, estando comprendido entre el 50% y el 85%, diste bastante de los demás valores registrados durante el mes. El primero es físicamente imposible. El segundo está fuera del rango de operación que especificamos en la entrada anterior. ¿Cómo identificamos el tercero? Para ello, además de comparar cada registro con los límites especificados para la señal, calcularemos los cercos de Tukey de cada mes.
+
+Para los atípicos usaremos los **cercos de Tukey** (Tukey, 1977). Si $Q_{1}$ y $Q_{3}$ son los percentiles 25 y 75 de un mes y $\mathrm{IQR} = Q_{3} - Q_{1}$, un valor es atípico si queda fuera del intervalo:
+
+::: {.eq-scroll}
+$$
+\big[\, Q_{1} - k\,\mathrm{IQR},\ \ Q_{3} + k\,\mathrm{IQR} \,\big] \tag{10.7}
+$$
+:::
+
+Con $k = 1.5$ se obtienen los cercos interiores, los de los bigotes de un diagrama de caja, y con $k = 3$ los exteriores, que Tukey reservaba para los valores muy alejados. Usaremos $k = 3$, porque las señales de planta tienen colas más pesadas que una distribución Gaussiana y los cercos interiores marcarían demasiados valores legítimos.
+
+Los cercos de la ecuación (10.7) son simétricos, y funcionan mal con distribuciones muy **asimétricas**: En una señal con una cola larga hacia arriba, marcarían como atípicos muchos valores legítimos de esa cola. Para detectar la asimetría usaremos el **coeficiente de asimetría de Bowley** (Bowley, 1901), que se calcula con los mismos cuartiles, siendo $Q_{2}$ la mediana:
+
+::: {.eq-scroll}
+$$
+B = \frac{Q_{3} + Q_{1} - 2\,Q_{2}}{Q_{3} - Q_{1}} \tag{10.8}
+$$
+:::
+
+El coeficiente compara la distancia de la mediana a cada cuartil: Vale 0 en una distribución simétrica, se acerca a 1 cuando la cola derecha es mucho más larga que la izquierda y a $-1$ en el caso opuesto. Si en un mes $B > 0.3$, la señal tiene una cola derecha marcada, y calculamos los cercos sobre el logaritmo de sus valores positivos, que comprime esa cola. Con la ecuación (10.8) disponible, escribamos primero una función auxiliar que calcule, para un mes, la fracción de valores fuera de los cercos:
+
+```{python}
+def tukey_outlier_fraction(x, k=3, bowley_limit=0.3):
+    """
+    Calcula la fracción de valores fuera de los cercos de Tukey, en escala
+    logarítmica si hay asimetría.
+
+    Parámetros:
+    -----------
+    x : Valores de la señal en un mes.
+    k : Factor de los cercos, en unidades del rango intercuartílico.
+    bowley_limit : Asimetría de Bowley sobre la cual se usa la escala logarítmica.
+
+    Retorna:
+    --------
+    La fracción de valores fuera de los cercos.
+    """
+    # Calculamos los cuartiles y la asimetría de Bowley.
+    values = x.dropna()
+    q1, q2, q3 = values.quantile([0.25, 0.5, 0.75])
+    if q3 == q1:
+        return 0.0
+    bowley = (q3 + q1 - 2 * q2) / (q3 - q1)
+
+    # Con una cola derecha marcada, trabajamos con el logaritmo de los valores positivos.
+    if bowley > bowley_limit:
+        values = np.log(values.loc[values.gt(0)])
+        q1, q3 = values.quantile([0.25, 0.75])
+
+    # Contamos los valores fuera de los cercos.
+    iqr = q3 - q1
+    outside = values.lt(q1 - k * iqr) | values.gt(q3 + k * iqr)
+    return outside.mean()
+```
+
+La condición `q3 == q1` protege el caso de un mes en que la mitad central de los valores es idéntica, por ejemplo un sensor pegado: El rango intercuartílico sería cero y los cercos marcarían como atípico cualquier otro valor. Ese caso lo detecta QA5, no QA6. Ahora la función del criterio. Un mes es anormal si más de un 0.1% de sus valores está fuera del rango físico, o si más de un 1% está fuera de los cercos de Tukey. Para un contador, los cercos no tienen sentido, porque su distribución en un mes depende sólo de cuándo se reinició, de modo que evaluamos sólo el rango físico. La bandera se activa si más de un tercio de los meses son anormales:
+
+```{python}
+def qa6_validity(x, months, thresholds, min_value, max_value, use_tukey=True):
+    """
+    Evalúa la validez de una señal con su rango físico y los cercos de Tukey.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal.
+    thresholds : Diccionario de umbrales del sistema.
+    min_value : Valor mínimo físicamente posible.
+    max_value : Valor máximo físicamente posible.
+    use_tukey : Si se evalúan los cercos de Tukey, que no aplican a los contadores.
+
+    Retorna:
+    --------
+    Un diccionario con las fracciones de meses anormales por cada causa y la bandera.
+    """
+    # Calculamos la fracción mensual de valores fuera del rango físico.
+    out_of_range = x.lt(min_value) | x.gt(max_value)
+    range_m = out_of_range.groupby(months).mean().gt(thresholds["qa6_range_fraction"])
+
+    # Calculamos la fracción mensual de valores fuera de los cercos de Tukey.
+    if use_tukey:
+        tukey_m = (
+            x.groupby(months)
+            .apply(
+                tukey_outlier_fraction,
+                k=thresholds["qa6_tukey_k"],
+                bowley_limit=thresholds["qa6_bowley"],
+            )
+            .gt(thresholds["qa6_tukey_fraction"])
+        )
+    else:
+        tukey_m = range_m & False
+
+    abnormal_m = range_m | tukey_m
+    return {
+        "qa6_range_months": range_m.mean(),
+        "qa6_tukey_months": tukey_m.mean(),
+        "QA6": abnormal_m.mean() > thresholds["month_fraction"],
+    }
+```
+
+La expresión `range_m & False` crea una serie de falsos con el mismo índice de meses, una forma compacta de decir “ningún mes es anormal por los cercos”. Como esta función necesita el rango físico y el tipo de cada señal, no podemos aplicarla con un simple `apply()`. Recorremos el catálogo con una comprensión de diccionario:
+
+```{python}
+# Evaluamos la validez de cada señal con su rango físico y su tipo.
+qa6_results = pd.DataFrame(
+    {
+        column_i: qa6_validity(
+            stable_signals[column_i],
+            stable_months,
+            thresholds,
+            min_value=spec_i["min_value"],
+            max_value=spec_i["max_value"],
+            use_tukey=spec_i["signal_type"] == "proceso",
+        )
+        for column_i, spec_i in catalog.iterrows()
+    }
+).T
+
+qa6_results
+```
+
+Dos señales activan QA6, por causas distintas. El porcentaje de sólidos tiene lecturas fuera de su rango físico en 10 de los 27 meses, un 37%, y la potencia tiene más de un 1% de valores fuera de los cercos de Tukey en 12 de los 27 meses. Las demás señales tienen algún mes anormal, pero no alcanzan el umbral de persistencia. La velocidad es el caso límite: Sus cercos fallan en 9 de los 27 meses, exactamente un tercio, y como la regla exige **más** de un tercio, no se activa. Un solo mes adicional cambiaría su bandera, algo que retomaremos cuando estudiemos la sensibilidad de los umbrales.
+
+**Ejemplo 10.3 – Lecturas imposibles de sólidos:** Revisemos las lecturas de sólidos fuera de rango durante la operación estable:
+
+```{python}
+# Seleccionamos las lecturas de sólidos fuera de su rango físico.
+solids = stable_signals["feed_solids_pct"]
+invalid_solids = solids.loc[solids.lt(50) | solids.gt(85)]
+
+print(len(invalid_solids))
+invalid_solids.describe().round(2)
+```
+
+Durante la operación estable encontramos 67 registros fuera del rango especificado para el porcentaje de sólidos. Si hubiésemos utilizado la máscara de la ecuación (10.1), habríamos encontrado 192. Por lo tanto, 125 de estos registros corresponden a intervalos que excluimos al exigir que el molino estuviese operando también en los registros vecinos.
+
+La mayor parte de los 67 valores es inferior al 50%. La mediana es de 45.41% y el mínimo, de 1.52%. ¿Podríamos obtener un porcentaje de sólidos de 45.41% al aumentar el caudal de agua de alimentación al molino? Para estudiarlo, tendríamos que revisar, además, el tonelaje de mineral alimentado durante el mismo intervalo. En cambio, para el máximo de 150307% podemos descartar de inmediato cualquier composición de la pulpa. En este caso, revisaríamos las lecturas originales del instrumento y la conversión de unidades efectuada antes de calcular el promedio de 15 minutos.
+
+En la entrada anterior reemplazamos por `NaN` los valores fuera del rango especificado. Al conservar los datos originales para efectuar esta evaluación, pudimos determinar, además, que en 10 de los 27 meses la fracción de registros fuera de rango superó el 0.1%. ◼︎
+
+**Ejemplo 10.4 – Los atípicos de la potencia:** El caso de la potencia es más delicado. Busquemos el mes con más valores fuera de los cercos de Tukey y grafiquemos su potencia con los cercos:
+
+```{python}
+# Calculamos la fracción de valores atípicos de la potencia en cada mes.
+power = stable_signals["power_kw"]
+power_outliers_m = (
+    power
+    .groupby(stable_months)
+    .apply(tukey_outlier_fraction, k=3)
+    .sort_values(ascending=False)
+)
+
+# Calculamos los cercos del mes con más valores atípicos.
+worst_month = power_outliers_m.index[0]
+worst_power = power.loc[stable_months.eq(worst_month)]
+q1, q3 = worst_power.quantile([0.25, 0.75])
+fences = (q1 - 3 * (q3 - q1), q3 + 3 * (q3 - q1))
+
+print(power_outliers_m.head(3).round(3))
+print(worst_month, [round(fence_i) for fence_i in fences])
+```
+
+```{python}
+#| label: fig-potencia-cercos-tukey
+#| fig-cap: "Potencia del molino SAG durante la operación estable en el mes con más valores fuera de los cercos exteriores de Tukey (líneas discontinuas). Los valores atípicos no son picos aislados, sino períodos de varias horas en que el molino opera a potencia reducida."
+ax = worst_power.plot(figsize=(9, 4), linewidth=0.7)
+for fence_i in fences:
+    ax.axhline(
+        fence_i,
+        color="firebrick",
+        linestyle="--",
+    )
+ax.set_xlabel("")
+ax.set_ylabel("Potencia [kW]")
+ax.set_title(
+    f"Potencia del molino SAG en {worst_month}",
+    loc="left",
+    fontweight="bold",
+)
+plt.show()
+```
+
+En enero de 2024, un 4% de los registros quedó fuera de los cercos de Tukey, cuyos valores fueron de 12666 y 15808 kW. Observemos cómo se distribuyen en el tiempo los registros inferiores a 12666 kW. Entre el 1 y el 4 de enero encontramos varias horas de operación a potencia reducida. El día 9 observamos una nueva disminución de la potencia.
+
+Si durante esos períodos hubiese disminuido la alimentación de mineral al molino, ¿qué esperaríamos observar en la potencia consumida y en la presión de los descansos? Podríamos superponer las tres series y revisar si las disminuciones de potencia coinciden con variaciones en las otras dos señales. Al eliminar de antemano los registros que quedaron bajo el cerco inferior, podríamos excluir del estudio del consumo específico de energía precisamente las horas en que el molino operó con una carga menor que la habitual. ◼︎
+
+## Puntaje y clasificación
+
+Con los seis criterios, podemos combinar las banderas en un puntaje de calidad. Sea $A$ el conjunto de criterios aplicables a una señal, que son los seis para una señal de proceso y cinco para un contador, porque QA3 no se aplica, y sea $q_{j}$ la bandera del criterio $j$, que vale 1 si el criterio se activó y 0 si no. El puntaje es:
+
+::: {.eq-scroll}
+$$
+\mathrm{QS} = 6\left(1 - \frac{1}{\lvert A \rvert}\sum_{j \,\in\, A} q_{j}\right) \tag{10.9}
+$$
+:::
+
+Si no se activa ninguno de los criterios, obtenemos un puntaje de 6. Si se activan todos los criterios aplicables, obtenemos un puntaje de 0. Para apreciar el efecto de dividir por $\lvert A \rvert$, supongamos que sólo se activa QA2 en la alimentación de mineral y en la edad de los revestimientos. En el primer caso descontamos la sexta parte de 6, es decir, 1 punto. En el segundo, como no evaluamos QA3 en los contadores, descontamos la quinta parte de 6, es decir, 1.2 puntos. Los puntajes obtenidos son, respectivamente, 5 y 4.8.
+
+Asignaremos la clase **Muy bueno** si $\mathrm{QS} = 6$. Para los puntajes restantes, asignaremos la clase **Bueno** si $\mathrm{QS} \geq 5$, **Regular** si $\mathrm{QS} \geq 3.5$ y **Malo** en los demás casos. Antes de efectuar esta clasificación, verificaremos si más de la mitad de los registros de operación estable corresponde a datos faltantes ($\phi > 0.5$) o a mesetas ($\psi > 0.5$). Si se cumple cualquiera de estas condiciones, asignaremos directamente la clase Malo, cualquiera sea el puntaje obtenido.
+
+Volviendo al cálculo anterior, si ninguna de estas dos condiciones se cumple, la alimentación de mineral quedará clasificada como Bueno y la edad de los revestimientos, como Regular. Observemos que, aun cuando en ambas señales se activó únicamente QA2, la diferencia de 0.2 puntos bastó para que quedasen en clases distintas. Escribamos la función que evalúa y clasifica cada señal:
+
+```{python}
+def evaluate_signal(x, months, thresholds, spec):
+    """
+    Evalúa una señal con todos sus criterios aplicables y calcula su puntaje y su clase.
+
+    Parámetros:
+    -----------
+    x : Señal filtrada por la operación estable.
+    months : Mes local de cada registro de la señal.
+    thresholds : Diccionario de umbrales del sistema.
+    spec : Fila del catálogo con el tipo y el rango físico de la señal.
+
+    Retorna:
+    --------
+    Un diccionario con las métricas, las banderas, el puntaje y la clase de la señal.
+    """
+    is_process = spec["signal_type"] == "proceso"
+
+    # Evaluamos cada criterio aplicable; QA3 no se aplica a los contadores.
+    result = {
+        **qa1_completeness(x, months, thresholds),
+        **qa2_continuity(x, months, thresholds),
+        **(qa3_stability(x, months, thresholds) if is_process else {"QA3": pd.NA}),
+        **qa4_resolution(x, months, thresholds),
+        **qa5_vitality(x, months, thresholds),
+        **qa6_validity(
+            x,
+            months,
+            thresholds,
+            min_value=spec["min_value"],
+            max_value=spec["max_value"],
+            use_tukey=is_process,
+        ),
+    }
+
+    # Calculamos el puntaje con los criterios aplicables.
+    flags = pd.Series([result[f"QA{j}"] for j in range(1, 7)], dtype="boolean")
+    score = 6 * (1 - flags.sum() / flags.notna().sum())
+
+    # Aplicamos la compuerta y la clase según el puntaje.
+    gate = (result["phi"] > thresholds["gate"]) or (result["psi"] > thresholds["gate"])
+    if gate or score < 3.5:
+        quality_class = "Malo"
+    elif score == 6:
+        quality_class = "Muy bueno"
+    elif score >= 5:
+        quality_class = "Bueno"
+    else:
+        quality_class = "Regular"
+
+    return {**result, "QS": score, "gate": gate, "class": quality_class}
+```
+
+La sintaxis `{**a, **b}` construye un diccionario nuevo con las claves de `a` y de `b`, de modo que `result` reúne en un solo diccionario las métricas y banderas de los seis criterios. Para QA3, en los contadores, guardamos `pd.NA`, el valor ausente de los tipos que admiten `NaN` en <strong><font color='darkmagenta'>Pandas</font></strong>. La serie `flags`, de tipo `"boolean"`, lo trata como ausente: `sum()` lo ignora y `notna().sum()` cuenta sólo los criterios aplicables, $\lvert A \rvert$ en la ecuación (10.9). Por último, una función que evalúa todas las señales del catálogo y entrega el **informe de calidad**:
+
+```{python}
+def quality_report(signals, months, thresholds, catalog):
+    """
+    Evalúa todas las señales del catálogo y reúne sus resultados en una tabla.
+
+    Parámetros:
+    -----------
+    signals : Señales filtradas por la operación estable, una por columna.
+    months : Mes local de cada registro.
+    thresholds : Diccionario de umbrales del sistema.
+    catalog : Catálogo con el tipo y el rango físico de cada señal.
+
+    Retorna:
+    --------
+    Una tabla con una fila por señal y sus métricas, banderas, puntaje y clase.
+    """
+    rows = {
+        column_i: evaluate_signal(
+            signals[column_i],
+            months,
+            thresholds,
+            spec_i,
+        )
+        for column_i, spec_i in catalog.iterrows()
+    }
+    return pd.DataFrame(rows).T
+
+
+report = quality_report(
+    stable_signals,
+    stable_months,
+    thresholds,
+    catalog,
+)
+```
+
+Para leer el informe, conviene una tabla con estilo, como las que construimos en la tercera parte de DataFrames. Mostraremos las banderas como “Falla” o “—”, según el criterio se haya activado o no, y “n/a” para los criterios no aplicables, con un color de fondo para las fallas y para cada clase:
+
+```{python}
+# Definimos los colores de fondo de cada clase y de las fallas.
+class_colors = {
+    "Muy bueno": "background-color: #c7e9c0; color: #1b1b1b",
+    "Bueno": "background-color: #e5f5e0; color: #1b1b1b",
+    "Regular": "background-color: #fee391; color: #1b1b1b",
+    "Malo": "background-color: #fcbba1; color: #1b1b1b",
+}
+flag_columns = [f"QA{j}" for j in range(1, 7)]
+
+
+def flag_label(flag):
+    """Traduce una bandera a un texto legible."""
+    if pd.isna(flag):
+        return "n/a"
+    return "Falla" if flag else "—"
+
+
+def flag_style(flag):
+    """Asigna un color de fondo a las banderas activadas."""
+    if pd.notna(flag) and flag:
+        return "background-color: #fcbba1; color: #1b1b1b"
+    return ""
+```
+
+```{python}
+# Mostramos el informe de calidad con estilo.
+(
+    report[["phi", "psi", *flag_columns, "QS", "class"]]
+    .style
+    .format(flag_label, subset=flag_columns)
+    .format("{:.3f}", subset=["phi", "psi"])
+    .format("{:.1f}", subset=["QS"])
+    .map(flag_style, subset=flag_columns)
+    .map(lambda value: class_colors.get(value, ""), subset=["class"])
+    .set_caption("Informe de calidad de las señales del molino SAG")
+)
+```
+
+Cinco señales quedan en la clase Muy bueno, dos en Bueno y una en Regular. El informe resume en una tabla todo lo que discutimos criterio por criterio:
+
+- **Muy bueno:** La velocidad, la presión de los descansos, las dos alimentaciones y el agua de proceso no activan ningún criterio. Algunas tienen meses anormales, como la presión de los descansos en los cambios de revestimientos, pero ninguna los acumula de manera persistente.
+- **Bueno:** Tanto la potencia como el porcentaje de sólidos obtuvieron 5 puntos y en ambos casos se activó únicamente QA6. Sin embargo, al revisar las métricas mensuales, observamos que en 12 de los 27 meses más del 1% de los registros de potencia quedó fuera de los cercos de Tukey. En el caso de los sólidos, en 10 de los 27 meses más del 0.1% de los registros quedó fuera del rango especificado para la señal.
+- **Regular:** La edad de los revestimientos activa QA2 por sus huecos durante la operación, la contradicción con el registro de campañas que estudiamos en el ejemplo (10.1). Al ser un contador, con cinco criterios aplicables, una sola falla la deja en Regular.
+
+## Un laboratorio de defectos sintéticos
+
+Hasta aquí aplicamos el sistema y encontramos problemas plausibles. Pero, ¿cómo sabemos que el sistema funciona? Que ninguna señal active QA4 o QA5 puede significar que las señales no tienen esos defectos, o que nuestros criterios no son capaces de detectarlos. Con datos reales no podemos distinguir ambas posibilidades, porque no conocemos la verdad. La solución es construirla: Tomamos la señal más limpia que tenemos, le **inyectamos defectos sintéticos** de efecto conocido, uno por copia, y comprobamos que cada defecto active el criterio esperado, y sólo ése. Es el mismo principio de los estándares que se insertan en un lote de muestras de laboratorio: Una muestra de ley conocida permite comprobar si el análisis la recupera.
+
+Usaremos el agua de proceso, que obtuvo la clase Muy bueno sin ningún mes anormal. Todos los defectos que siguen son sintéticos, construidos a propósito para esta prueba:
+
+- **Hueco de 10 días:** Borramos 960 registros consecutivos de operación estable, que equivalen a 10 días de operación. Debería activar QA2.
+- **`NaN` intermitentes:** En 17 de los 27 meses, más de la mitad, borramos al azar un 30% de los registros. Debería activar QA1.
+- **Sensor pegado:** En los tres últimos meses, la señal repite el valor del primer registro de ese período. Debería activar QA5.
+- **Cambio de escala:** En los diez últimos meses, la señal se multiplica por 2, como si una calibración hubiera configurado mal el rango del transmisor. Debería activar QA3.
+- **Picos:** En un 3% de los registros, elegidos al azar, la señal se multiplica por 3. Debería activar QA6.
+- **Valor de sustitución:** En un 35% de los registros, elegidos al azar, la señal se reemplaza por 750 m³/h, como si el sistema escribiera un valor por defecto cada vez que pierde la comunicación. Debería activar QA4.
+- **Señal casi vacía:** Borramos al azar un 60% de los registros. Debería activar QA1 y, además, la compuerta.
+
+Construyamos las copias defectuosas. Usamos un generador de números aleatorios con semilla fija, para que el experimento sea reproducible:
+
+```{python}
+# Tomamos el agua de proceso como señal base y preparamos el generador aleatorio.
+lab_base = stable_signals["process_water_m3h"]
+lab_months = stable_months
+month_labels = lab_months.unique()
+rng = np.random.default_rng(42)
+
+# Preparamos las máscaras de cada defecto sobre los registros de la señal base.
+gap_start = lab_base.index.searchsorted(pd.Timestamp("2024-06-25", tz="UTC"))
+gap_mask = np.zeros(len(lab_base), dtype=bool)
+gap_mask[gap_start:gap_start + 960] = True
+
+sparse_months = rng.choice(
+    month_labels,
+    size=17,
+    replace=False,
+)
+sparse_mask = lab_months.isin(sparse_months).to_numpy() & (rng.random(len(lab_base)) < 0.30)
+
+last_3_mask = lab_months.isin(month_labels[-3:]).to_numpy()
+last_10_mask = lab_months.isin(month_labels[-10:]).to_numpy()
+spike_mask = rng.random(len(lab_base)) < 0.03
+substitute_mask = rng.random(len(lab_base)) < 0.35
+empty_mask = rng.random(len(lab_base)) < 0.60
+
+# Construimos una copia de la señal con cada defecto.
+lab_signals = pd.DataFrame(
+    {
+        "Sin defectos": lab_base,
+        "Hueco de 10 días": lab_base.mask(gap_mask),
+        "NaN intermitentes": lab_base.mask(sparse_mask),
+        "Sensor pegado": lab_base.mask(last_3_mask, lab_base.loc[last_3_mask].iloc[0]),
+        "Cambio de escala": lab_base.mask(last_10_mask, lab_base * 2),
+        "Picos": lab_base.mask(spike_mask, lab_base * 3),
+        "Valor de sustitución": lab_base.mask(substitute_mask, 750.0),
+        "Señal casi vacía": lab_base.mask(empty_mask),
+    }
+)
+
+lab_signals.isna().mean().round(3)
+```
+
+El método `mask()` reemplaza los valores donde la condición es verdadera: Por `NaN` si no recibe un segundo argumento, o por el valor o la serie que le entreguemos. La función `rng.choice()` elige 17 meses distintos al azar, y `searchsorted()` encuentra la posición del primer registro a partir del 25 de junio de 2024, donde comienza el hueco. La fracción de `NaN` de cada copia confirma que los defectos de completitud quedaron donde queríamos. Veamos cómo lucen cuatro de los defectos en un período corto:
+
+```{python}
+# Seleccionamos una ventana representativa para cada defecto visible.
+lab_windows = {
+    "Hueco de 10 días": ("2024-06-20", "2024-07-15"),
+    "Sensor pegado": ("2025-07-25", "2025-08-10"),
+    "Picos": ("2024-03-01", "2024-03-04"),
+    "Valor de sustitución": ("2024-03-01", "2024-03-04"),
+}
+```
+
+```{python}
+#| label: fig-defectos-sinteticos
+#| fig-cap: "Cuatro de los defectos sintéticos inyectados en la señal de agua de proceso (en color), sobre la señal original (en gris), cada uno en una ventana de tiempo que lo muestra con claridad. Los cuatro producen valores plausibles o ausencias que no violan ninguna regla de forma."
+fig, axes = plt.subplots(
+    nrows=4,
+    figsize=(9, 9),
+    layout="constrained",
+)
+
+for ax_i, (defect_i, (start_i, end_i)) in zip(axes, lab_windows.items()):
+    lab_signals.loc[start_i:end_i, "Sin defectos"].plot(
+        ax=ax_i,
+        color="gray",
+        linewidth=0.8,
+    )
+    lab_signals.loc[start_i:end_i, defect_i].plot(
+        ax=ax_i,
+        color="C0",
+        linewidth=0.8,
+    )
+    ax_i.set_title(
+        defect_i,
+        loc="left",
+        fontweight="bold",
+    )
+    ax_i.set_xlabel("")
+
+fig.supylabel("Agua de proceso [m³/h]")
+plt.show()
+```
+
+En el hueco, la señal simplemente desaparece; en el sensor pegado, se transforma en una línea horizontal perfectamente plausible; en los picos y el valor de sustitución, aparecen valores que, uno por uno, podrían pasar por lecturas legítimas. Apliquemos ahora el sistema completo a las ocho copias. Todas son señales de proceso con el rango físico del agua de proceso:
+
+```{python}
+# Evaluamos cada copia con el sistema completo.
+lab_report = pd.DataFrame(
+    {
+        defect_i: evaluate_signal(
+            lab_signals[defect_i],
+            lab_months,
+            thresholds,
+            catalog.loc["process_water_m3h"],
+        )
+        for defect_i in lab_signals.columns
+    }
+).T
+```
+
+Para comparar lo observado con lo esperado, construyamos la matriz esperada: Para cada defecto, los criterios que debería activar:
+
+```{python}
+# Declaramos los criterios que esperamos que active cada defecto.
+expected_flags = {
+    "Sin defectos": [],
+    "Hueco de 10 días": ["QA2"],
+    "NaN intermitentes": ["QA1"],
+    "Sensor pegado": ["QA5"],
+    "Cambio de escala": ["QA3"],
+    "Picos": ["QA6"],
+    "Valor de sustitución": ["QA4"],
+    "Señal casi vacía": ["QA1"],
+}
+
+expected = pd.DataFrame(
+    {
+        defect_i: [qa_j in criteria_i for qa_j in flag_columns]
+        for defect_i, criteria_i in expected_flags.items()
+    },
+    index=flag_columns,
+).T
+
+# Comparamos las banderas observadas con las esperadas.
+observed = lab_report[flag_columns].astype(bool)
+matches = observed.eq(expected)
+```
+
+Mostremos la matriz observada, destacando en rojo las discrepancias con la esperada, junto con la clase de cada copia:
+
+```{python}
+# Mostramos las banderas observadas y destacamos las que no coinciden con las esperadas.
+(
+    lab_report[[*flag_columns, "gate", "class"]]
+    .style
+    .format(flag_label, subset=flag_columns)
+    .map(flag_style, subset=flag_columns)
+    .apply(
+        lambda frame: matches.map(
+            lambda ok: "" if ok else "outline: 3px solid #b2182b"
+        ),
+        axis=None,
+        subset=flag_columns,
+    )
+    .map(lambda value: class_colors.get(value, ""), subset=["class"])
+    .set_caption("Banderas observadas en el laboratorio de defectos sintéticos")
+)
+```
+
+El método `apply()` de un Styler, con `axis=None`, recibe la tabla completa y debe devolver una tabla de estilos del mismo tamaño; aquí, un contorno rojo donde lo observado no coincide con lo esperado. Revisemos cuántas discrepancias hay:
+
+```{python}
+# Contamos las discrepancias entre lo observado y lo esperado.
+print(f"Coincidencias: {matches.to_numpy().sum()} de {matches.size}")
+```
+
+Coinciden 47 de las 48 banderas. La copia sin defectos no activa ningún criterio, y cada defecto activa el criterio que le corresponde. La única discrepancia está en el valor de sustitución, que además de QA4 activa QA6 y termina en la clase Regular, con un puntaje de 4.0. No es un error del sistema, sino una **interacción entre criterios**: Cuando un 35% de los registros vale exactamente 750 m³/h, los cuartiles de cada mes se acercan a ese valor, el rango intercuartílico se encoge y los cercos de Tukey se estrechan tanto que las lecturas legítimas de los extremos quedan fuera. Un mismo defecto deja dos huellas, y el informe debe leerse con eso en mente: Cuando QA4 y QA6 se activan juntos, conviene revisar primero el valor repetido, porque puede ser la causa de los atípicos. La señal casi vacía, por su parte, cae en la clase Malo por la compuerta, aunque su puntaje sea 5: Es el caso para el que existe la compuerta. Dicho de otra forma, la ausencia de banderas de QA4 y QA5 en las señales reales no se debe a que esos criterios sean ciegos: Si las señales tuvieran esos defectos, con esa magnitud, los criterios los habrían detectado.
+
+## Curvas de detección
+
+Al introducir los picos en la señal de agua de proceso, triplicamos el caudal registrado en cada uno de los intervalos seleccionados. ¿Habríamos obtenido el mismo resultado si hubiésemos aumentado el caudal sólo en un 50%? ¿Y si hubiésemos duplicado la escala del instrumento durante un mes en vez de hacerlo durante diez meses?
+
+Para estudiar el primer caso, procederemos en forma análoga a la utilizada al construir una **curva de probabilidad de detección** en un ensayo por ultrasonido. Si inspeccionásemos varias soldaduras con discontinuidades de un mismo tamaño, podríamos calcular en qué fracción de las inspecciones logramos detectarlas. Al repetir el ensayo para distintos tamaños, obtendríamos una estimación de dicha probabilidad en función del tamaño de la discontinuidad. En nuestro caso, variaremos la amplitud de los picos y calcularemos la fracción de las simulaciones en que se activa QA6.
+
+### Picos de amplitud creciente
+
+Comencemos con los picos. En el laboratorio, un 3% de los registros se multiplicaba por 3. Ahora mantendremos la fracción y variaremos la **amplitud**, el factor por el que se multiplican los registros afectados. Como esos registros se eligen al azar, el resultado puede depender de cuáles se eligen, así que repetiremos el experimento con diez semillas distintas para cada amplitud. Escribamos primero una función que inyecte los picos:
+
+```{python}
+def inject_spikes(x, fraction, amplitude, seed):
+    """
+    Multiplica por una amplitud una fracción de los registros de una señal, elegidos al azar.
+
+    Parámetros:
+    -----------
+    x : Señal base.
+    fraction : Fracción de los registros que se convierten en picos.
+    amplitude : Factor por el que se multiplican los registros afectados.
+    seed : Semilla del generador aleatorio que elige los registros.
+
+    Retorna:
+    --------
+    Una copia de la señal con los picos.
+    """
+    generator = np.random.default_rng(seed)
+    spike_mask = generator.random(len(x)) < fraction
+    return x.mask(spike_mask, x * amplitude)
+```
+
+Recorramos ahora 20 amplitudes, entre 1.1 y 3, con diez semillas cada una. Para cada combinación guardaremos el resultado completo de QA6, que incluye, además de la bandera, las dos fracciones de meses anormales que combina el criterio: Por el rango físico y por los cercos de Tukey. Así podremos saber no sólo cuándo se activa QA6, sino también por qué:
+
+```{python}
+# Definimos las amplitudes y las semillas del experimento.
+amplitudes = np.round(np.arange(1.1, 3.05, 0.1), 1)
+seeds = range(10)
+water_spec = catalog.loc["process_water_m3h"]
+
+# Evaluamos QA6 para cada combinación de amplitud y semilla.
+spike_runs = pd.DataFrame(
+    [
+        {
+            "amplitude": amplitude_i,
+            "seed": seed_j,
+            **qa6_validity(
+                inject_spikes(
+                    lab_base,
+                    fraction=0.03,
+                    amplitude=amplitude_i,
+                    seed=seed_j,
+                ),
+                lab_months,
+                thresholds,
+                min_value=water_spec["min_value"],
+                max_value=water_spec["max_value"],
+            ),
+        }
+        for amplitude_i in amplitudes
+        for seed_j in seeds
+    ]
+)
+
+# Resumimos cada amplitud con las fracciones medias de meses anormales y la tasa de detección.
+spike_curve = (
+    spike_runs
+    .astype({"QA6": float})
+    .groupby("amplitude")[["qa6_range_months", "qa6_tukey_months", "QA6"]]
+    .mean()
+)
+
+print(spike_runs.shape)
+spike_curve.loc[[1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.5]].round(3)
+```
+
+La tabla `spike_runs` tiene una fila por experimento, 200 en total, y `spike_curve` las resume por amplitud. Como `QA6` es Booleana, la convertimos a número antes de promediar: La media de una columna de unos y ceros es la fracción de experimentos en que el criterio se activó, es decir, la **tasa de detección**. Grafiquemos la curva junto con las dos fracciones de meses anormales que la explican:
+
+```{python}
+#| label: fig-curva-deteccion-picos
+#| fig-cap: "Curva de detección de picos en el agua de proceso, con un 3% de registros afectados y diez repeticiones por amplitud. Arriba, la fracción de repeticiones en que QA6 se activó; abajo, la fracción media de meses anormales por cada causa, junto al umbral de persistencia de un tercio de los meses. La detección pasa de nula a segura entre las amplitudes 1.6 y 1.7, y la impulsan los cercos de Tukey, no el rango físico."
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 6),
+    sharex=True,
+    layout="constrained",
+)
+
+spike_curve["QA6"].plot(
+    ax=axes[0],
+    marker="o",
+    color="C0",
+)
+axes[0].set_ylabel("Tasa de detección")
+axes[0].set_title(
+    "Detección de QA6",
+    loc="left",
+    fontweight="bold",
+)
+
+spike_curve[["qa6_tukey_months", "qa6_range_months"]].plot(
+    ax=axes[1],
+    marker="o",
+    color=["C1", "C2"],
+)
+axes[1].axhline(
+    thresholds["month_fraction"],
+    color="firebrick",
+    linestyle="--",
+)
+axes[1].legend(["Cercos de Tukey", "Rango físico", "Umbral de persistencia"])
+axes[1].set_xlabel("Amplitud de los picos")
+axes[1].set_ylabel("Fracción de meses\nanormales")
+axes[1].set_title(
+    "Causas de la detección",
+    loc="left",
+    fontweight="bold",
+)
+plt.show()
+```
+
+La curva tiene la forma de escalón típica de un ensayo con umbral. Con amplitudes de hasta 1.6, ningún experimento activa QA6; desde 1.7, todos lo hacen, y las diez semillas coinciden en cada amplitud. El panel inferior explica la transición. El rango físico casi no participa: El agua de proceso rara vez supera los 1100 m³/h y su máximo admisible es de 2000 m³/h, así que sólo los picos más altos lo cruzan, y recién con amplitudes cercanas a 2 afectan a una fracción relevante de los meses. Lo que activa el criterio son los cercos de Tukey. En un mes típico de esta señal, el tercer cuartil ronda los 840 m³/h y el rango intercuartílico, los 175 m³/h, de modo que el cerco superior de la ecuación (10.7) queda cerca de $840 + 3 \cdot 175 \approx 1365$ m³/h. Un pico sobre un registro típico, de unos 750 m³/h, supera ese cerco sólo si su amplitud es mayor que $1365 / 750 \approx 1.8$. Los picos que caen sobre registros más altos que la mediana lo cruzan antes, y por eso la fracción de meses anormales por los cercos supera el umbral de persistencia un poco antes, entre 1.6 y 1.7.
+
+Efectuemos el cálculo para el aumento de un 50% que propusimos al comienzo de esta sección. Si el caudal registrado era de 750 m³/h, al multiplicarlo por 1.5 obtenemos 1125 m³/h. Aun cuando aumentamos el caudal en 375 m³/h, nos faltan otros 240 m³/h para alcanzar el cerco superior que acabamos de estimar.
+
+Observemos, además, que en cada simulación evaluamos la señal completa. Que se haya activado QA6 en las diez simulaciones para una determinada amplitud tampoco implica que hayamos identificado cada uno de los registros que modificamos. Para estudiar un registro en particular, podríamos comparar el caudal de agua con el tonelaje de mineral alimentado y con el porcentaje de sólidos de la pulpa correspondiente al mismo intervalo.
+
+### Cambios de escala que afectan cada vez más meses
+
+En el segundo caso mantendremos fijo el factor de escala y variaremos la duración del defecto. Comenzaremos duplicando los caudales registrados durante el último mes, luego los de los dos últimos meses y así sucesivamente, hasta completar 20 meses. Como para cada duración conocemos de antemano los registros que modificaremos, bastará con efectuar el cálculo una vez:
+
+```{python}
+# Evaluamos QA3 con un cambio de escala de factor 2 en los últimos meses, de 1 a 20 meses.
+scale_runs = pd.DataFrame(
+    {
+        n_months_i: qa3_stability(
+            lab_base.mask(lab_months.isin(month_labels[-n_months_i:]), lab_base * 2),
+            lab_months,
+            thresholds,
+        )
+        for n_months_i in range(1, 21)
+    }
+).T.rename_axis("n_months")
+
+scale_runs[["max_abs_z", "qa3_months", "QA3"]].astype(float).round(2).T
+```
+
+Cada columna de la tabla corresponde a un número de meses afectados. Grafiquemos las dos métricas de QA3, el mayor $\lvert z_{m} \rvert$ y la fracción de meses anormales, con sus umbrales, y destaquemos en color los casos en que el criterio se activa:
+
+```{python}
+# Asignamos un color a cada caso según QA3 se active o no.
+scale_colors = scale_runs["QA3"].map({True: "C0", False: "lightgray"}).tolist()
+```
+
+```{python}
+#| label: fig-deteccion-cambio-escala
+#| fig-cap: "Respuesta de QA3 a un cambio de escala de factor 2 que afecta a un número creciente de los últimos meses del agua de proceso. Arriba, el mayor valor absoluto del puntaje z mensual; abajo, la fracción de meses anormales, en color cuando QA3 se activa. El criterio sólo detecta el defecto en una ventana angosta: Con nueve meses o menos falta persistencia y con doce o más los estadísticos robustos se rinden."
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 6),
+    sharex=True,
+    layout="constrained",
+)
+
+scale_runs["max_abs_z"].astype(float).plot.bar(
+    ax=axes[0],
+    color=scale_colors,
+)
+axes[0].axhline(
+    thresholds["qa3_z"],
+    color="firebrick",
+    linestyle="--",
+)
+axes[0].set_ylabel("Mayor $|z_{m}|$")
+axes[0].set_title(
+    "Magnitud de la anomalía",
+    loc="left",
+    fontweight="bold",
+)
+
+scale_runs["qa3_months"].astype(float).plot.bar(
+    ax=axes[1],
+    color=scale_colors,
+)
+axes[1].axhline(
+    thresholds["month_fraction"],
+    color="firebrick",
+    linestyle="--",
+)
+axes[1].set_xlabel("Número de meses afectados")
+axes[1].set_ylabel("Fracción de meses\nanormales")
+axes[1].set_title(
+    "Persistencia de la anomalía",
+    loc="left",
+    fontweight="bold",
+)
+axes[1].tick_params(axis="x", labelrotation=0)
+plt.show()
+```
+
+La figura cuenta una historia en cuatro actos, y cada uno enseña algo distinto sobre el diseño del criterio:
+
+- **De 1 a 9 meses:** Los meses afectados son tremendamente anormales, con $\lvert z_{m} \rvert$ entre 7.5 y 8.8, y QA3 los reconoce uno por uno en su lista de meses anormales. Pero no alcanzan a ser más de un tercio de los 27 meses, y la exigencia de persistencia los trata como incidentes aislados. Con nueve meses la fracción es exactamente un tercio y, como en la velocidad, la regla no se activa. La bandera calla, pero las métricas mensuales no: Por eso el informe debe conservarlas.
+- **10 y 11 meses:** Es la ventana de detección. La anomalía es persistente y todavía lo bastante minoritaria para que la mediana y la MAD de las medianas mensuales describan la escala correcta.
+- **De 12 a 15 meses:** El mayor $\lvert z_{m} \rvert$ se derrumba hasta 2.4 y ningún mes queda marcado. Con casi la mitad de los meses al doble, la mediana de las medianas mensuales se desplaza hacia el defecto y la MAD crece, de modo que la escala $s$ de la ecuación (10.4) ya no es la de la señal sana, sino la de una mezcla de dos escalas.
+- **16 y 17 meses:** QA3 vuelve a activarse, pero por la razón equivocada. Ahora los meses defectuosos son la mayoría, el sistema toma la escala errónea como la normal y marca como anormales los meses **correctos**, los primeros del período. Desde los 18 meses, esos meses correctos ya son un tercio o menos, y la bandera se apaga otra vez.
+
+::: {.callout-warning}
+## Cuando el defecto es la mayoría
+
+Lo que muestra la @fig-deteccion-cambio-escala tiene nombre. Los estadísticos robustos, como la mediana y la MAD, toleran una fracción de datos contaminados, pero no cualquier fracción: Su **punto de quiebre** es del 50%. En la práctica, el criterio empieza a fallar bastante antes, porque necesita que la escala sana domine con holgura para que los meses defectuosos destaquen. Ningún criterio basado sólo en la propia señal puede resolver este caso, porque, sin información externa, una señal que lleva un año midiendo el doble es indistinguible de una señal que siempre midió así. Hace falta una **referencia**: Un período en que sabemos que la señal estaba sana, como el posterior a una calibración, o una relación física con otras señales. Ambas ideas son el tema de la sección siguiente.
+:::
+
+Notemos, por último, que la ventana de detección también depende del tamaño del cambio. Repitamos el defecto en los diez últimos meses, donde QA3 sí lo detectaba, con factores de escala más moderados:
+
+```{python}
+# Evaluamos QA3 con distintos factores de escala en los diez últimos meses.
+last_10_months = lab_months.isin(month_labels[-10:])
+factor_runs = pd.DataFrame(
+    {
+        factor_i: qa3_stability(
+            lab_base.mask(last_10_months, lab_base * factor_i),
+            lab_months,
+            thresholds,
+        )
+        for factor_i in [0.5, 0.8, 0.9, 1.1, 1.2, 1.5, 2.0]
+    }
+).T.rename_axis("factor")
+
+factor_runs[["max_abs_z", "QA3"]].astype(float).round(2).T
+```
+
+Sólo el factor 2 activa QA3. Un cambio de escala de un 50%, hacia arriba o hacia abajo, deja el mayor $\lvert z_{m} \rvert$ por debajo de 3, y uno de un 10 o 20% pasa completamente inadvertido. Dos razones lo explican. Primero, con diez de los 27 meses desplazados, la MAD de las medianas mensuales ya se infla por el propio defecto. Segundo, la escala $s$ de la ecuación (10.4) tiene un piso igual a la mitad del rango intercuartílico típico, unos 87 m³/h en el agua de proceso, que protege al criterio de las falsas alarmas en señales muy estables, pero que también le impide ver desplazamientos moderados. QA3, tal como lo diseñamos, es un detector de **cambios groseros**, como un rango mal configurado en el transmisor, y no de **derivas** de algunos puntos porcentuales. Saberlo es tan importante como haberlo construido.
+
+## Consistencia entre señales
+
+Los seis criterios miran cada señal por separado, como si cada instrumento viviera aislado. Pero las señales de un circuito no son independientes: Están unidas por la física del proceso. En la @fig-circuito-molino-sag-calidad, la alimentación total es la suma de la alimentación fresca y de la recirculación de pebbles, y el porcentaje de sólidos de la pulpa depende del mineral y del agua que entran al chute. Esas relaciones son **referencias internas**: Si dos instrumentos independientes deben cumplir una relación física y dejan de cumplirla, al menos uno de ellos está fallando. Es la forma más accesible de acercarnos a la exactitud, la dimensión que la @tbl-dimensiones-calidad dejaba fuera de los criterios de una sola señal. Revisemos dos de esas relaciones.
+
+**Ejemplo 10.5 – Una recirculación negativa:** La alimentación total incluye la recirculación de pebbles, que no tiene medición propia en nuestro archivo. Podemos estimarla como la diferencia entre las dos balanzas, $R = F_{t} - F_{f}$, donde $F_{t}$ es la alimentación total y $F_{f}$ la fresca, ambas en t/h. Como no existe una recirculación negativa, la primera regla que se nos ocurre es exigir $F_{t} \geq F_{f}$. Calculemos la recirculación durante la operación estable:
+
+```{python}
+# Calculamos la recirculación implícita en las dos balanzas durante la operación estable.
+recirculation = (
+    stable_signals["total_feed_tph"]
+    .sub(stable_signals["fresh_feed_tph"])
+    .rename("recirculation_tph")
+)
+
+print(f"Registros con recirculación negativa: {recirculation.lt(0).mean():.2%}")
+recirculation.describe(percentiles=[0.01, 0.5, 0.99]).round(1)
+```
+
+La regla ingenua marcaría como inconsistente casi un 8% de los registros. Pero miremos las magnitudes: La mediana de la recirculación es de unas 40 t/h, y los valores negativos son pequeños, con un mínimo de unas $-14$ t/h y un 1% de los registros bajo $-4.6$ t/h. Sobre alimentaciones de casi 3000 t/h, esas diferencias son del orden de unas pocas milésimas. Antes de acusar a una balanza, necesitamos saber cuánto pueden diferir dos balanzas sanas por el solo hecho de medir con error.
+
+::: {.callout-note}
+## Propagación de incertidumbres en una diferencia
+
+Si dos mediciones independientes tienen incertidumbres estándar $\sigma_{t}$ y $\sigma_{f}$, la varianza de su diferencia es la suma de sus varianzas, porque la varianza de una suma o diferencia de variables independientes no tiene término cruzado: $\mathrm{Var}(F_{t} - F_{f}) = \mathrm{Var}(F_{t}) + \mathrm{Var}(F_{f})$. Si, además, cada balanza tiene una incertidumbre relativa $u$, es decir, $\sigma_{t} = u F_{t}$ y $\sigma_{f} = u F_{f}$, la incertidumbre de la recirculación estimada es la de la ecuación (10.10). Notemos que crece con el tamaño de los flujos, no con el de la diferencia: Restar dos números grandes y parecidos produce un resultado pequeño con un error grande, en términos relativos.
+:::
+
+La incertidumbre estándar de la recirculación estimada es:
+
+::: {.eq-scroll}
+$$
+\sigma_{R} = \sqrt{\sigma_{t}^{2} + \sigma_{f}^{2}} = u\sqrt{F_{t}^{2} + F_{f}^{2}} \tag{10.10}
+$$
+:::
+
+y una regla de consistencia razonable acepta los registros que no se alejan de cero hacia abajo más de dos incertidumbres estándar:
+
+::: {.eq-scroll}
+$$
+R \geq -2\sigma_{R} \tag{10.11}
+$$
+:::
+
+Las balanzas de correa bien calibradas tienen incertidumbres relativas del orden de 0.5% a 1%. Usemos el extremo más exigente, $u = 0.005$, y contemos los registros que violan la ecuación (10.11):
+
+```{python}
+# Calculamos la incertidumbre de la recirculación con una incertidumbre relativa de 0.5% por balanza.
+scale_uncertainty = 0.005
+recirculation_sigma = scale_uncertainty * np.sqrt(
+    stable_signals["total_feed_tph"].pow(2) + stable_signals["fresh_feed_tph"].pow(2)
+)
+
+# Contamos los registros que violan la regla de consistencia.
+inconsistent_recirculation = recirculation.lt(-2 * recirculation_sigma)
+
+print(f"Incertidumbre mediana: {recirculation_sigma.median():.1f} t/h")
+print(f"Registros inconsistentes: {inconsistent_recirculation.sum()}")
+```
+
+La incertidumbre mediana de la recirculación es de unas 20 t/h, de modo que el margen de dos incertidumbres ronda las 40 t/h, y ningún registro lo viola. Veamos la distribución de la recirculación cerca de cero, con el margen de la ecuación (10.11) evaluado en la incertidumbre mediana:
+
+```{python}
+# Seleccionamos la recirculación cercana a cero para el histograma.
+low_recirculation = recirculation.loc[recirculation.lt(150)]
+```
+
+```{python}
+#| label: fig-recirculacion-implicita
+#| fig-cap: "Distribución de la recirculación implícita en las dos balanzas de alimentación, durante la operación estable y bajo 150 t/h. La línea discontinua marca el límite inferior de la ecuación (10.11), evaluado con la incertidumbre mediana. Los valores negativos forman la cola izquierda de un pico cercano a cero, compatible con el error de medición de dos balanzas sanas."
+ax = low_recirculation.plot.hist(
+    bins=80,
+    figsize=(9, 4),
+    color="C0",
+)
+ax.axvline(
+    -2 * recirculation_sigma.median(),
+    color="firebrick",
+    linestyle="--",
+)
+ax.axvline(
+    0,
+    color="black",
+    linewidth=0.8,
+)
+ax.set_xlabel("Recirculación implícita [t/h]")
+ax.set_ylabel("Número de registros")
+ax.set_title(
+    "Recirculación implícita cerca de cero",
+    loc="left",
+    fontweight="bold",
+)
+plt.show()
+```
+
+Observemos que el histograma presenta un máximo en las proximidades de cero. Cuando la recirculación de pebbles es pequeña, la diferencia entre los tonelajes indicados por ambas balanzas puede ser del mismo orden de magnitud que la incertidumbre de la medición. En estas condiciones podemos obtener diferencias negativas aun cuando el tonelaje recirculado sea mayor o igual a cero. Al exigir que $F_{t} \geq F_{f}$ en cada registro, sin especificar una tolerancia, habríamos identificado miles de registros como anómalos.
+
+Ahora bien, supongamos que ambas balanzas indican 20 t/h más que el tonelaje que efectivamente pasa por cada una de ellas. Al restar ambas lecturas, los 20 t/h se cancelan. Obtendríamos exactamente el mismo histograma. De ahí que, aun cuando los tonelajes sean consistentes entre sí, necesitemos una referencia independiente para evaluar la exactitud de cada balanza. ◼︎
+
+**Ejemplo 10.6 – Un balance de sólidos y una deriva sintética:** La segunda relación vincula tres señales. Si en el chute entran $F_{t}$ toneladas por hora de mineral y $Q_{w}$ metros cúbicos por hora de agua, con una densidad del agua de 1 t/m³, el porcentaje de sólidos en peso de la pulpa que entra al molino debería ser:
+
+::: {.eq-scroll}
+$$
+C_{w} = 100 \cdot \frac{F_{t}}{F_{t} + Q_{w}} \tag{10.12}
+$$
+:::
+
+El numerador es la masa de sólidos y el denominador, la masa total de la pulpa, ambos en t/h, de modo que $C_{w}$ es un porcentaje. Comparemos este balance con la medición directa de sólidos, conservando sólo las lecturas dentro de su rango físico:
+
+```{python}
+# Calculamos el porcentaje de sólidos que predice el balance de masa en el chute.
+solids_balance = (
+    stable_signals["total_feed_tph"]
+    .div(stable_signals["total_feed_tph"] + stable_signals["process_water_m3h"])
+    .mul(100)
+)
+
+# Conservamos sólo las lecturas de sólidos dentro de su rango físico.
+solids_measured = stable_signals["feed_solids_pct"].where(lambda x: x.between(50, 85))
+
+# Calculamos el residuo entre la medición y el balance, y su mediana mensual.
+solids_residual = solids_measured.sub(solids_balance)
+residual_m = solids_residual.groupby(stable_months).median()
+
+print(f"Correlación entre medición y balance: {solids_measured.corr(solids_balance):.2f}")
+residual_m.describe().round(2)
+```
+
+La medición y el balance se correlacionan en 0.88: El instrumento de sólidos sigue al proceso. Pero el residuo no es cero. La mediana mensual de la diferencia entre la medición y el balance se mueve entre $-10.1$ y $-6.8$ puntos porcentuales, es decir, el instrumento mide siempre menos sólidos que el balance. Ese **sesgo** tiene explicaciones físicas razonables: Las balanzas pesan el mineral húmedo, de modo que el balance cuenta como sólido el agua que trae el mineral, y en el chute puede entrar agua que no pasa por el flujómetro, como la de los sprays de lavado. Un sesgo estable no es, por sí mismo, un problema de calidad, y no lo usaremos para acusar a ningún instrumento. Lo que vigilaremos es su **estabilidad**: Si el residuo cambia, alguno de los tres instrumentos o alguna de esas entradas no medidas cambió.
+
+Pongamos a prueba la idea con un defecto sintético, construido a propósito para este ejemplo. Supongamos que el instrumento de sólidos comienza a derivar lentamente en los ocho últimos meses, desde 0 hasta $-4$ puntos porcentuales, una falla típica de los instrumentos que se descalibran con el desgaste o con las incrustaciones:
+
+```{python}
+# Construimos una deriva sintética lineal, de 0 a -4 puntos porcentuales, en los ocho últimos meses.
+drift_mask = stable_months.isin(month_labels[-8:])
+drift = pd.Series(0.0, index=stable_signals.index)
+drift.loc[drift_mask] = np.linspace(0, -4, drift_mask.sum())
+
+# Aplicamos la deriva a la medición de sólidos.
+solids_drifted = stable_signals["feed_solids_pct"].add(drift)
+
+# Evaluamos la señal con deriva con el criterio de estabilidad.
+qa3_stability(
+    solids_drifted,
+    stable_months,
+    thresholds,
+)
+```
+
+QA3 no ve la deriva. Su mayor $\lvert z_{m} \rvert$ es de 2.2 y el único mes anormal, septiembre de 2025, ya lo era en la señal original. Es lo que anticipaba la sección anterior: Una deriva de 4 puntos en una señal cuya mediana ronda el 72% es un cambio de menos de un 6%, muy por debajo de lo que QA3 puede detectar, y además es gradual, de modo que los meses afectados se confunden con la variabilidad normal del proceso. Calculemos ahora el residuo con la señal derivada y comparémoslo con un **período de referencia**: Los meses anteriores a la deriva, en que sabemos que el instrumento estaba sano. En una operación real, ese período sería el posterior a la última calibración del instrumento. Con la mediana $\tilde{r}$ y la MAD del residuo mensual en ese período, el puntaje z de cada mes es:
+
+::: {.eq-scroll}
+$$
+z_{m}^{\text{ref}} = \frac{r_{m} - \tilde{r}}{1.4826 \cdot \mathrm{MAD}_{\text{ref}}} \tag{10.13}
+$$
+:::
+
+donde $r_{m}$ es la mediana mensual del residuo en el mes $m$. La diferencia con la ecuación (10.4) es que el centro y la escala se estiman sólo con el período de referencia, de modo que los meses con deriva no pueden contaminarlos:
+
+```{python}
+# Calculamos la mediana mensual del residuo con la señal derivada.
+residual_drifted_m = (
+    solids_drifted
+    .where(lambda x: x.between(50, 85))
+    .sub(solids_balance)
+    .groupby(stable_months)
+    .median()
+)
+
+# Estimamos el centro y la escala con el período de referencia.
+reference_m = residual_drifted_m.loc[month_labels[:-8]]
+reference_center = reference_m.median()
+reference_scale = 1.4826 * reference_m.sub(reference_center).abs().median()
+
+# Calculamos el puntaje z con la referencia y, para comparar, con todos los meses.
+z_reference = residual_drifted_m.sub(reference_center).div(reference_scale)
+all_center = residual_drifted_m.median()
+z_all = residual_drifted_m.sub(all_center).div(
+    1.4826 * residual_drifted_m.sub(all_center).abs().median()
+)
+
+pd.DataFrame(
+    {
+        "residual": residual_drifted_m,
+        "z_reference": z_reference,
+        "z_all": z_all,
+    }
+).tail(8).round(2).T
+```
+
+El residuo baja mes a mes, desde unos $-7.8$ hasta $-11.3$ puntos porcentuales. Con el período de referencia, octubre de 2025 alcanza $z_{m}^{\text{ref}} = -3.95$ y cruza el umbral de 3.5 que usamos en QA3, y septiembre queda cerca, en $-2.82$. Si, en cambio, estimamos el centro y la escala con todos los meses, como hace QA3, los meses con deriva inflan la MAD y octubre se queda en $-3.05$, bajo el umbral. Grafiquemos el residuo mensual con y sin deriva, junto con la banda de $\pm 3.5$ escalas en torno al centro de referencia:
+
+```{python}
+# Reunimos los residuos mensuales con y sin deriva, con un índice de períodos mensuales.
+residual_comparison = pd.DataFrame(
+    {
+        "Señal original": residual_m,
+        "Con deriva sintética": residual_drifted_m,
+    }
+).set_axis(pd.PeriodIndex(residual_m.index, freq="M"))
+
+# Calculamos los límites de la banda de referencia.
+band_limits = [
+    reference_center - 3.5 * reference_scale,
+    reference_center + 3.5 * reference_scale,
+]
+```
+
+```{python}
+#| label: fig-balance-solidos
+#| fig-cap: "Mediana mensual del residuo entre la medición de sólidos y el balance de masa del chute, para la señal original y para una copia con una deriva sintética en los ocho últimos meses. Las líneas discontinuas marcan la banda de 3.5 escalas en torno al centro del período de referencia. El residuo original se mantiene estable dentro de la banda; el residuo con deriva desciende mes a mes y la abandona en octubre de 2025."
+ax = residual_comparison.plot(
+    figsize=(9, 4),
+    marker="o",
+    color=["gray", "C0"],
+)
+ax.legend(loc="lower left")
+for limit_i in band_limits:
+    ax.axhline(
+        limit_i,
+        color="firebrick",
+        linestyle="--",
+    )
+ax.set_xlabel("")
+ax.set_ylabel("Residuo mensual [pp]")
+ax.set_title(
+    "Residuo del balance de sólidos",
+    loc="left",
+    fontweight="bold",
+)
+plt.show()
+```
+
+La figura resume las dos lecciones del ejemplo. La primera es que una relación física entre señales detecta lo que ningún criterio de una sola señal ve: La deriva es invisible en la serie de sólidos, que sigue respondiendo al proceso con su resolución y continuidad habituales, pero es evidente en el residuo, porque el balance no deriva junto con el instrumento. La segunda es que la referencia importa tanto como la métrica: Con estadísticos estimados sobre todo el período, el propio defecto se habría encargado de esconderse, igual que en la @fig-deteccion-cambio-escala.
+
+Conviene ser honestos con los límites del resultado. La deriva cruza el umbral recién cuando ya acumula casi 4 puntos, ocho meses después de comenzar: La granularidad mensual es robusta, pero lenta, y un monitoreo semanal del mismo residuo la detectaría antes, a cambio de más falsas alarmas. Además, el residuo dice que **algo** cambió en la relación entre los tres instrumentos, pero no dice cuál. Una deriva del flujómetro de agua o de la balanza total produciría el mismo síntoma, y distinguirlas exige otra referencia, como una muestra manual de pulpa analizada en el laboratorio. Por último, conocemos el inicio de la deriva porque la construimos; en una operación real, el período de referencia se fija antes de mirar los datos, a partir de la fecha de la última calibración, para no elegirlo con el resultado a la vista. ◼︎
+
+## Sensibilidad de los umbrales
+
+Los umbrales del sistema son decisiones, y una conclusión que cambia con una pequeña modificación de un umbral no es una conclusión robusta. Un **análisis de sensibilidad** repite el cálculo con umbrales más estrictos y más tolerantes y observa qué cambia. Multiplicaremos todas las **tolerancias**, es decir, los umbrales que indican cuánto defecto se acepta, por un factor $f$: Con $f = 0.5$ el sistema tolera la mitad, con $f = 1.5$ tolera un 50% más. Los umbrales que definen las métricas, como la duración $G$ de un hueco relevante, el largo $L$ de una meseta o el factor $k$ de los cercos, y los de persistencia, se mantienen fijos. Los umbrales que funcionan al revés, como la razón mínima de rangos intercuartílicos o el número mínimo de valores distintos, se dividen por $f$:
+
+```{python}
+# Declaramos qué umbrales son tolerancias que se multiplican y cuáles se dividen por el factor.
+multiplied_keys = [
+    "qa1_nan_fraction",
+    "qa2_max_gap_h",
+    "qa2_gaps_per_30d",
+    "qa3_z",
+    "qa3_iqr_ratio_high",
+    "qa4_top_share",
+    "qa5_flat_fraction",
+    "qa6_range_fraction",
+    "qa6_tukey_fraction",
+]
+divided_keys = ["qa3_iqr_ratio_low", "qa4_min_distinct"]
+
+
+def scale_thresholds(thresholds, factor):
+    """
+    Escala las tolerancias del sistema por un factor.
+
+    Parámetros:
+    -----------
+    thresholds : Diccionario de umbrales del sistema.
+    factor : Factor de escala; menor que 1 es más estricto y mayor que 1, más tolerante.
+
+    Retorna:
+    --------
+    Un diccionario nuevo con las tolerancias escaladas.
+    """
+    scaled = dict(thresholds)
+    for key_i in multiplied_keys:
+        scaled[key_i] = thresholds[key_i] * factor
+    for key_i in divided_keys:
+        scaled[key_i] = thresholds[key_i] / factor
+    return scaled
+```
+
+Calculemos la clase de cada señal para tres factores:
+
+```{python}
+# Calculamos la clase de cada señal con tres factores de escala.
+sensitivity = pd.DataFrame(
+    {
+        f"f = {factor_i}": quality_report(
+            stable_signals,
+            stable_months,
+            scale_thresholds(thresholds, factor_i),
+            catalog,
+        )["class"]
+        for factor_i in [0.5, 1.0, 1.5]
+    }
+)
+
+sensitivity.style.map(lambda value: class_colors.get(value, ""))
+```
+
+La tabla separa dos grupos de conclusiones. Las robustas no cambian con el factor: Las dos alimentaciones y el agua de proceso son Muy buenas incluso con la mitad de tolerancia, y la edad de los revestimientos es Regular incluso con un 50% más de tolerancia, porque su hueco de 15 días supera con holgura tanto los 3.5 como los 10.5 días. Las frágiles cambian: Con umbrales estrictos, la potencia y los sólidos bajan a Regular y la velocidad y la presión de los descansos a Bueno, y con umbrales tolerantes todas las señales de proceso suben a Muy bueno. Ésta es la lectura honesta del informe: Sobre el contador hay evidencia sólida de un problema, mientras que las fallas de QA6 de la potencia y los sólidos, aunque reales, dependen del nivel de exigencia que adoptemos, y conviene comunicarlas como señales de alerta, no como veredictos.
+
+## Evolución del puntaje en el tiempo
+
+Hasta aquí evaluamos cada señal con todo el período de una vez, en un solo informe. En una operación, en cambio, el informe se repite: Cada mes o cada trimestre llegan datos nuevos, y lo que interesa es cómo evoluciona la calidad de cada señal. Repitamos la evaluación completa por trimestre, con los mismos umbrales. Comencemos asignando a cada registro estable su trimestre local, a partir de su mes:
+
+```{python}
+# Asignamos a cada registro estable su trimestre local.
+stable_quarters = (
+    stable_months.str[:4]
+    + "-T"
+    + stable_months.str[5:7].astype(int).sub(1).floordiv(3).add(1).astype(str)
+).rename("quarter")
+
+stable_quarters.value_counts().sort_index()
+```
+
+El método `floordiv()` realiza la división entera, de modo que los meses 1 a 3 quedan en el trimestre 1, los meses 4 a 6 en el trimestre 2, y así sucesivamente. Hay diez trimestres, entre el tercero de 2023 y el cuarto de 2025, pero no todos tienen el mismo tamaño: El primero sólo tiene agosto y septiembre de 2023, y el último sólo octubre de 2025, porque el archivo termina el día 23 de ese mes. Evaluemos ahora el sistema en cada trimestre y guardemos el puntaje de cada señal:
+
+```{python}
+# Evaluamos el sistema completo en cada trimestre y guardamos los puntajes.
+quarterly_scores = pd.DataFrame(
+    {
+        quarter_i: quality_report(
+            stable_signals.loc[stable_quarters.eq(quarter_i)],
+            stable_months.loc[stable_quarters.eq(quarter_i)],
+            thresholds,
+            catalog,
+        )["QS"]
+        for quarter_i in stable_quarters.unique()
+    }
+).astype(float)
+
+quarterly_scores.style.background_gradient(
+    cmap="RdYlGn",
+    vmin=3,
+    vmax=6,
+    axis=None,
+).format("{:.1f}")
+```
+
+El método `background_gradient()` del atributo `style` colorea cada celda según su valor, con una escala de color común para toda la tabla gracias a `axis=None`. Fijamos los extremos en 3 y 6 para que el verde corresponda a un puntaje perfecto y el rojo a dos fallas en una señal de proceso. La tabla separa dos grupos de señales:
+
+- **Estables en el tiempo:** Las dos alimentaciones y el agua de proceso tienen un puntaje de 6 en todos los trimestres. La edad de los revestimientos tiene un 6 en todos, salvo en el segundo trimestre de 2025, donde cae a 4.8 por el hueco de abril que estudiamos en el ejemplo (10.1). Su falla en el informe global proviene, entonces, de un único incidente, no de un problema crónico.
+- **Intermitentes:** La potencia, la velocidad, la presión de los descansos y los sólidos alternan entre 6 y 5, es decir, entre ninguna y una falla. La velocidad, que aprobaba el informe global por estar justo en el límite de QA6, falla en cuatro de los diez trimestres. La potencia también falla en cuatro, pero todos entre el tercer trimestre de 2023 y el tercero de 2024, y en ninguno de 2025: Sus regímenes de baja carga se concentran en la primera mitad del período, un patrón temporal que el informe global no permitía ver.
+
+Esta segunda lectura merece una advertencia. Con trimestres de tres meses, la exigencia de persistencia de “más de un tercio de los meses” se cumple con dos meses anormales, y en los trimestres incompletos basta con uno: El último trimestre, con sólo octubre de 2025, marca cualquier anomalía mensual como persistente. Por eso las ventanas cortas producen más banderas que el informe global, y no porque las señales empeoren. Es el mismo compromiso que discutimos para la granularidad mensual, ahora en otra escala: Una ventana más corta reacciona antes, pero confunde con más facilidad la variabilidad natural con un problema. Una práctica razonable es reportar ambas vistas, la global para clasificar las señales y la trimestral para detectar cambios, y no tomar acciones por una sola caída aislada del puntaje trimestral.
+
+## De la clasificación a la acción
+
+Supongamos que queremos calcular el consumo específico de energía del molino durante un turno. Si nos faltan los registros de potencia correspondientes a ese turno, de poco nos servirá que la señal haya obtenido la clase Bueno al evaluarla durante los 27 meses. En la @tbl-acciones-calidad se proponen algunas acciones para cada clase, las que tendremos que complementar con la revisión de los registros que intervienen en el cálculo de interés:
+
+| Clase | Uso recomendado | Acción sugerida |
+|---|---|---|
+| Muy bueno | Apta para análisis, indicadores y modelos | Monitorear su puntaje en cada actualización |
+| Bueno | Apta, con el criterio fallido documentado y tratado en el análisis | Revisar el diagnóstico del criterio fallido y decidir si es de proceso o de instrumento |
+| Regular | Apta sólo para análisis que no dependan de los períodos afectados | Investigar la causa con una fuente independiente, como una orden de trabajo o una calibración |
+| Malo | No apta hasta resolver el problema | Solicitar la revisión del instrumento, de su configuración en el historizador o de su fuente |
+
+: Uso recomendado y acción sugerida para cada clase de calidad. {#tbl-acciones-calidad}
+
+En nuestro caso, comenzaríamos por comparar las fechas de los cambios de revestimientos de diciembre de 2023, abril de 2025 y septiembre de 2025 con las consignadas en las órdenes de trabajo de mantenimiento. Para los sólidos, revisaríamos las lecturas del transmisor y los cálculos efectuados para obtener los promedios de 15 minutos. Por último, antes de ajustar un modelo de consumo de energía, estudiaríamos cómo varió la alimentación de mineral durante los períodos de menor potencia.
+
+## Límites del sistema
+
+Al interpretar los resultados obtenidos para el molino SAG, tengamos en cuenta las siguientes consideraciones:
+
+- **Exactitud:** Si multiplicamos todas las lecturas de un instrumento por 1.05, podemos conservar la continuidad de la serie, el número de valores distintos y la duración de cada una de las mesetas. Incluso podríamos obtener la clase Muy bueno si los valores resultantes permanecen dentro del rango especificado y se satisfacen los demás criterios. Para cuantificar el error de medición necesitaremos una referencia independiente, como un patrón de calibración o un análisis de laboratorio.
+- **Selección de los umbrales:** Para especificar algunos de los umbrales utilizamos las mismas señales que posteriormente evaluamos. Si queremos estimar con qué frecuencia detectaremos anomalías en otro molino, podemos fijar los umbrales con los datos del primero y, sin modificarlos, evaluar las señales del segundo. De esta forma evitamos utilizar información del conjunto de prueba al ajustar los umbrales (del inglés *data leakage*).
+- **Defectos simulados:** Al multiplicar por 1.6 un 3% de los registros de agua de proceso, en ninguna de las diez simulaciones se activó QA6. Al multiplicarlos por 1.7, se activó en las diez. Si modificamos la fracción de registros afectados o utilizamos una señal con un rango intercuartílico distinto, tendremos que volver a estimar la curva de detección.
+- **Duración de las anomalías:** Si nos faltan exactamente siete días consecutivos de operación, no superamos el límite de siete días de QA2. Si nos falta un intervalo adicional de 15 minutos, lo superamos. En ambos casos nos faltan todos los datos de una semana, razón por la cual nos interesará revisar también la duración de cada período sin datos y las métricas mensuales.
+- **Promedios en vez de datos crudos:** Como vimos en QA4 y QA5, los promedios de 15 minutos ocultan valores de sustitución y mesetas breves. Un sistema de producción debería evaluar, cuando sea posible, los datos con la resolución original del historizador.
+- **Operación estable:** Si durante una detención la potencia registrada se mantiene por sobre los 5000 kW, podemos incluir en el cálculo de QA5 una meseta de ceros en la alimentación de mineral. Comparemos, por lo tanto, la máscara obtenida a partir de la potencia con el estado del motor antes de revisar la balanza.
+
+## Comentarios finales
+
+En esta entrada utilizamos <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Pandas</font></strong> para evaluar la calidad de las señales de un molino SAG. Volvamos a la pregunta que nos planteamos al comienzo. Si el historizador hubiese registrado 13800 kW cada 15 minutos durante tres meses consecutivos, ¿qué fracción de los registros de operación estable formaría parte de esta meseta? Para calcularla, tendríamos que dividir el número de registros de la meseta por el número de registros de operación estable del período que estamos evaluando.
+
+Observemos qué ocurre si efectuamos la evaluación sólo para el trimestre que comprende esos tres meses. En este caso, todos los registros tienen el mismo valor. Por lo tanto, se activan QA4 y QA5 y, como la fracción del tiempo en mesetas supera el 50%, la potencia queda clasificada como Malo, independientemente del puntaje obtenido. Al ampliar el período de evaluación a los 27 meses, tendremos que volver a calcular ambas métricas.
+
+En el caso de la edad de los revestimientos, al revisar la duración de los períodos sin datos encontramos que el molino había estado operando durante buena parte del intervalo comprendido entre el 11 y el 27 de abril de 2025. En el caso de la potencia, al graficar los registros que quedaron fuera de los cercos de Tukey pudimos identificar varias horas consecutivas de operación a potencia reducida. En el primer caso nos interesó contrastar las fechas de las campañas con las de mantenimiento. En el segundo, nos interesó conservar los registros para estudiar la relación entre la potencia y la alimentación de mineral.
+
+Al introducir defectos en la señal de agua de proceso pudimos estudiar por separado el efecto de su amplitud y de su duración. Por último, al efectuar el balance de sólidos dispusimos de una segunda estimación del porcentaje de sólidos de la pulpa, con la cual pudimos estudiar la deriva que introdujimos en las lecturas del instrumento.
+
+Con esta entrada concluimos el estudio de <strong><font color='darkmagenta'>Pandas</font></strong>. A lo largo de estas clases utilizamos en varias oportunidades el método `plot()` para graficar los elementos de una serie o de un DataFrame. Ahora bien... ¿Cómo disponemos dos gráficos en una misma figura? ¿Cómo hacemos para que ambos compartan el eje de las abscisas, tal como lo hicimos al comparar la edad de los revestimientos con la potencia del molino? Estudiaremos estas y otras propiedades de las figuras de <strong><font color='darkmagenta'>Matplotlib</font></strong> en las clases de [visualización estática con Matplotlib y Seaborn](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/), comenzando con la [introducción a Matplotlib y la anatomía de una figura](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/introduccion-a-matplotlib-y-anatomia-de-una-figura/).

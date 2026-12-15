@@ -126,6 +126,7 @@ def infer_level(path: Path) -> str:
         "introduccion-a-matplotlib",
         "tipos-de-datos-en-pandas",
         "manipulacion-de-series",
+        "manipulacion-de-dataframes",
         "introduccion-a-scikit-learn",
         "introduccion-algoritmos-aprendizaje",
         "presentacion",
@@ -144,9 +145,13 @@ def infer_route(path: Path) -> str:
         "tensores-y-variedades",
     )):
         return "Matemáticas para modelar"
-    if "clases/machine-learning" in rel:
+    if "clases/machine-learning" in rel or "clustering-para-inferir-rutas-de-acarreo" in rel:
         return "Machine learning con criterio"
-    if any(key in rel for key in ("pit-final", "modelos-lane-y-vickers")):
+    if any(key in rel for key in (
+        "pit-final",
+        "modelos-lane-y-vickers",
+        "optimizacion-contratos-simulaciones-estocasticas",
+    )):
         return "Optimización y decisiones mineras"
     if "grafos-e-informacion" in rel:
         return "Grafos, información y optimización"
@@ -191,6 +196,9 @@ def infer_sequence(path: Path, meta: dict[str, str], route: str) -> int:
             return 100 + offset
         return 200 + offset
     if route == "Machine learning con criterio":
+        # Los artículos aplicados cierran la ruta, después de las clases.
+        if rel.startswith("articulos/"):
+            return 300 + offset
         if "modelos-lineales" in rel:
             return offset
         if "modelos-no-lineales" in rel:
@@ -201,7 +209,9 @@ def infer_sequence(path: Path, meta: dict[str, str], route: str) -> int:
             return 1
         if "pit-final-3d" in rel:
             return 2
-        return 3
+        if "modelos-lane-y-vickers" in rel:
+            return 3
+        return 4
     if rel.startswith("proyectos/"):
         if path.name == "index.qmd":
             return 0
@@ -232,7 +242,13 @@ def infer_summary(meta: dict[str, str], body: str) -> str:
     return "Lectura técnica de NerdyMiner."
 
 
-def published_content(path: Path, words: int) -> bool:
+def is_listing_page(body: str) -> bool:
+    # Las portadas de colecciones y de cursos sólo enlazan lecturas mediante
+    # tarjetas: Orientan la navegación, pero no aportan contenido propio.
+    return any(marker in body for marker in ("notes-page", "class-topic-grid"))
+
+
+def published_content(path: Path, words: int, body: str) -> bool:
     rel = path.relative_to(ROOT)
     if any(part in RESOURCE_DIRS for part in rel.parts):
         return False
@@ -247,6 +263,8 @@ def published_content(path: Path, words: int) -> bool:
         return len(rel.parts) >= 3
     if path.name != "index.qmd":
         return False
+    if is_listing_page(body):
+        return False
     return words >= 1000
 
 
@@ -254,7 +272,7 @@ def item_for(path: Path) -> dict[str, object] | None:
     text = path.read_text(encoding="utf-8")
     meta, body = split_document(text)
     words = word_count(body)
-    if not published_content(path, words):
+    if not published_content(path, words, body):
         return None
 
     title = clean_inline(meta.get("title", path.parent.name.replace("-", " ").title()))

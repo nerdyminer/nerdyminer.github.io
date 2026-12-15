@@ -1,0 +1,2710 @@
+---
+title: "Flujos ETL y ELT con <strong><font color='darkmagenta'>Pandas</font></strong>"
+subtitle: "Extracción, transformación y carga de datos de planta y de acarreo"
+section_href: "/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/"
+toc: true
+toc-depth: 4
+page-layout: article
+jupyter: nerdyminer
+number-offset: 9
+resources:
+  - datasets/pi_data.csv
+  - datasets/campaign_record.csv
+  - datasets/ciclos_de_acarreo.csv
+  - datasets/gps_posiciones_camiones.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que, una vez calculada la energía específica mensual de un molino SAG, recibimos una segunda versión del archivo de marzo con algunas mediciones de potencia corregidas. ¿Qué registros de nuestra tabla horaria debemos reemplazar? ¿Qué ocurrirá si procesamos dos veces el archivo corregido? A propósito de estas preguntas organizaremos las operaciones que hemos estudiado en <strong><font color='darkmagenta'>Pandas</font></strong> en un **flujo de datos**. En el primer caso extraeremos las señales del historizador, las transformaremos y cargaremos la tabla resultante en su destino, secuencia que denominaremos **ETL**. En el segundo cargaremos los registros de los ciclos de acarreo y las posiciones de los camiones en una base de datos y efectuaremos las transformaciones en ella, conforme a la secuencia **ELT**. En ambos casos verificaremos las entradas y los resultados de cada ejecución y estudiaremos cómo incorporar registros nuevos y corregir los que ya procesamos.
+:::
+
+::: {.class-keywords}
+[Pandas]{.class-keyword}
+[ETL]{.class-keyword}
+[ELT]{.class-keyword}
+[Flujos de datos]{.class-keyword}
+[Contratos de datos]{.class-keyword}
+[Idempotencia]{.class-keyword}
+[Cargas incrementales]{.class-keyword}
+[`pipe()`]{.class-keyword}
+[Parquet]{.class-keyword}
+[SQLite]{.class-keyword}
+[SQL]{.class-keyword}
+:::
+
+::: {.callout-note}
+## Sobre las fuentes de las clases de <font color='darkmagenta'>Pandas</font>
+
+Esta clase forma parte de una serie inspirada en el libro *Effective Pandas 2: Opinionated Patterns for Data Manipulation*, de Matt Harrison (2024), al que damos todo el crédito. El recorrido por <strong><font color='darkmagenta'>Pandas</font></strong> sigue la misma estructura del libro y adopta su filosofía de trabajo, en particular el encadenamiento de métodos, la elección cuidadosa de tipos de datos y la preferencia por operaciones vectorizadas por sobre los ciclos. Esta entrada y la siguiente, en cambio, no tienen un capítulo equivalente en el libro: Son un cierre propio de la serie, en el que reunimos las herramientas de las clases anteriores en dos problemas completos. Para los conceptos de ingeniería de datos que presentaremos, recomendamos Kimball y Ross (2013) y Reis y Housley (2022). Las referencias completas están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Introducción
+
+En la [tercera parte dedicada a los DataFrames](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-dataframes-parte-iii/) localizamos las fechas de las mediciones del historizador de un molino SAG, reemplazamos las lecturas que se encontraban fuera de los rangos admitidos por `NaN`, interpolamos las interrupciones breves y asociamos a cada registro la campaña de revestimientos correspondiente. Finalmente, exportamos los resultados a distintos formatos.
+
+Consideremos ahora la descarga del mes siguiente. Si al ejecutar las mismas instrucciones que utilizamos en el *notebook* nos encontrásemos con que cambió el nombre de una columna, probablemente advertiríamos el problema al intentar seleccionarla. Algo más difícil de detectar sería que el porcentaje de sólidos, hasta entonces expresado en una escala de 0 a 100, comenzara a registrarse como una fracción entre 0 y 1. En ambos casos podríamos leer el archivo y obtener una columna numérica.
+
+Al construir un **flujo de datos** nos interesará especificar qué condiciones deben satisfacer las tablas que recibimos, qué operaciones efectuaremos sobre ellas y cómo verificaremos el resultado antes de incorporarlo a las tablas que utilizamos en nuestros análisis. A la disciplina que se ocupa del diseño, la implementación y la mantención de estos flujos la denominamos **ingeniería de datos**. Estudiaremos dos formas de organizar estas operaciones, conocidas por las siglas ETL y ELT.
+
+A fin de implementar ambos flujos reutilizaremos varias de las operaciones que efectuamos sobre series y DataFrames en las clases anteriores. Recordemos en qué casos las utilizamos:
+
+| Pieza del flujo | Dónde la vimos | Lo que agregaremos ahora |
+|---|---|---|
+| Lectura de archivos y bases de datos | `read_csv()`, `read_excel()` y `read_sql()` en las partes I y III de DataFrames | Extracción de varios archivos con registro de su origen y su huella digital |
+| Funciones dentro de cadenas | `pipe()` en la primera parte de DataFrames | Un flujo completo construido como una cadena de funciones con una bitácora de cada paso |
+| Zonas horarias y `NaN` legítimos | Tercera parte de series y de DataFrames | Reglas declaradas en un contrato de datos y aplicadas siempre igual |
+| Uniones validadas y `merge_asof()` | Tercera parte de DataFrames | Verificación de la correspondencia entre registros antes de cargar el resultado de una unión |
+| Parquet y SQL | Tercera parte de DataFrames | Cargas particionadas, idempotentes e incrementales |
+| Consultas `SELECT`, `JOIN` y `GROUP BY` | Primera parte de DataFrames | Vistas, tablas derivadas, expresiones `WITH`, funciones de ventana e índices dentro de una base de datos |
+
+: Piezas de un flujo de datos revisadas en entradas anteriores y lo que agregaremos en esta entrada. {#tbl-contenidos-previos-etl}
+
+::: {.callout-important}
+## Un comentario sobre gráficos y visualización
+
+Al igual que en las entradas anteriores, usaremos la API de graficación de <strong><font color='darkmagenta'>Pandas</font></strong>, construida sobre <strong><font color='darkmagenta'>Matplotlib</font></strong>, y explicaremos sólo lo necesario de esta última. Los diagramas de los flujos los construiremos con <strong><font color='dodgerblue'>Mermaid</font></strong>, una herramienta que dibuja grafos a partir de una descripción en texto.
+:::
+
+Comenzamos importando las librerías que usaremos durante toda la entrada:
+
+```{python}
+import hashlib
+import json
+import shutil
+import sqlite3
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+```
+
+Además de las librerías habituales, importamos varios módulos de la librería estándar de <strong><font color='firebrick'>Python</font></strong>: `hashlib`, que calcula huellas digitales de archivos; `json`, que escribe y lee archivos de texto estructurado; `shutil` y `tempfile`, que ya usamos en la tercera parte de DataFrames para manejar carpetas temporales; `sqlite3`, que conecta con bases de datos <strong><font color='dodgerblue'>SQLite</font></strong>; `time`, que mide tiempos de ejecución; y `Path`, que representa rutas de archivos. Presentaremos cada uno cuando lo necesitemos. Como en las entradas anteriores, ajustamos el estilo y la resolución de los gráficos:
+
+```{python}
+# Seteamos algunas opciones de visualización para los gráficos.
+plt.style.use("bmh")
+plt.rcParams["figure.dpi"] = 90
+```
+
+## ¿Qué es un flujo de datos?
+
+Un **flujo de datos** (del inglés *data pipeline*) es una secuencia de pasos automatizados que toma datos desde sus **fuentes**, los sistemas donde se generan, y los deja en un **destino**, el lugar donde se consumen. En una mina, las fuentes son el historizador de planta, el sistema de despacho de la flota, el laboratorio químico o las planillas de mantención; los destinos son una base de datos de análisis, un tablero de indicadores o el conjunto de entrenamiento de un modelo. Todo flujo de datos realiza, en algún orden, tres operaciones:
+
+- **Extracción** (*extract*): Leer los datos desde sus fuentes, tal como vienen, sin modificarlos.
+- **Transformación** (*transform*): Convertirlos en la forma que necesita el destino. Esto incluye corregir tipos y unidades, anular valores imposibles, combinar tablas, agregar a otra frecuencia y calcular indicadores.
+- **Carga** (*load*): Escribir el resultado en el destino.
+
+El orden de las dos últimas operaciones define los dos patrones clásicos. En un flujo **ETL** (*extract, transform, load*), los datos se transforman en el camino, fuera del destino, y al destino sólo llegan datos ya transformados. En un flujo **ELT** (*extract, load, transform*), los datos crudos se cargan primero en el destino, que suele ser una base de datos, y las transformaciones se ejecutan después, dentro de ella. La @fig-etl-versus-elt muestra ambos patrones:
+
+```{mermaid}
+%%| label: fig-etl-versus-elt
+%%| fig-cap: "Los dos patrones clásicos de un flujo de datos. En un flujo ETL (arriba), las transformaciones ocurren en un proceso intermedio, por ejemplo un programa de Python con Pandas, y al destino sólo llegan datos transformados. En un flujo ELT (abajo), los datos crudos se cargan en la base de datos de destino y se transforman dentro de ella, habitualmente con SQL."
+flowchart TB
+    subgraph ETL["<span style='font-size:18px;font-weight:bold;color:#FFFFFF'>Flujo ETL</span>"]
+        direction LR
+        S1[("Fuentes")] --> E1["Extracción"] --> T1["Transformación<br/>(Python y Pandas)"] --> L1["Carga"] --> D1[("Destino<br/>datos transformados")]
+    end
+    subgraph ELT["<span style='font-size:18px;font-weight:bold;color:#FFFFFF'>Flujo ELT</span>"]
+        direction LR
+        S2[("Fuentes")] --> E2["Extracción"] --> L2["Carga"] --> D2[("Destino<br/>datos crudos")] --> T2["Transformación<br/>(SQL)"] --> D3[("Destino<br/>datos transformados")]
+    end
+    ETL ~~~ ELT
+
+    classDef source fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef transform fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef target fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class S1,S2 source
+    class E1,L1,E2,L2 step
+    class T1,T2 transform
+    class D1,D2,D3 target
+    style ETL fill:#4B5563,stroke:#9CA3AF,color:#FFFFFF
+    style ELT fill:#4B5563,stroke:#9CA3AF,color:#FFFFFF
+```
+
+El patrón ETL es el más antiguo. Nació en los años noventa junto con los **almacenes de datos** (del inglés *data warehouses*), bases de datos diseñadas para el análisis, en una época en que el almacenamiento y el cómputo de esas bases eran caros: Convenía cargar sólo lo indispensable, ya limpio y resumido. El patrón ELT se popularizó con los almacenes de datos en la nube, en que almacenar es barato y la base de datos tiene capacidad de cómputo de sobra. Cargar los datos crudos tiene una ventaja importante: Si mañana descubrimos un error en una transformación, podemos corregirla y volver a ejecutarla sobre los datos crudos, que siguen intactos en el destino.
+
+::: {.callout-warning}
+## Un flujo de producción necesita más que <font color='darkmagenta'>Pandas</font>
+
+Seamos honestos desde el comienzo: En esta entrada construiremos los flujos con <strong><font color='darkmagenta'>Pandas</font></strong>, algo de <strong><font color='firebrick'>SQL</font></strong> y una base de datos <strong><font color='dodgerblue'>SQLite</font></strong>, porque nuestro objetivo es pedagógico: Entender qué hace cada etapa y por qué, con herramientas que ya conocemos. Un flujo ETL o ELT en producción requiere, en realidad, varias herramientas más:
+
+- **<strong><font color='firebrick'>SQL</font></strong> a fondo:** En un flujo ELT, casi toda la transformación se escribe en <strong><font color='firebrick'>SQL</font></strong> y se ejecuta dentro de un almacén de datos, como <strong><font color='dodgerblue'>PostgreSQL</font></strong>, <strong><font color='dodgerblue'>Snowflake</font></strong> o <strong><font color='dodgerblue'>BigQuery</font></strong>. Herramientas como <strong><font color='dodgerblue'>dbt</font></strong> organizan esas transformaciones como un proyecto versionado y probado.
+- **Orquestadores:** Un **orquestador** es un programa que ejecuta los pasos de un flujo en el orden correcto y en el momento indicado, por ejemplo cada día a las 06:00, reintenta los que fallan, avisa cuando algo sale mal y registra el historial de cada ejecución. Los más conocidos en el ecosistema de <strong><font color='firebrick'>Python</font></strong> son <strong><font color='darkmagenta'>Airflow</font></strong>, <strong><font color='darkmagenta'>Dagster</font></strong> y <strong><font color='darkmagenta'>Prefect</font></strong>.
+- **Motores para grandes volúmenes:** Cuando los datos no caben en la memoria de un computador, las transformaciones se distribuyen entre varias máquinas con herramientas como <strong><font color='dodgerblue'>Spark</font></strong>.
+- **Monitoreo, control de versiones y gestión de credenciales:** Para saber si el flujo corrió, qué versión del código produjo cada tabla y cómo acceder a las fuentes sin escribir contraseñas en el código.
+
+Nada de esto cambia los conceptos que estudiaremos: Extracción, contratos, transformaciones encadenadas, validación, idempotencia y cargas incrementales son los mismos con cualquier herramienta. Lo que cambia es quién ejecuta cada paso y a qué escala.
+:::
+
+::: {.callout-note}
+## Capas de datos
+
+Podemos conservar las sucesivas versiones de una tabla en **capas**. En la capa **cruda** almacenamos cada archivo tal como lo recibimos. En la **depurada** disponemos de las columnas con los nombres, tipos y unidades que utilizaremos en nuestros cálculos y hemos tratado los valores que se encuentran fuera de los rangos admisibles. En la **consolidada** reunimos y agregamos los registros que requerimos para un análisis en particular. En la literatura de ingeniería de datos encontraremos también las denominaciones bronce, plata y oro, respectivamente (del inglés *medallion architecture*).
+
+En nuestros ejemplos construiremos cada capa a partir de la anterior. Si posteriormente corregimos la conversión de unidades de una señal, podremos reconstruir las tablas depurada y consolidada a partir de los archivos originales, siempre que hayamos conservado la versión de cada archivo que intervino en el cálculo.
+:::
+
+Ahora bien, cualquiera de los dos patrones puede producir un flujo frágil. Lo que distingue un buen flujo de una secuencia de celdas que funciona una vez son algunos principios que conviene declarar antes de escribir una sola línea de código:
+
+| Principio | Qué significa | Cómo lo aplicaremos |
+|---|---|---|
+| Reproducibilidad | Los mismos datos de entrada producen siempre la misma salida | Transformaciones escritas como funciones puras, sin depender del orden en que se ejecutan las celdas |
+| Idempotencia | Ejecutar el flujo dos veces deja el destino igual que ejecutarlo una vez | Reemplazar particiones completas o ignorar claves repetidas, en vez de agregar filas a ciegas |
+| Trazabilidad | Cada registro del destino puede rastrearse hasta su origen | Registrar el archivo de origen, su huella digital y la fecha de carga |
+| Contratos de datos | Las expectativas sobre cada columna se declaran explícitamente | Un diccionario de datos con nombres, unidades, tipos y rangos físicos |
+| Validación de los datos | Identificar en qué etapa se incumplió una condición y detener la carga cuando corresponda | Excepciones que indican la condición incumplida y la columna o el registro involucrado |
+| Cargas incrementales | Sólo se procesa lo que cambió desde la última ejecución | Un manifiesto de los archivos ya procesados |
+
+: Principios de un flujo de datos confiable y la forma en que los aplicaremos en esta entrada. {#tbl-principios-flujo}
+
+Detengámonos en la **idempotencia** de la @tbl-principios-flujo. En álgebra decimos que una operación $f$ es idempotente si $f(f(x)) = f(x)$. Por ejemplo, al calcular dos veces el valor absoluto de un número obtenemos $\lvert\lvert x \rvert\rvert = \lvert x \rvert$. Si en lugar de calcular el valor absoluto sumásemos una unidad en cada aplicación, al término de la segunda habríamos incrementado el valor original en dos unidades.
+
+Para interpretar esta propiedad en una carga, consideremos fijo el archivo de marzo y llamemos $x$ al contenido de la tabla de destino antes de procesarlo. Si al ejecutar la carga por segunda vez obtenemos los mismos registros y valores que al término de la primera, la carga es idempotente respecto de dicho archivo. Si cada ejecución adiciona una copia de todos sus registros, duplicaremos los de marzo. Otra pregunta es qué ocurre si la ejecución se interrumpe entre la eliminación de los registros anteriores y la escritura de los nuevos. Retomaremos esta distinción al estudiar las transacciones.
+
+## Caso 1: Un flujo ETL para datos de planta
+
+Nuestro primer caso es el de un molino SAG cuyo historizador entrega cada mes un archivo con las señales del mes anterior. El objetivo del flujo es mantener al día una tabla consolidada con una fila por hora de operación, con las señales depuradas, la campaña de revestimientos vigente y algunos indicadores de desempeño, lista para que el equipo de procesos la consulte sin repetir la limpieza.
+
+### El circuito y sus datos
+
+Un **molino SAG** (del inglés *semi-autogenous grinding*) es un cilindro rotatorio de gran diámetro que reduce el tamaño del mineral usando como medios de molienda las propias rocas del mineral y una carga de bolas de acero. Es el primer equipo del circuito de molienda de una planta concentradora y, normalmente, el que más energía consume. La @fig-circuito-molino-sag muestra un circuito típico, junto con la ubicación de los instrumentos cuyas señales registra el historizador:
+
+```{mermaid}
+%%| label: fig-circuito-molino-sag
+%%| fig-cap: "Circuito de molienda SAG del caso de estudio y ubicación de sus instrumentos. La alimentación fresca se mide en la correa que llega desde el acopio; el agua de proceso se agrega en el chute de alimentación; los pebbles, fragmentos que el molino no logra moler, se separan en el harnero de descarga, se chancan y vuelven al molino, de modo que la alimentación total es la suma de la fresca y la recirculación. La potencia, la velocidad y la presión de los descansos se miden en el propio molino."
+flowchart TB
+    ST[("Acopio de<br/>mineral grueso")] --> CF["Correa de<br/>alimentación"]
+    CF -->|"Alimentación fresca<br/>fresh_feed_tph"| CH["Chute de<br/>alimentación"]
+    AG[("Agua de<br/>proceso")] -->|"process_water_m3h"| CH
+    CH -->|"Alimentación total<br/>total_feed_tph<br/>feed_solids_pct"| SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_speed_rpm<br/>bearing_pressure_psi<br/>liner_age_min")
+    SAG --> HD["Harnero de<br/>descarga"]
+    HD -->|"Sobretamaño<br/>(pebbles)"| PC["Chancador<br/>de pebbles"]
+    PC -->|"Recirculación"| CH
+    HD -->|"Bajo tamaño"| MB["Molienda secundaria<br/>y flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ST,CF ore
+    class AG water
+    class CH,HD,PC,MB equipment
+    class SAG mill
+```
+
+Las señales provienen del archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, que ya conocemos de las clases anteriores. Contiene datos simulados que emulan la descarga típica desde un historizador de planta, con un registro cada 15 minutos (el promedio de ese intervalo) entre agosto de 2023 y octubre de 2025. Recordemos brevemente sus columnas:
+
+- `timestamp`: Instante de inicio de cada intervalo, en hora civil de Chile continental, sin desfase.
+- `sag_power_kw`, `sag_speed_rpm` y `bearing_pressure_psi`: Potencia del motor, velocidad de giro y presión de los descansos del molino.
+- `fresh_feed_tph` y `total_feed_tph`: Alimentación fresca y alimentación total, en toneladas por hora.
+- `process_water_m3h` y `feed_solids_pct`: Agua de proceso, en metros cúbicos por hora, y porcentaje de sólidos de la alimentación.
+- `liner_age_min`: Tiempo acumulado desde el último cambio de revestimientos, que, como vimos en la tercera parte de DataFrames, está medido en horas pese a su nombre.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pi_data.csv" download="pi_data.csv">Descargar pi_data.csv</a>
+</div>
+
+La segunda fuente es el registro de campañas de revestimientos, <strong><font color='forestgreen'>`campaign_record.csv`</font></strong>, con el identificador de cada campaña (`campaign_id`), su inicio (`init_date`), su término (`end_date`) y su duración en días (`duration`), con las fechas en formato estadounidense y en hora civil chilena:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/campaign_record.csv" download="campaign_record.csv">Descargar campaign_record.csv</a>
+</div>
+
+La @fig-flujo-etl-planta resume el flujo que construiremos. Cada caja es una función, y las cajas de la transformación se encadenan con `pipe()`:
+
+::: {.zoomable-diagram}
+```{mermaid}
+%%| label: fig-flujo-etl-planta
+%%| fig-cap: "Flujo ETL para los datos del molino SAG. Los archivos mensuales del historizador llegan a una zona de aterrizaje; la extracción los lee y registra su huella digital en un manifiesto; la transformación aplica el contrato de datos, localiza las fechas, anula los valores imposibles, rellena los huecos breves, asigna la campaña y agrega a una fila por hora; la validación comprueba la salida; y la carga escribe la tabla consolidada en Parquet, particionada por mes, y en SQLite."
+flowchart TB
+    LZ[("Zona de aterrizaje<br/>archivos mensuales")] --> EX["Extracción<br/>extract_historian()"]
+    CR[("Registro de<br/>campañas")] --> TR
+    EX --> MF[("Manifiesto<br/>huellas digitales")]
+    EX --> TR["Transformación<br/><br/>apply_contract()<br/>localize_index()<br/>flag_operation()<br/>null_impossible_values()<br/>fill_short_gaps()<br/>attach_campaigns()<br/>aggregate_hourly()"]
+    TR --> VA{{"Validación<br/>validate_output()"}}
+    VA -->|"Cumple"| LD["Carga<br/>load_parquet_partitions()<br/>load_sqlite()"]
+    VA -->|"No cumple"| ER["Error con<br/>mensaje claro"]
+    LD --> PQ[("Parquet<br/>particionado por mes")]
+    LD --> SQ[("SQLite")]
+
+    classDef source fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef transform fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef target fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef error fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class LZ,CR source
+    class EX,LD,VA step
+    class TR transform
+    class MF,PQ,SQ target
+    class ER error
+```
+:::
+
+### El contrato de datos
+
+Antes de leer una sola fila, declaremos qué esperamos de cada columna. Un **contrato de datos** (del inglés *data contract*) es un acuerdo explícito entre quien produce los datos y quien los consume: Qué columnas existen, con qué nombre, en qué unidad, de qué tipo y dentro de qué rango físico. En la práctica, toma la forma de un **diccionario de datos**, una tabla con una fila por columna. Escribirlo tiene dos beneficios. El primero es que documenta decisiones que de otro modo vivirían sólo en la memoria de quien hizo el análisis, como que `liner_age_min` está en horas. El segundo es que el flujo puede usarlo para validarse a sí mismo.
+
+Construyamos el contrato como un DataFrame. Para cada columna de origen declaramos su nombre nuevo, su unidad, su **tipo de señal** y su rango físico. Distinguimos dos tipos de señal: Las **continuas**, que miden una magnitud física que varía con el tiempo, y los **contadores**, que se incrementan de manera monótona y se reinician en ciertos eventos, como la edad de los revestimientos:
+
+```{python}
+# Declaramos el contrato de datos del historizador, con una fila por columna de origen.
+contract = pd.DataFrame(
+    [
+        ("sag_power_kw", "power_kw", "kW", "continua", 0, 20000),
+        ("sag_speed_rpm", "speed_rpm", "rpm", "continua", 0, 11),
+        ("bearing_pressure_psi", "bearing_pressure_psi", "psi", "continua", 0, 1200),
+        ("fresh_feed_tph", "fresh_feed_tph", "t/h", "continua", 0, 5000),
+        ("total_feed_tph", "total_feed_tph", "t/h", "continua", 0, 5000),
+        ("process_water_m3h", "process_water_m3h", "m³/h", "continua", 0, 2000),
+        ("feed_solids_pct", "feed_solids_pct", "%", "continua", 50, 85),
+        ("liner_age_min", "liner_age_h", "h", "contador", 0, 6000),
+    ],
+    columns=[
+        "source_column",
+        "column",
+        "unit",
+        "signal_type",
+        "min_value",
+        "max_value",
+    ],
+).set_index("source_column")
+```
+
+Agregamos además el significado de los `NaN` de cada columna, que, como aprendimos en la tercera parte de DataFrames, no siempre es el mismo. Declaramos sólo las excepciones, y para el resto asumimos que un `NaN` es una falla de medición:
+
+```{python}
+# Declaramos el significado de los NaN que no corresponden a una falla de medición.
+nan_meanings = {
+    "feed_solids_pct": "Molino detenido o lectura imposible",
+    "liner_age_min": "Cambio de revestimientos en curso",
+}
+
+# Agregamos la columna al contrato, con la falla de medición como valor por defecto.
+contract = contract.assign(
+    nan_meaning=lambda df: df.index.map(nan_meanings).fillna("Falla de medición"),
+)
+
+contract
+```
+
+El método `map()` de un índice, igual que el de una serie, traduce cada etiqueta con el diccionario y deja `NaN` donde la etiqueta no aparece, y `fillna()` completa esos casos. Cada fila del contrato es una promesa que el flujo verificará. Notemos tres decisiones. La primera es el cambio de nombre de `liner_age_min` a `liner_age_h`: Un nombre que miente sobre su unidad es una trampa para quien lo use después, y el contrato es el lugar correcto para corregirlo, una sola vez. La segunda es el rango del porcentaje de sólidos, entre 50% y 85%, que es el intervalo de operación razonable de una pulpa de alimentación a un molino SAG y no el rango matemático de un porcentaje: Lo que buscamos son lecturas físicamente imposibles para este equipo. La tercera es el rango de la potencia, de 0 a 20000 kW, que corresponde a la capacidad nominal del motor y no al rango observado: Un contrato no se calibra con los mismos datos que debe validar.
+
+::: {.callout-warning}
+## Rangos físicos versus rangos observados
+
+Es tentador fijar los rangos del contrato a partir del mínimo y el máximo de los datos históricos. Ese procedimiento es circular: Cualquier valor imposible que ya esté en la historia queda declarado como válido, y el contrato no detectará nunca el problema que debía detectar. Los rangos deben venir del conocimiento del equipo, de su ficha técnica o del rango de ingeniería del instrumento.
+:::
+
+### Extracción
+
+En una operación real, el historizador no entrega un único archivo con dos años de datos, sino un archivo por período, que alguien o algún proceso deposita en una carpeta compartida. Esa carpeta se conoce como **zona de aterrizaje** (del inglés *landing zone*): El lugar donde llegan los archivos crudos antes de ser procesados. Simulemos esa situación dividiendo nuestro archivo en exportaciones mensuales. Creamos primero una carpeta temporal, con `tempfile.mkdtemp()`, que hará las veces de servidor de archivos:
+
+```{python}
+# Creamos una carpeta temporal que hará las veces de servidor de archivos.
+workspace = Path(tempfile.mkdtemp())
+landing_dir = workspace / "landing" / "historian"
+landing_dir.mkdir(parents=True)
+
+# Leemos el archivo completo sólo para simular las exportaciones mensuales.
+full_export = pd.read_csv("datasets/pi_data.csv")
+export_month = full_export["timestamp"].str[:7]
+
+print(full_export.shape)
+print(export_month.nunique())
+```
+
+La carpeta `workspace` vivirá sólo mientras dure la sesión, de modo que no dejaremos archivos sueltos en la carpeta de la entrada. Notemos que leímos las fechas como texto y que extrajimos el mes con `str[:7]`, que toma los siete primeros caracteres de cada fecha, como `"2023-08"`. No necesitamos interpretar las fechas para dividir el archivo, y no conviene hacerlo: Queremos que cada exportación mensual sea idéntica, carácter por carácter, a la porción correspondiente del archivo original. Escribimos ahora un archivo por mes, con el nombre que usaría el historizador:
+
+```{python}
+# Escribimos una exportación por mes en la zona de aterrizaje.
+for month_i, export_i in full_export.groupby(export_month):
+    export_i.to_csv(
+        landing_dir / f"sag_historian_{month_i}.csv",
+        index=False,
+    )
+
+sorted(path_i.name for path_i in landing_dir.glob("*.csv"))[:4]
+```
+
+Tenemos ahora 27 archivos mensuales en la zona de aterrizaje. El método `glob()` de un objeto `Path` busca los archivos que calzan con un patrón, donde el asterisco representa cualquier secuencia de caracteres. Para simular la llegada de datos nuevos más adelante, dejemos aparte los dos últimos meses en otra carpeta, como si todavía no hubieran llegado:
+
+```{python}
+# Apartamos los dos últimos meses, como si aún no hubieran llegado.
+pending_dir = workspace / "pending"
+pending_dir.mkdir()
+for path_i in sorted(landing_dir.glob("*.csv"))[-2:]:
+    shutil.move(path_i, pending_dir / path_i.name)
+
+print(len(list(landing_dir.glob("*.csv"))))
+print(sorted(path_i.name for path_i in pending_dir.glob("*.csv")))
+```
+
+La zona de aterrizaje tiene ahora 25 archivos, de agosto de 2023 a agosto de 2025, y los archivos de septiembre y octubre de 2025 esperan en la carpeta `pending`.
+
+#### Huellas digitales de los archivos
+
+¿Cómo sabe el flujo si un archivo ya fue procesado, o si alguien lo reemplazó por una versión corregida con el mismo nombre? El nombre no basta, y la fecha de modificación tampoco, porque cambia al copiar el archivo. La solución es una **huella digital** (del inglés *hash*): Un número que se calcula a partir del contenido completo de un archivo, de modo que dos archivos con el mismo contenido tienen la misma huella, y basta con cambiar un solo carácter para obtener una huella completamente distinta. El módulo `hashlib` implementa varias funciones de huella; usaremos **SHA-256**, que produce una cadena de 64 caracteres hexadecimales. Definamos una función que calcule la huella de un archivo:
+
+```{python}
+def file_fingerprint(path):
+    """
+    Calcula la huella digital SHA-256 del contenido de un archivo.
+
+    Parámetros:
+    -----------
+    path : Ruta del archivo.
+
+    Retorna:
+    --------
+    Una cadena de 64 caracteres hexadecimales que identifica el contenido del archivo.
+    """
+    # Leemos el archivo como bytes y calculamos su huella.
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+```
+
+El método `read_bytes()` lee el archivo como una secuencia de bytes, sin interpretarlo como texto, y `hexdigest()` entrega la huella como una cadena. Comprobemos la propiedad fundamental de la huella, comparando un archivo con una copia idéntica y con otra en que cambiamos un solo dígito:
+
+```{python}
+# Tomamos el primer archivo mensual y creamos dos copias.
+first_file = sorted(landing_dir.glob("*.csv"))[0]
+identical_copy = workspace / "copia_identica.csv"
+modified_copy = workspace / "copia_modificada.csv"
+shutil.copy(first_file, identical_copy)
+
+# Cambiamos el primer dígito 3 de la segunda línea por un 4.
+lines = first_file.read_text().splitlines()
+lines[1] = lines[1].replace(
+    "3",
+    "4",
+    1,
+)
+modified_copy.write_text("\n".join(lines) + "\n")
+
+for path_i in [first_file, identical_copy, modified_copy]:
+    print(f"{path_i.name:<32} {file_fingerprint(path_i)[:16]}...")
+```
+
+La copia idéntica tiene la misma huella que el original, aunque su nombre y su fecha de modificación sean distintos, y la copia modificada tiene una huella completamente diferente, aunque difiera en un solo carácter. Por eso la huella es la forma estándar de responder la pregunta “¿ya procesé este archivo?”.
+
+#### La función de extracción
+
+Con la huella disponible, escribamos la función de extracción. Su trabajo es leer los archivos indicados sin transformarlos, agregar a cada fila el nombre del archivo del que proviene, para mantener la trazabilidad, y devolver, junto con los datos, un registro de lo que leyó: El nombre de cada archivo, su huella, su número de filas y el instante de la lectura. Ese registro es el manifiesto del flujo:
+
+```{python}
+def extract_historian(paths):
+    """
+    Lee las exportaciones del historizador sin transformarlas.
+
+    Parámetros:
+    -----------
+    paths : Lista de rutas de las exportaciones mensuales.
+
+    Retorna:
+    --------
+    Una tupla con la tabla cruda de todas las exportaciones, con una columna que
+    indica el archivo de origen de cada fila, y el manifiesto de los archivos leídos.
+    """
+    # Leemos cada archivo y registramos su origen, su huella y su número de filas.
+    frames = []
+    manifest_rows = []
+    for path_i in sorted(paths):
+        frame_i = pd.read_csv(path_i).assign(source_file=path_i.name)
+        frames.append(frame_i)
+        manifest_rows.append(
+            {
+                "file": path_i.name,
+                "sha256": file_fingerprint(path_i),
+                "rows": len(frame_i),
+                "extracted_at": pd.Timestamp.now(tz="UTC").floor("s"),
+            }
+        )
+
+    # Unimos todas las exportaciones en una sola tabla cruda.
+    raw = pd.concat(frames, ignore_index=True)
+    return raw, pd.DataFrame(manifest_rows)
+```
+
+Notemos que la función lee todas las columnas como vienen, incluso `timestamp`, que queda como texto. Interpretar las fechas es una transformación, y la extracción no transforma: Si mañana cambiamos la forma de interpretarlas, no queremos tener que volver a leer los archivos. Usamos `concat()` una sola vez al final, sobre la lista de tablas, y no dentro del bucle, por la razón que discutimos en la tercera parte de DataFrames. Extraigamos los 25 archivos de la zona de aterrizaje:
+
+```{python}
+# Extraemos todas las exportaciones disponibles en la zona de aterrizaje.
+raw_plant, manifest = extract_historian(landing_dir.glob("*.csv"))
+
+print(raw_plant.shape)
+manifest.head(3)
+```
+
+La tabla cruda tiene 73152 filas, las de los 25 meses, y una columna más que el archivo original, `source_file`. El manifiesto tiene una fila por archivo, con su huella abreviada en la vista. Una verificación inmediata es que la suma de las filas del manifiesto coincida con las filas de la tabla cruda, es decir, que no se haya perdido ni duplicado nada al unir:
+
+```{python}
+# Verificamos que la unión conserve todas las filas leídas.
+print(manifest["rows"].sum() == len(raw_plant))
+```
+
+### Transformación
+
+La transformación es el corazón del flujo. La escribiremos como una serie de funciones pequeñas, cada una responsable de una sola decisión, que reciben una tabla y retornan una tabla nueva sin modificar la original. Ya conocemos la ventaja de este estilo: En la primera parte de DataFrames vimos que una función así puede insertarse en una cadena de métodos con `pipe()`, de modo que `df.pipe(f, a)` equivale a `f(df, a)`. Una cadena de funciones de este tipo es reproducible por construcción, porque su resultado depende sólo de sus entradas y no del orden en que ejecutamos las celdas de un notebook.
+
+#### Una bitácora del flujo
+
+Antes de escribir las transformaciones, construyamos una herramienta para observarlas. Una **bitácora** (del inglés *log*) registra, después de cada paso, el número de filas, el número de columnas y el número de celdas con `NaN` de la tabla. Si un paso pierde filas que no debía perder, o crea `NaN` inesperados, la bitácora lo delata. La función recibe la tabla, el nombre del paso y una lista donde acumular los registros, agrega una fila a la lista y retorna la tabla sin modificarla, de modo que puede intercalarse en cualquier punto de la cadena:
+
+```{python}
+def log_step(df, step, log):
+    """
+    Registra el tamaño de una tabla después de un paso del flujo.
+
+    Parámetros:
+    -----------
+    df : Tabla que produjo el paso.
+    step : Nombre del paso.
+    log : Lista donde se acumulan los registros de la bitácora.
+
+    Retorna:
+    --------
+    La misma tabla, sin modificaciones.
+    """
+    # Agregamos una fila a la bitácora y devolvemos la tabla intacta.
+    log.append(
+        {
+            "paso": step,
+            "filas": len(df),
+            "columnas": df.shape[1],
+            "celdas_nan": int(df.isna().sum().sum()),
+        }
+    )
+    return df
+```
+
+Esta función tiene un **efecto secundario**: Modifica la lista `log` que recibe. Es la única excepción a la regla de las funciones puras que nos permitiremos, y es deliberada, porque su único propósito es dejar constancia de lo que ocurre.
+
+#### Aplicar el contrato
+
+Comencemos por verificar que estén presentes todas las columnas incluidas en el contrato. Una vez identificadas, modificaremos sus nombres y convertiremos sus valores al tipo numérico correspondiente. Si falta una columna, nos interesará conocer su nombre antes de efectuar la selección. Por otra parte, si una de las columnas contiene un texto que no admite la conversión especificada, el método `astype()` lanzará una excepción:
+
+```{python}
+def apply_contract(raw, contract):
+    """
+    Verifica las columnas de una exportación, las renombra y fija su tipo.
+
+    Parámetros:
+    -----------
+    raw : Tabla cruda extraída del historizador.
+    contract : Contrato de datos, indexado por el nombre de la columna de origen.
+
+    Retorna:
+    --------
+    Una tabla con los nombres y tipos del contrato, además de las columnas
+    `timestamp` y `source_file`.
+    """
+    # Verificamos que la exportación traiga todas las columnas del contrato.
+    missing_columns = contract.index.difference(raw.columns)
+    if len(missing_columns) > 0:
+        raise ValueError(f"Faltan columnas en la exportación: {list(missing_columns)}")
+
+    # Renombramos las columnas y fijamos su tipo numérico.
+    new_names = contract["column"].to_dict()
+    return (
+        raw
+        .loc[:, ["timestamp", "source_file", *contract.index]]
+        .rename(columns=new_names)
+        .astype({name_i: "float64" for name_i in new_names.values()})
+    )
+```
+
+La selección con `loc[]` descarta cualquier columna que no esté en el contrato. Es una decisión consciente: Si el historizador empieza a exportar una señal nueva, el flujo la ignorará hasta que alguien la declare en el contrato, en vez de propagarla sin documentación. Comprobemos que la función falla como esperamos ante una exportación incompleta. Como el error es deliberado, lo capturamos con un bloque `try/except`:
+
+```{python}
+# Simulamos una exportación a la que le falta la velocidad del molino.
+incomplete_export = raw_plant.drop(columns="sag_speed_rpm")
+
+try:
+    apply_contract(incomplete_export, contract)
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Notemos que el mensaje identifica la columna ausente en la exportación. Si hubiésemos seleccionado únicamente las columnas disponibles, bien podríamos haber completado las conversiones y advertido la omisión recién al calcular un indicador que requiriese dicha señal. En ese caso tendríamos que revisar también las transformaciones intermedias para determinar en qué etapa dejamos de disponer de ella.
+
+#### Localizar las fechas
+
+El segundo paso interpreta las fechas, las usa como índice y resuelve el problema del cambio de horario que estudiamos en la tercera parte de DataFrames: Las horas que no existen al comenzar el horario de verano y las que ocurren dos veces al terminarlo se marcan como `NaT` y se eliminan. Agregamos dos decisiones propias de un flujo. La primera es eliminar las etiquetas repetidas: Si dos exportaciones mensuales se traslapan en su borde, cosa frecuente, conservamos el registro del archivo más reciente. La segunda es convertir el índice a UTC:
+
+```{python}
+def localize_index(df, timezone="America/Santiago"):
+    """
+    Interpreta las fechas de la exportación y las expresa en UTC.
+
+    Parámetros:
+    -----------
+    df : Tabla con una columna `timestamp` de texto, en hora civil local.
+    timezone : Zona horaria en que están escritas las fechas.
+
+    Retorna:
+    --------
+    Una tabla indexada por instantes en UTC, ordenada y sin etiquetas repetidas.
+    """
+    # Interpretamos las fechas y las localizamos en la hora civil de origen.
+    localized = (
+        df
+        .assign(
+            timestamp=lambda d: pd.to_datetime(
+                d["timestamp"],
+                format="%Y-%m-%d %H:%M:%S",
+            ),
+        )
+        .set_index("timestamp")
+        .tz_localize(
+            timezone,
+            nonexistent="NaT",
+            ambiguous="NaT",
+        )
+    )
+
+    # Eliminamos las horas inexistentes o ambiguas y expresamos el índice en UTC.
+    localized = localized.loc[localized.index.notna()].tz_convert("UTC").sort_index()
+
+    # Ante etiquetas repetidas, conservamos el registro del archivo más reciente.
+    return localized.loc[~localized.index.duplicated(keep="last")]
+```
+
+::: {.callout-tip}
+## ¿Por qué guardar en UTC?
+
+La hora civil de Chile continental cambia dos veces al año, y en esos cambios hay horas que no existen y horas que ocurren dos veces. UTC, el tiempo universal coordinado, no tiene cambios de horario: Cada instante tiene una sola etiqueta, y la diferencia entre dos etiquetas es siempre la duración real entre ellas. Por eso la convención casi universal en ingeniería de datos es almacenar en UTC y convertir a la hora local sólo al presentar. Así, una consulta del tipo “energía consumida entre dos instantes” nunca se equivoca por una hora repetida o faltante.
+:::
+
+#### Marcar la operación
+
+Muchas de las decisiones siguientes dependen de si el molino está operando. Siguiendo el criterio de la tercera parte de DataFrames, consideramos que el molino opera cuando su potencia supera los 5000 kW. En vez de repetir esa condición en cada función, la calculamos una vez y la guardamos como una columna Booleana:
+
+```{python}
+def flag_operation(df, power_threshold_kw=5000):
+    """
+    Marca los registros en que el molino está operando.
+
+    Parámetros:
+    -----------
+    df : Tabla con la columna `power_kw`.
+    power_threshold_kw : Potencia sobre la cual se considera que el molino opera, en kW.
+
+    Retorna:
+    --------
+    La tabla con una nueva columna Booleana, `is_operating`.
+    """
+    return df.assign(is_operating=lambda d: d["power_kw"].gt(power_threshold_kw))
+```
+
+El umbral es un argumento con un valor por defecto, no un número escrito dentro de la función. Así, si el equipo de procesos decide cambiarlo, basta con pasar otro valor, y el umbral usado queda visible en la llamada.
+
+#### Anular los valores imposibles
+
+El cuarto paso aplica los rangos físicos del contrato: Cada valor de una señal continua que cae fuera de su rango se reemplaza por `NaN`. Para las señales que sólo tienen sentido con el molino en operación, como el porcentaje de sólidos de una pulpa que no circula, también se anulan los registros detenidos. Recorremos las filas del contrato con `iterrows()` porque el contrato tiene ocho filas; recordemos que iterar sobre las filas de una tabla grande es una mala idea, pero iterar sobre las filas de una tabla de configuración es perfectamente razonable:
+
+```{python}
+def null_impossible_values(df, contract, operating_only=("feed_solids_pct",)):
+    """
+    Reemplaza por NaN los valores fuera del rango físico de cada señal continua.
+
+    Parámetros:
+    -----------
+    df : Tabla con los nombres del contrato y la columna `is_operating`.
+    contract : Contrato de datos.
+    operating_only : Señales que sólo tienen sentido con el molino en operación.
+
+    Retorna:
+    --------
+    La tabla con los valores imposibles reemplazados por NaN.
+    """
+    # Construimos cada columna limpia a partir de su rango físico.
+    cleaned_columns = {}
+    for _, row_i in contract.loc[contract["signal_type"].eq("continua")].iterrows():
+        column_i = row_i["column"]
+        is_valid_i = df[column_i].between(row_i["min_value"], row_i["max_value"])
+        if column_i in operating_only:
+            is_valid_i = is_valid_i & df["is_operating"]
+        cleaned_columns[column_i] = df[column_i].where(is_valid_i)
+
+    # Reemplazamos las columnas originales por las limpias.
+    return df.assign(**cleaned_columns)
+```
+
+El diccionario `cleaned_columns` reúne las columnas limpias, y `assign(**cleaned_columns)` las reemplaza todas de una vez. El doble asterisco desempaqueta el diccionario como argumentos con nombre, de modo que la llamada equivale a escribir `assign(power_kw=..., speed_rpm=..., ...)`. La edad de los revestimientos, que es un contador, no pasa por este filtro: Sus `NaN` son legítimos y sus valores no tienen un rango físico que vigilar más allá de no ser negativos.
+
+#### Rellenar los huecos breves
+
+El quinto paso rellena por interpolación temporal los huecos breves que ocurren durante la operación, con la técnica de rachas que desarrollamos en la tercera parte de DataFrames: Medimos el largo de cada racha de `NaN` y rellenamos sólo las de a lo más cuatro registros, es decir, de una hora. Los registros detenidos nunca se rellenan, y la edad de los revestimientos tampoco, porque no figura en la lista de columnas:
+
+```{python}
+def fill_short_gaps(df, columns, max_records=4):
+    """
+    Interpola en el tiempo los huecos breves que ocurren durante la operación.
+
+    Parámetros:
+    -----------
+    df : Tabla con índice temporal y la columna `is_operating`.
+    columns : Columnas que pueden rellenarse.
+    max_records : Largo máximo, en registros, de un hueco rellenable.
+
+    Retorna:
+    --------
+    La tabla con los huecos breves de la operación rellenados.
+    """
+    filled_columns = {}
+    for column_i in columns:
+        # Identificamos las rachas de NaN que ocurren durante la operación.
+        operating_gap_i = df[column_i].isna() & df["is_operating"]
+        run_id_i = operating_gap_i.ne(operating_gap_i.shift()).cumsum()
+        gap_size_i = operating_gap_i.groupby(run_id_i).transform("sum")
+
+        # Interpolamos y conservamos el relleno sólo en los huecos breves.
+        is_fillable_i = operating_gap_i & gap_size_i.le(max_records)
+        filled_columns[column_i] = (
+            df[column_i]
+            .interpolate(method="time", limit_area="inside")
+            .where(df[column_i].notna() | is_fillable_i)
+        )
+
+    return df.assign(**filled_columns)
+```
+
+#### Asignar la campaña de revestimientos
+
+El sexto paso necesita la segunda fuente, el registro de campañas. Su extracción es más simple que la del historizador, porque es un único archivo, pero sigue las mismas reglas: Leer las fechas con su formato declarado, localizarlas en la hora civil chilena y expresarlas en UTC. Escribamos una función para cada responsabilidad, una que lee el registro y otra que asigna a cada registro del historizador la última campaña iniciada, con `merge_asof()`:
+
+```{python}
+def read_campaigns(path, timezone="America/Santiago"):
+    """
+    Lee el registro de campañas de revestimientos con sus fechas en UTC.
+
+    Parámetros:
+    -----------
+    path : Ruta del archivo de campañas.
+    timezone : Zona horaria en que están escritas las fechas.
+
+    Retorna:
+    --------
+    Una tabla con el identificador, el inicio y el término de cada campaña, en UTC.
+    """
+    date_columns = ["init_date", "end_date"]
+    campaigns = pd.read_csv(
+        path,
+        parse_dates=date_columns,
+        date_format="%m/%d/%Y %H:%M",
+    )
+    campaigns[date_columns] = campaigns[date_columns].apply(
+        lambda column: column.dt.tz_localize(timezone).dt.tz_convert("UTC"),
+    )
+    return campaigns.loc[:, ["campaign_id", *date_columns]].sort_values("init_date")
+```
+
+```{python}
+def attach_campaigns(df, campaigns):
+    """
+    Asigna a cada registro la última campaña de revestimientos iniciada.
+
+    Parámetros:
+    -----------
+    df : Tabla con índice temporal en UTC.
+    campaigns : Registro de campañas, con fechas en UTC.
+
+    Retorna:
+    --------
+    La tabla con el identificador de la campaña vigente, o NaN si el registro
+    cae entre dos campañas.
+    """
+    # Unimos cada registro con la última campaña iniciada.
+    merged = pd.merge_asof(
+        df.reset_index(),
+        campaigns,
+        left_on="timestamp",
+        right_on="init_date",
+        direction="backward",
+    )
+
+    # Verificamos que la unión no haya creado ni perdido filas.
+    if len(merged) != len(df):
+        raise ValueError("La asignación de campañas cambió el número de filas.")
+
+    # Anulamos la campaña de los registros posteriores a su término.
+    return (
+        merged
+        .assign(campaign_id=lambda d: d["campaign_id"].where(d["timestamp"].le(d["end_date"])))
+        .drop(columns=["init_date", "end_date"])
+        .set_index("timestamp")
+    )
+```
+
+La función `merge_asof()` no tiene un argumento `validate` como `merge()`, de modo que verificamos a mano lo que más nos importa: Que la unión conserve el número de filas. Recordemos además de la tercera parte de DataFrames que `merge_asof()` sólo mira el inicio de las campañas, y que un registro posterior al término de una campaña, durante un cambio de revestimientos, recibiría la campaña anterior. La última asignación corrige ese caso, dejando `NaN` en esos registros.
+
+#### Agregar a una fila por hora
+
+El último paso de la transformación cambia la granularidad: De un registro cada 15 minutos pasamos a una fila por hora, que es lo que necesita el equipo de procesos. Cada columna se resume con la agregación que le corresponde. Las señales de proceso se promedian **sólo sobre los registros en operación**, porque el promedio de una hora en que el molino estuvo detenido la mitad del tiempo no representa ninguna condición real. El tonelaje y la energía se calculan sumando los aportes de cada intervalo de 15 minutos, es decir, de un cuarto de hora. Con ellos calculamos la **energía específica**, el indicador clásico de la eficiencia de un molino, que mide cuántos kilowatt-hora se consumen por cada tonelada alimentada:
+
+::: {.eq-scroll}
+$$
+E_{s} = \frac{\displaystyle\sum_{t \in h} P_{t}\,\Delta t}{\displaystyle\sum_{t \in h} F_{t}\,\Delta t} \tag{9.1}
+$$
+:::
+
+En la ecuación (9.1), $E_{s}$ es la energía específica de la hora $h$, en kWh/t; $P_{t}$ es la potencia del molino en el intervalo $t$, en kW; $F_{t}$ es la alimentación fresca, en t/h; y $\Delta t = 0.25$ h es la duración de cada intervalo. La suma recorre los intervalos de la hora en que el molino opera. El numerador es la energía consumida, en kWh, y el denominador, el tonelaje alimentado, en toneladas; su cociente tiene, por lo tanto, unidades de kWh/t. Notemos que $\Delta t$ se cancela, pero conviene escribirlo, porque deja explícito que comparamos energía con masa y no potencia con flujo. Escribamos la función:
+
+```{python}
+def aggregate_hourly(df, interval_h=0.25):
+    """
+    Resume los registros de 15 minutos en una fila por hora de calendario.
+
+    Parámetros:
+    -----------
+    df : Tabla depurada con índice temporal en UTC.
+    interval_h : Duración de cada registro, en horas.
+
+    Retorna:
+    --------
+    Una tabla con una fila por hora, con las señales promediadas durante la
+    operación, el tonelaje, la energía, la energía específica y la campaña vigente.
+    """
+    process_columns = [
+        "power_kw",
+        "speed_rpm",
+        "bearing_pressure_psi",
+        "fresh_feed_tph",
+        "total_feed_tph",
+        "process_water_m3h",
+        "feed_solids_pct",
+    ]
+
+    # Anulamos las señales de los registros detenidos y calculamos los aportes de cada intervalo.
+    operating = (
+        df
+        .assign(**{name_i: df[name_i].where(df["is_operating"]) for name_i in process_columns})
+        .assign(
+            fresh_feed_t=lambda d: d["fresh_feed_tph"] * interval_h,
+            energy_kwh=lambda d: d["power_kw"] * interval_h,
+            operating_h=lambda d: d["is_operating"] * interval_h,
+        )
+    )
+
+    # Resumimos cada columna con su propia agregación y calculamos la energía específica.
+    return (
+        operating
+        .resample("h")
+        .agg(
+            {
+                **{name_i: "mean" for name_i in process_columns},
+                "liner_age_h": "max",
+                "campaign_id": "max",
+                "fresh_feed_t": "sum",
+                "energy_kwh": "sum",
+                "operating_h": "sum",
+            },
+        )
+        .assign(
+            specific_energy_kwh_t=lambda d: (
+                d["energy_kwh"] / d["fresh_feed_t"].where(d["fresh_feed_t"].gt(0))
+            ),
+        )
+    )
+```
+
+Hay dos detalles en esta función. El primero es la expresión `{**{...}, "liner_age_h": "max", ...}`, que construye el diccionario de agregaciones combinando uno generado por comprensión, con la media para todas las señales de proceso, y las agregaciones propias de las demás columnas. El segundo es la división protegida: Una hora sin tonelaje, con el molino detenido, tendría una energía específica infinita o indefinida, de modo que anulamos el denominador cuando es cero y la energía específica queda como `NaN`.
+
+#### La cadena completa
+
+Tenemos todas las piezas. Leamos el registro de campañas y apliquemos la transformación completa, intercalando la bitácora después de cada paso:
+
+```{python}
+# Leemos la segunda fuente: El registro de campañas de revestimientos.
+campaigns = read_campaigns("datasets/campaign_record.csv")
+
+# Definimos las columnas rellenables y una bitácora vacía.
+fillable_columns = [
+    "power_kw",
+    "speed_rpm",
+    "bearing_pressure_psi",
+    "fresh_feed_tph",
+    "total_feed_tph",
+    "process_water_m3h",
+    "feed_solids_pct",
+]
+transform_log = []
+
+# Aplicamos la transformación completa como una cadena de funciones.
+hourly_plant = (
+    raw_plant
+    .pipe(
+        log_step,
+        step="extracción",
+        log=transform_log,
+    )
+    .pipe(apply_contract, contract)
+    .pipe(
+        log_step,
+        step="contrato",
+        log=transform_log,
+    )
+    .pipe(localize_index)
+    .pipe(
+        log_step,
+        step="fechas en UTC",
+        log=transform_log,
+    )
+    .pipe(flag_operation)
+    .pipe(null_impossible_values, contract)
+    .pipe(
+        log_step,
+        step="valores imposibles",
+        log=transform_log,
+    )
+    .pipe(fill_short_gaps, fillable_columns)
+    .pipe(
+        log_step,
+        step="huecos breves",
+        log=transform_log,
+    )
+    .pipe(attach_campaigns, campaigns)
+    .pipe(
+        log_step,
+        step="campañas",
+        log=transform_log,
+    )
+    .pipe(aggregate_hourly)
+    .pipe(
+        log_step,
+        step="agregación horaria",
+        log=transform_log,
+    )
+)
+
+pd.DataFrame(transform_log)
+```
+
+La cadena se lee de arriba hacia abajo como una receta, y la bitácora cuenta la historia de cada paso:
+
+- **Contrato:** Las filas se conservan y las 10 columnas también, porque el contrato conserva sus ocho señales y `timestamp`, y agregamos `source_file` para la trazabilidad. Lo que cambia son los nombres y los tipos. Los `NaN` tampoco cambian.
+- **Fechas en UTC:** Desaparecen 16 filas, las de las horas inexistentes y ambiguas, y con ellas 64 `NaN`. La columna `timestamp` pasa a ser el índice, por eso quedan 9 columnas.
+- **Valores imposibles:** Este registro incluye también el paso anterior, `flag_operation()`, que agrega la columna `is_operating`. El número de filas no cambia, pero los `NaN` aumentan en más de 5000: Son las lecturas imposibles y los porcentajes de sólidos de los registros detenidos.
+- **Huecos breves:** Los `NaN` disminuyen, porque rellenamos los huecos de a lo más una hora durante la operación.
+- **Campañas:** Aparece una columna nueva, `campaign_id`, con 3020 `NaN`. Son los registros que quedan fuera de toda campaña, como los de los cambios de revestimientos, en que la campaña anterior ya terminó y la siguiente aún no empieza.
+- **Agregación horaria:** Las filas se dividen por cuatro, aproximadamente, y aparecen los `NaN` de las horas detenidas, en que las señales de proceso no tienen promedio.
+
+Una bitácora así es la primera herramienta para depurar un flujo: Si alguna vez la agregación horaria entrega menos filas de las esperadas, o un paso intermedio duplica los `NaN`, sabremos de inmediato dónde mirar. Revisemos las primeras horas de la tabla consolidada:
+
+```{python}
+# Revisamos las primeras horas de la tabla consolidada.
+hourly_plant.head(3).round(1)
+```
+
+Cada fila es una hora en UTC, con las señales promediadas sobre la operación, el tonelaje y la energía de la hora, la energía específica y la campaña vigente.
+
+### Validación de la salida
+
+Una transformación sin errores no garantiza una salida correcta. Antes de cargar, el flujo debe verificar que la tabla consolidada cumpla las expectativas de quien la consumirá. Estas expectativas son, en el fondo, una segunda parte del contrato: El contrato de la salida. Escribamos una función que evalúe una lista de comprobaciones y entregue una tabla con el resultado de cada una:
+
+```{python}
+def check_output(hourly):
+    """
+    Evalúa las expectativas de la tabla consolidada.
+
+    Parámetros:
+    -----------
+    hourly : Tabla consolidada con una fila por hora.
+
+    Retorna:
+    --------
+    Una tabla con una fila por comprobación y una columna Booleana `ok`.
+    """
+    checks = {
+        "Índice en UTC": str(hourly.index.tz) == "UTC",
+        "Índice ordenado": hourly.index.is_monotonic_increasing,
+        "Índice sin repeticiones": not hourly.index.has_duplicates,
+        "Una fila por hora": hourly.index.to_series().diff().dropna().eq(pd.Timedelta("1h")).all(),
+        "Horas de operación entre 0 y 1": hourly["operating_h"].between(0, 1).all(),
+        "Tonelaje no negativo": hourly["fresh_feed_t"].ge(0).all(),
+        "Sólidos dentro del rango físico": hourly["feed_solids_pct"].dropna().between(50, 85).all(),
+        "Energía específica positiva": hourly["specific_energy_kwh_t"].dropna().gt(0).all(),
+    }
+    return pd.DataFrame(
+        {
+            "comprobacion": list(checks),
+            "ok": list(checks.values()),
+        }
+    )
+```
+
+Separamos la evaluación de las comprobaciones de la decisión de detener el flujo. La función anterior sólo informa; la siguiente decide, lanzando un error si alguna comprobación falla:
+
+```{python}
+def validate_output(hourly):
+    """
+    Detiene el flujo si la tabla consolidada no cumple sus expectativas.
+
+    Parámetros:
+    -----------
+    hourly : Tabla consolidada con una fila por hora.
+
+    Retorna:
+    --------
+    La misma tabla, si cumple todas las expectativas.
+    """
+    results = check_output(hourly)
+    failed = results.loc[~results["ok"], "comprobacion"].tolist()
+    if failed:
+        raise ValueError(f"La tabla consolidada no cumple: {failed}")
+    return hourly
+```
+
+Evaluemos las comprobaciones sobre nuestra tabla:
+
+```{python}
+# Evaluamos las expectativas de la tabla consolidada.
+check_output(hourly_plant)
+```
+
+Todas las comprobaciones se cumplen. Notemos que algunas verifican el trabajo del propio flujo, como la de los sólidos, que sería imposible de violar si `null_impossible_values()` y `fill_short_gaps()` funcionan bien. ¿Para qué comprobar algo que ya garantizamos? Porque el código cambia: Si mañana alguien modifica una función y rompe esa garantía sin darse cuenta, la validación lo detectará antes de que el error llegue al destino. Simulemos ese caso con una copia de la tabla en que una hora quedó con un tonelaje negativo:
+
+```{python}
+# Simulamos una tabla con un tonelaje negativo, producto de un error de programación.
+broken_hourly = hourly_plant.copy()
+broken_hourly.iloc[10, broken_hourly.columns.get_loc("fresh_feed_t")] = -50.0
+
+try:
+    validate_output(broken_hourly)
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+El flujo se detiene y nombra la expectativa violada, sin cargar nada en el destino.
+
+### Carga
+
+Llegamos al último paso. Cargaremos la tabla consolidada en dos destinos que ya conocemos de la tercera parte de DataFrames: Una colección de archivos Parquet, cómoda para el análisis con <strong><font color='darkmagenta'>Pandas</font></strong>, y una base de datos <strong><font color='dodgerblue'>SQLite</font></strong>, cómoda para consultas con <strong><font color='firebrick'>SQL</font></strong>. En ambos casos, la exigencia central es la idempotencia.
+
+#### Particiones por mes
+
+Una tabla que crece cada mes conviene guardarla **particionada**: Dividida en varios archivos según el valor de una columna, por ejemplo el mes, cada uno en su propia carpeta. La partición tiene dos ventajas. La primera es que, para leer un mes, basta con abrir su archivo, sin recorrer toda la historia. La segunda es la que nos interesa ahora: Para reemplazar un mes, basta con reemplazar su carpeta. La convención más extendida nombra cada carpeta como `columna=valor`, por ejemplo `month=2024-05`, de modo que las herramientas de lectura reconocen la partición automáticamente.
+
+¿Qué mes asignamos a cada hora? La respuesta no es obvia, porque la tabla consolidada está en UTC, pero el historizador exporta meses de hora local. Usaremos el mes local, el mismo que define cada exportación, por una razón que explicamos en el callout siguiente. Escribamos una función pequeña que lo calcule a partir del índice:
+
+```{python}
+def partition_month(index, timezone="America/Santiago"):
+    """
+    Calcula el mes calendario local de cada instante, que usamos como partición.
+
+    Parámetros:
+    -----------
+    index : Índice temporal en UTC.
+    timezone : Zona horaria de las exportaciones del historizador.
+
+    Retorna:
+    --------
+    Un índice de textos con el mes de cada instante, como "2024-03".
+    """
+    # Volvemos a la hora local de las exportaciones y extraemos el año y el mes.
+    return index.tz_convert(timezone).strftime("%Y-%m")
+```
+
+::: {.callout-warning}
+## La partición debe coincidir con la unidad de reproceso
+
+El último registro de la exportación de marzo de 2024 corresponde a las `23:45` del 31 de marzo, hora local, es decir, a las `02:45` del 1 de abril en UTC. Si utilizásemos el mes de la fecha en UTC para particionar la tabla, las tres últimas horas del archivo de marzo quedarían en la misma partición que buena parte de los registros del archivo de abril.
+
+Supongamos que ya cargamos ambos archivos y recibimos la corrección de marzo que mencionamos al comienzo de la entrada. Si reemplazásemos cada partición afectada utilizando únicamente los datos del archivo corregido, en la partición de abril en UTC conservaríamos apenas las tres horas que aporta marzo. Podríamos comprobar que se escribieron todas las filas del archivo corregido y, aun así, haber eliminado registros de abril. Al particionar por mes local podemos reemplazar el contenido de una partición completa con una sola exportación mensual, conservando las fechas de las mediciones en UTC.
+:::
+
+El método `to_parquet()` acepta el argumento `partition_cols`, que hace exactamente esto. Pero tiene una trampa que conviene ver antes de usarlo. Escribamos los tres primeros meses en una carpeta de prueba, dos veces seguidas, como si el flujo se hubiera ejecutado dos veces:
+
+```{python}
+# Tomamos los tres primeros meses y les agregamos la columna de partición.
+sample_months = (
+    hourly_plant
+    .loc[:"2023-10"]
+    .assign(month=lambda d: partition_month(d.index))
+)
+naive_dir = workspace / "naive_parquet"
+
+# Escribimos la misma tabla dos veces con particiones automáticas.
+for _ in range(2):
+    sample_months.to_parquet(naive_dir, partition_cols=["month"])
+
+print(len(sample_months))
+print(len(pd.read_parquet(naive_dir)))
+```
+
+La tabla tenía 2204 filas, pero al leer la carpeta obtenemos el doble. La razón es que `to_parquet()` con particiones no reemplaza los archivos existentes: Escribe en cada carpeta un archivo nuevo, con un nombre aleatorio, junto a los que ya estaban. Al leer la carpeta, <strong><font color='darkmagenta'>Pandas</font></strong> une todos los archivos, y cada mes aparece dos veces. Es exactamente el comportamiento no idempotente que queremos evitar. Revisemos el contenido de una de las carpetas:
+
+```{python}
+# Listamos los archivos de la partición de agosto de 2023.
+sorted(path_i.name[:12] + "..." for path_i in (naive_dir / "month=2023-08").iterdir())
+```
+
+Obtuvimos dos archivos con nombres distintos generados automáticamente, uno por ejecución. Si leyésemos la partición completa, incorporaríamos dos veces los mismos registros. En nuestro caso disponemos de todos los registros del mes que deseamos reprocesar, de modo que podemos reemplazar la carpeta correspondiente y escribir en ella un único archivo de nombre fijo:
+
+```{python}
+def load_parquet_partitions(hourly, target_dir):
+    """
+    Escribe la tabla consolidada en Parquet, reemplazando cada mes completo.
+
+    Parámetros:
+    -----------
+    hourly : Tabla consolidada con índice temporal en UTC.
+    target_dir : Carpeta raíz de la tabla particionada.
+
+    Retorna:
+    --------
+    La lista de meses escritos.
+    """
+    months = partition_month(hourly.index)
+    for month_i, rows_i in hourly.groupby(months):
+        # Borramos la partición del mes, si existe, y la escribimos de nuevo.
+        partition_dir_i = target_dir / f"month={month_i}"
+        if partition_dir_i.exists():
+            shutil.rmtree(partition_dir_i)
+        partition_dir_i.mkdir(parents=True)
+        rows_i.to_parquet(partition_dir_i / "part.parquet")
+    return sorted(set(months))
+```
+
+La función `shutil.rmtree()` borra una carpeta con todo su contenido. Agrupamos las filas por mes y escribimos cada grupo en su propia carpeta con el nombre fijo `part.parquet`. Repitamos el experimento con la nueva función:
+
+```{python}
+# Escribimos los mismos tres meses dos veces con la carga idempotente.
+idempotent_dir = workspace / "idempotent_parquet"
+for _ in range(2):
+    load_parquet_partitions(sample_months.drop(columns="month"), idempotent_dir)
+
+print(len(pd.read_parquet(idempotent_dir)))
+```
+
+Ahora la segunda ejecución reemplazó a la primera, y la carpeta contiene exactamente las 2204 filas originales.
+
+::: {.callout-warning}
+## Borrar y escribir no es atómico
+
+El patrón de borrar y escribir tiene una debilidad: Si el proceso se interrumpe entre el borrado y la escritura, el mes queda vacío. Los sistemas de producción evitan ese riesgo escribiendo primero en una carpeta temporal y renombrándola después, porque renombrar una carpeta es una operación **atómica**, que ocurre completa o no ocurre. Los formatos de tabla modernos, como <strong><font color='dodgerblue'>Delta Lake</font></strong> o <strong><font color='dodgerblue'>Apache Iceberg</font></strong>, resuelven el problema llevando un registro de transacciones sobre los archivos Parquet. Para nuestro propósito pedagógico, borrar y escribir es suficiente.
+:::
+
+#### Claves primarias en <font color='dodgerblue'>SQLite</font>
+
+En una base de datos, la herramienta natural para impedir los duplicados es una **clave primaria** (del inglés *primary key*): Una columna, o un conjunto de columnas, cuyo valor identifica cada fila de manera única. La base de datos rechaza cualquier intento de insertar una fila con una clave que ya existe. El método `to_sql()` de <strong><font color='darkmagenta'>Pandas</font></strong> crea las tablas sin clave primaria, de modo que crearemos la tabla nosotros, con la instrucción `CREATE TABLE` de <strong><font color='firebrick'>SQL</font></strong>, y usaremos `to_sql()` sólo para insertar filas en ella. Definamos el esquema de la tabla:
+
+```{python}
+# Definimos el esquema de la tabla horaria, con el instante como clave primaria.
+create_hourly_table = """
+CREATE TABLE IF NOT EXISTS sag_hourly (
+    timestamp TEXT PRIMARY KEY,
+    month TEXT NOT NULL,
+    power_kw REAL,
+    speed_rpm REAL,
+    bearing_pressure_psi REAL,
+    fresh_feed_tph REAL,
+    total_feed_tph REAL,
+    process_water_m3h REAL,
+    feed_solids_pct REAL,
+    liner_age_h REAL,
+    campaign_id REAL,
+    fresh_feed_t REAL,
+    energy_kwh REAL,
+    operating_h REAL,
+    specific_energy_kwh_t REAL
+)
+"""
+```
+
+Cada línea declara una columna y su tipo: `TEXT` para textos, `REAL` para números decimales. La cláusula `PRIMARY KEY` convierte a `timestamp` en la clave primaria, y `NOT NULL` impide que el mes quede vacío. La cláusula `IF NOT EXISTS` hace que la instrucción no falle si la tabla ya existe, lo que la vuelve idempotente por sí misma. Guardamos los instantes como texto en formato ISO 8601, por ejemplo `"2023-08-01T04:00:00+00:00"`, que <strong><font color='dodgerblue'>SQLite</font></strong> sabe ordenar y comparar.
+
+La carga sigue el mismo patrón de borrar y escribir, pero ahora dentro de una **transacción**: Un conjunto de operaciones que la base de datos ejecuta como una unidad, de modo que, si alguna falla, ninguna queda aplicada. En el módulo `sqlite3`, usar la conexión con la instrucción `with` abre una transacción que se confirma al salir del bloque si todo salió bien, y se revierte si ocurrió un error. Así, el borrado de los meses y la inserción de las filas nuevas ocurren juntos o no ocurren, lo que resuelve, dentro de la base de datos, la debilidad que señalamos para los archivos:
+
+```{python}
+def load_sqlite(hourly, db_path):
+    """
+    Carga la tabla consolidada en SQLite, reemplazando cada mes completo.
+
+    Parámetros:
+    -----------
+    hourly : Tabla consolidada con índice temporal en UTC.
+    db_path : Ruta de la base de datos.
+
+    Retorna:
+    --------
+    El número de filas de la tabla después de la carga.
+    """
+    # Preparamos las filas con el instante como texto y la columna del mes.
+    rows = (
+        hourly
+        .assign(month=lambda d: partition_month(d.index))
+        .reset_index()
+        .assign(timestamp=lambda d: d["timestamp"].map(pd.Timestamp.isoformat))
+    )
+    months = sorted(rows["month"].unique())
+
+    connection = sqlite3.connect(db_path)
+    try:
+        # Borramos los meses que vamos a cargar e insertamos las filas, en una sola transacción.
+        with connection:
+            connection.execute(create_hourly_table)
+            connection.execute(
+                f"DELETE FROM sag_hourly WHERE month IN ({', '.join('?' * len(months))})",
+                months,
+            )
+            rows.to_sql(
+                "sag_hourly",
+                connection,
+                if_exists="append",
+                index=False,
+            )
+        return connection.execute("SELECT COUNT(*) FROM sag_hourly").fetchone()[0]
+    finally:
+        connection.close()
+```
+
+La instrucción `DELETE FROM sag_hourly WHERE month IN (?, ?, ...)` borra las filas de los meses que vamos a cargar. Construimos tantos signos de interrogación como meses haya, con `', '.join('?' * len(months))`, y entregamos los meses como parámetros, la forma segura de pasar valores a una consulta que conocimos en la primera parte de DataFrames. El bloque `try/finally` garantiza que la conexión se cierre aunque ocurra un error. Comprobemos primero que la clave primaria cumple su función: Si intentamos insertar de nuevo una hora que ya está en la tabla, sin borrar antes su mes, la base de datos debe rechazar la inserción. Para ver el error tal como lo entrega SQLite, insertamos esa fila directamente con `execute()`:
+
+```{python}
+# Creamos una base de prueba y cargamos una vez los tres primeros meses.
+test_db = workspace / "prueba.sqlite"
+load_sqlite(sample_months.drop(columns="month"), test_db)
+
+# Intentamos insertar de nuevo la primera hora, sin borrar antes su mes.
+first_hour = sample_months.index[0].isoformat()
+connection = sqlite3.connect(test_db)
+try:
+    connection.execute(
+        "INSERT INTO sag_hourly (timestamp, month) VALUES (?, ?)",
+        (first_hour, "2023-08"),
+    )
+except sqlite3.IntegrityError as error:
+    print(f"{type(error).__name__}: {error}")
+finally:
+    connection.close()
+```
+
+Al intentar insertar por segunda vez la misma hora obtuvimos un `IntegrityError`, pues la clave primaria exige que el valor sea único. De haber efectuado la inserción mediante `to_sql()`, <strong><font color='darkmagenta'>Pandas</font></strong> habría informado un `DatabaseError` con el mensaje de <strong><font color='dodgerblue'>SQLite</font></strong> al final. Notemos que la restricción impidió el duplicado, pero la segunda inserción terminó con una excepción. Verifiquemos ahora qué ocurre al ejecutar dos veces seguidas la función de carga completa:
+
+```{python}
+# Cargamos dos veces los mismos meses con la función idempotente.
+for _ in range(2):
+    print(load_sqlite(sample_months.drop(columns="month"), test_db))
+```
+
+Ambas ejecuciones dejan la tabla con las mismas 2204 filas.
+
+#### El flujo completo y las cargas incrementales
+
+Reunamos todo en una sola función, que represente una ejecución completa del flujo. Agregaremos la última pieza que nos falta: La **carga incremental**. En vez de procesar toda la historia en cada ejecución, el flujo compara los archivos de la zona de aterrizaje con su manifiesto y procesa sólo los archivos **nuevos o modificados**, es decir, aquellos cuyo nombre no aparece en el manifiesto o cuya huella cambió. El manifiesto se guarda junto al destino, en un archivo CSV, para que sobreviva entre ejecuciones:
+
+```{python}
+def run_plant_pipeline(landing_dir, target_dir, contract, campaigns):
+    """
+    Ejecuta el flujo ETL sobre los archivos nuevos o modificados de la zona de aterrizaje.
+
+    Parámetros:
+    -----------
+    landing_dir : Carpeta con las exportaciones mensuales del historizador.
+    target_dir : Carpeta del destino, con la tabla Parquet, la base de datos y el manifiesto.
+    contract : Contrato de datos del historizador.
+    campaigns : Registro de campañas de revestimientos, con fechas en UTC.
+
+    Retorna:
+    --------
+    La lista de archivos procesados en esta ejecución.
+    """
+    manifest_path = target_dir / "manifest.csv"
+    previous = (
+        pd.read_csv(manifest_path)
+        if manifest_path.exists()
+        else pd.DataFrame(columns=["file", "sha256", "rows", "extracted_at"])
+    )
+
+    # Seleccionamos los archivos nuevos o cuya huella cambió.
+    known = set(zip(previous["file"], previous["sha256"]))
+    pending = [
+        path_i
+        for path_i in sorted(landing_dir.glob("*.csv"))
+        if (path_i.name, file_fingerprint(path_i)) not in known
+    ]
+    if not pending:
+        return []
+
+    # Extraemos, transformamos y validamos sólo los archivos pendientes.
+    raw, new_manifest = extract_historian(pending)
+    hourly = (
+        raw
+        .pipe(apply_contract, contract)
+        .pipe(localize_index)
+        .pipe(flag_operation)
+        .pipe(null_impossible_values, contract)
+        .pipe(fill_short_gaps, fillable_columns)
+        .pipe(attach_campaigns, campaigns)
+        .pipe(aggregate_hourly)
+        .pipe(validate_output)
+    )
+
+    # Cargamos los meses afectados en ambos destinos y actualizamos el manifiesto.
+    load_parquet_partitions(hourly, target_dir / "sag_hourly")
+    load_sqlite(hourly, target_dir / "plant.sqlite")
+    (
+        pd.concat([previous.loc[~previous["file"].isin(new_manifest["file"])], new_manifest])
+        .sort_values("file")
+        .to_csv(manifest_path, index=False)
+    )
+    return [path_i.name for path_i in pending]
+```
+
+La función sigue el orden de la @fig-flujo-etl-planta. El manifiesto anterior se lee si existe; si no, partimos de una tabla vacía con las mismas columnas. El conjunto `known` contiene los pares de nombre y huella ya procesados, y un archivo está pendiente si su par no está en el conjunto: Eso cubre tanto los archivos nuevos como los modificados. Al actualizar el manifiesto, eliminamos las filas antiguas de los archivos reprocesados antes de agregar las nuevas, para no dejar dos huellas para un mismo archivo. Ejecutemos el flujo por primera vez:
+
+```{python}
+# Ejecutamos el flujo por primera vez sobre la zona de aterrizaje.
+target_dir = workspace / "warehouse"
+target_dir.mkdir()
+
+start = time.perf_counter()
+processed = run_plant_pipeline(
+    landing_dir=landing_dir,
+    target_dir=target_dir,
+    contract=contract,
+    campaigns=campaigns,
+)
+print(f"Archivos procesados: {len(processed)}, en {time.perf_counter() - start:.1f} s")
+```
+
+La primera ejecución procesó los 25 archivos disponibles. La función `time.perf_counter()` entrega un reloj de alta precisión, y la diferencia entre dos lecturas mide el tiempo transcurrido. ¿Qué ocurre si ejecutamos el flujo de nuevo, sin que haya llegado nada?:
+
+```{python}
+# Ejecutamos el flujo de nuevo, sin archivos nuevos.
+start = time.perf_counter()
+processed = run_plant_pipeline(
+    landing_dir=landing_dir,
+    target_dir=target_dir,
+    contract=contract,
+    campaigns=campaigns,
+)
+print(f"Archivos procesados: {len(processed)}, en {time.perf_counter() - start:.1f} s")
+```
+
+No procesa nada, y termina casi de inmediato: Sólo calculó las huellas y comprobó que todas estaban en el manifiesto. Simulemos ahora la llegada de los dos meses que dejamos pendientes:
+
+```{python}
+# Movemos a la zona de aterrizaje los dos meses que estaban pendientes.
+for path_i in pending_dir.glob("*.csv"):
+    shutil.move(path_i, landing_dir / path_i.name)
+
+processed = run_plant_pipeline(
+    landing_dir=landing_dir,
+    target_dir=target_dir,
+    contract=contract,
+    campaigns=campaigns,
+)
+print(processed)
+```
+
+El flujo procesó exactamente los dos archivos nuevos. Por último, simulemos una situación frecuente: El área de sistemas detecta un problema en la exportación de un mes antiguo y deposita una versión corregida con el mismo nombre. Para la simulación, reescribimos el archivo de marzo de 2024 con su porcentaje de sólidos en tanto por uno, como si la exportación corregida hubiera cambiado de unidad:
+
+```{python}
+# Reemplazamos el archivo de marzo de 2024 por una versión con los sólidos en tanto por uno.
+march_path = landing_dir / "sag_historian_2024-03.csv"
+(
+    pd.read_csv(march_path)
+    .assign(feed_solids_pct=lambda d: d["feed_solids_pct"] / 100)
+    .to_csv(march_path, index=False)
+)
+
+processed = run_plant_pipeline(
+    landing_dir=landing_dir,
+    target_dir=target_dir,
+    contract=contract,
+    campaigns=campaigns,
+)
+print(processed)
+```
+
+El flujo detectó el cambio por la huella, aunque el nombre del archivo es el mismo, y reprocesó sólo ese mes. Pero, ¿qué hizo con los sólidos en tanto por uno? Consultemos la base de datos:
+
+```{python}
+# Consultamos el porcentaje de sólidos y la operación de marzo de 2024 en la base de datos.
+connection = sqlite3.connect(target_dir / "plant.sqlite")
+march_summary = pd.read_sql_query(
+    """
+    SELECT month,
+           COUNT(*) AS hours,
+           SUM(operating_h) AS operating_h,
+           COUNT(feed_solids_pct) AS hours_with_solids
+    FROM sag_hourly
+    WHERE month BETWEEN '2024-02' AND '2024-04'
+    GROUP BY month
+    """,
+    connection,
+)
+connection.close()
+
+march_summary
+```
+
+En marzo de 2024, ninguna hora tiene porcentaje de sólidos, mientras que febrero y abril siguen intactos, gracias a que cada archivo alimenta una sola partición. Los valores en tanto por uno, de alrededor de 0.7, están fuera del rango físico del contrato, entre 50% y 85%, y la transformación los anuló todos. El flujo no se detuvo, porque la validación de la salida sólo exige que los sólidos que existen estén en rango, pero tampoco cargó valores absurdos: Dejó un mes sin sólidos, algo que cualquier revisión de la tabla detectaría de inmediato. ¿Es el comportamiento correcto? Depende de lo que esperemos. Si un mes completo sin una señal es inaceptable, deberíamos agregar una comprobación de **cobertura** a `check_output()`, por ejemplo exigir que al menos el 90% de las horas de operación tenga porcentaje de sólidos, para que el flujo se detenga y alguien revise el archivo. Este tipo de comprobaciones, que miden la calidad de los datos y no sólo su forma, son precisamente el tema de la próxima entrada.
+
+Restauremos el archivo de marzo a su versión original y volvamos a ejecutar el flujo, que reprocesará ese mes una vez más:
+
+```{python}
+# Restauramos el archivo original de marzo de 2024 y ejecutamos el flujo.
+(
+    full_export
+    .loc[export_month.eq("2024-03")]
+    .to_csv(march_path, index=False)
+)
+
+processed = run_plant_pipeline(
+    landing_dir=landing_dir,
+    target_dir=target_dir,
+    contract=contract,
+    campaigns=campaigns,
+)
+print(processed)
+```
+
+### Uso de la tabla consolidada
+
+La recompensa de todo este trabajo es que, a partir de ahora, cualquier análisis parte de una tabla limpia, documentada y al día. Leamos la tabla consolidada desde Parquet. La función `read_parquet()` reconoce la partición por mes y la recupera como una columna, y su argumento `filters` permite leer sólo las particiones que necesitamos, sin abrir las demás:
+
+```{python}
+# Leemos sólo las particiones de 2024 de la tabla consolidada.
+hourly_2024 = pd.read_parquet(
+    target_dir / "sag_hourly",
+    filters=[("month", ">=", "2024-01"), ("month", "<=", "2024-12")],
+)
+
+print(hourly_2024.shape)
+print(hourly_2024.index.min(), hourly_2024.index.max())
+```
+
+La tabla trae las horas de los doce meses locales de 2024, con su índice en UTC y la columna `month` recuperada desde el nombre de las carpetas. Por eso la primera hora es las 03:00 UTC del 1 de enero, la medianoche en Chile continental.
+
+**Ejemplo 9.1 – Energía específica y desgaste de los revestimientos:** ¿Cambia la eficiencia del molino a medida que se desgastan sus revestimientos? Con la tabla consolidada, la pregunta se responde en pocas líneas. Leamos la tabla completa y agrupemos las horas en que el molino operó toda la hora según la edad de los revestimientos, en tramos de 250 horas:
+
+```{python}
+# Leemos la tabla consolidada completa y conservamos las horas de operación completa.
+hourly_all = pd.read_parquet(target_dir / "sag_hourly")
+full_hours = hourly_all.loc[hourly_all["operating_h"].eq(1) & hourly_all["liner_age_h"].notna()]
+
+# Resumimos la energía específica por tramo de edad de los revestimientos.
+energy_by_age = (
+    full_hours
+    .assign(age_bin_h=lambda d: (d["liner_age_h"] // 250) * 250)
+    .groupby("age_bin_h")
+    .agg(
+        specific_energy_kwh_t=("specific_energy_kwh_t", "median"),
+        power_kw=("power_kw", "median"),
+        fresh_feed_tph=("fresh_feed_tph", "median"),
+        hours=("specific_energy_kwh_t", "size"),
+    )
+)
+
+energy_by_age.round(2)
+```
+
+Usamos la mediana en vez de la media, porque la energía específica de una hora con muy poca alimentación puede ser enorme y distorsionar el promedio. Grafiquemos el resultado. Como la potencia y la alimentación fresca tienen escalas muy distintas, las dibujamos en el mismo panel con dos ejes verticales, mediante el argumento `secondary_y=True`, y reunimos ambas líneas en una sola leyenda con etiquetas explícitas, porque <strong><font color='darkmagenta'>Pandas</font></strong> agrega por su cuenta el texto “(right)” a la serie del eje derecho:
+
+```{python}
+#| label: fig-energia-especifica-edad-revestimientos
+#| fig-cap: "Mediana de la energía específica del molino SAG (panel superior) y de su potencia y alimentación fresca (panel inferior, en ejes distintos) según la edad de los revestimientos, en tramos de 250 horas. Se consideran sólo las horas con el molino operando toda la hora."
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 6),
+    sharex=True,
+    layout="constrained",
+)
+
+energy_by_age["specific_energy_kwh_t"].plot(
+    ax=axes[0],
+    marker="o",
+    color="C0",
+)
+axes[0].set_ylabel("Energía específica\n[kWh/t]")
+
+energy_by_age["power_kw"].plot(
+    ax=axes[1],
+    marker="o",
+    color="C1",
+    label="Potencia [kW]",
+)
+energy_by_age["fresh_feed_tph"].plot(
+    ax=axes[1],
+    marker="s",
+    color="C2",
+    secondary_y=True,
+    label="Alimentación fresca [t/h]",
+)
+axes[1].set_ylabel("Potencia [kW]")
+axes[1].right_ax.set_ylabel("Alimentación fresca [t/h]")
+axes[1].set_xlabel("Edad de los revestimientos [h]")
+
+# Reunimos en una sola leyenda las líneas de ambos ejes verticales.
+axes[1].legend(
+    handles=axes[1].get_lines() + axes[1].right_ax.get_lines(),
+    labels=["Potencia [kW]", "Alimentación fresca [t/h]"],
+    loc="upper left",
+)
+
+plt.show()
+```
+
+La figura no muestra una tendencia monótona. La energía específica sube desde 4.73 kWh/t con revestimientos nuevos hasta 5.10 kWh/t cerca de las 750 horas, baja gradualmente hasta unos 4.7 kWh/t entre las 2250 y las 3000 horas y vuelve a superar los 5 kWh/t al final de la vida de los revestimientos. El panel inferior ayuda a leer ese patrón, porque la energía específica es un cociente: Entre las 2250 y las 3000 horas, la potencia se parece a la de los revestimientos nuevos, pero la alimentación fresca sube a unas 2900 t/h, frente a unas 2750 t/h cerca de las 750 horas. El repunte final, en cambio, coincide con una potencia que supera los 14.5 MW.
+
+Revisemos cuántas horas intervinieron en el cálculo de cada media de `energy_by_age`. A los dos últimos tramos les corresponden apenas 418 y 184 horas, respectivamente, todas pertenecientes a una misma campaña de 2024, la única que superó las 3500 horas. Por lo tanto, al comparar estos dos tramos con los primeros estamos modificando simultáneamente la edad de los revestimientos y el conjunto de campañas que interviene en el cálculo.
+
+A fin de estudiar el repunte de la energía específica podríamos comenzar por comparar los tramos de edad dentro de esa misma campaña. Aun así, durante la campaña pudo variar la dureza del mineral alimentado al molino. Nos interesaría disponer, por ejemplo, del índice de trabajo de Bond de la alimentación, variable que no figura en nuestra tabla. Al haber resuelto en el flujo la localización de las fechas, la conversión de unidades, la selección de los períodos de operación y la asignación de las campañas, podemos repetir el cálculo para un subconjunto de éstas modificando únicamente la selección previa al agrupamiento. ◼︎
+
+## Caso 2: Un flujo ELT para datos de acarreo
+
+Nuestro segundo caso cambia de proceso y de patrón. El **sistema de gestión de flota** (del inglés *fleet management system*, FMS) de una mina a rajo abierto registra dos tipos de datos de los camiones de extracción: Los **ciclos de acarreo**, con el instante en que comienza cada fase de cada viaje, y los **reportes GPS**, con la posición y la velocidad de cada camión cada 20 segundos, aproximadamente. Cada día, el sistema exporta un archivo de ciclos y otro de reportes GPS. El objetivo del flujo es mantener una base de datos de análisis con una tabla por ciclo que combine ambas fuentes: Las duraciones de cada fase, que vienen del FMS, y la distancia y las velocidades medidas por el GPS.
+
+¿Por qué un flujo ELT en este caso? Hay tres razones, y las tres son habituales en los datos de flota:
+
+- **Transformaciones que cruzan archivos:** Un ciclo que comienza a las 23:50 termina pasada la medianoche, de modo que sus reportes GPS quedan repartidos en dos archivos diarios. Si transformamos cada archivo por separado, como en el caso 1, ese ciclo queda incompleto. Si primero cargamos todo en la base de datos, la transformación ve todos los días a la vez.
+- **Volumen:** Los reportes GPS son, por lejos, la fuente más voluminosa: Unos 4000 reportes por camión y por día. Una base de datos los filtra, une y agrega sin cargarlos completos en la memoria de <strong><font color='firebrick'>Python</font></strong>.
+- **Reglas que cambian:** El umbral con que descartamos un salto del GPS, o la forma de asignar un reporte a una fase del ciclo, son decisiones que probablemente revisaremos. Con los datos crudos guardados en la base de datos, cambiar una regla significa volver a ejecutar las transformaciones, sin volver a extraer nada.
+
+### La operación y sus datos
+
+Un **ciclo de acarreo** es el recorrido completo de un camión entre dos cargas consecutivas. Comienza cuando el camión, vacío, sale hacia un punto de carguío; continúa con la espera y el carguío junto a la pala; sigue con el viaje cargado hasta el destino, que puede ser el chancador primario, si el material es mineral, o un botadero, si es estéril; y termina con la descarga, en el instante en que el camión vuelve a quedar disponible. El FMS registra el instante en que comienza cada una de esas fases, como muestra la @fig-ciclo-de-acarreo:
+
+```{mermaid}
+%%| label: fig-ciclo-de-acarreo
+%%| fig-cap: "Fases de un ciclo de acarreo y los instantes con que el FMS las delimita. El ciclo comienza con el viaje vacío hacia la pala, sigue con el carguío y el viaje cargado hasta el destino, y termina con la descarga en el chancador primario o en el botadero. El término de un ciclo coincide, normalmente, con el inicio del siguiente."
+flowchart TB
+    A(["Inicio del ciclo<br/>t_empty_start"]) -->|"Viaje vacío"| B["Llegada a la pala<br/>t_load_start"]
+    B -->|"Espera y carguío"| C["Camión cargado<br/>t_full_start"]
+    C -->|"Viaje cargado"| D{"Llegada al destino<br/>t_dump_start"}
+    D -->|"Mineral"| E[("Chancador<br/>primario")]
+    D -->|"Estéril"| F[("Botadero<br/>sur")]
+    E -->|"Descarga"| G(["Fin del ciclo<br/>t_cycle_end"])
+    F -->|"Descarga"| G
+    G -.->|"Siguiente ciclo"| A
+
+    classDef event fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef boundary fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class A,G boundary
+    class B,C,D event
+    class E ore
+    class F waste
+```
+
+Usaremos dos archivos que ya conocemos de las clases anteriores, construidos para el artículo sobre [clustering para inferir rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/). Ambos son **sintéticos**: Emulan los registros de una flota de ocho camiones, de `T01` a `T08`, durante tres días, con los defectos típicos de los datos crudos de un FMS. El primero, <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, contiene 1313 ciclos con las siguientes columnas:
+
+- `cycle_id`: Identificador del ciclo.
+- `machine` y `sink`: Camión y destino de la descarga, que es el chancador primario o el botadero sur.
+- `t_empty_start`, `t_load_start`, `t_full_start`, `t_dump_start` y `t_cycle_end`: Los instantes de la @fig-ciclo-de-acarreo, en UTC y sin desfase.
+- `source_x`, `source_y` y `source_z`: Coordenadas del punto de carguío, en metros.
+- `leg_length_m`: Distancia del viaje cargado según el FMS, en metros.
+- `payload_t`: Carga útil del camión, en toneladas.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+</div>
+
+El segundo, <strong><font color='forestgreen'>`gps_posiciones_camiones.csv`</font></strong>, contiene 97827 reportes GPS de los mismos camiones, con las siguientes columnas:
+
+- `machine` y `fix_utc`: Camión e instante del reporte, en UTC y sin desfase.
+- `x_m`, `y_m` y `z_m`: Coordenadas del camión, en metros, en el sistema de coordenadas local de la mina.
+- `speed`: Velocidad del camión, en metros por segundo.
+- `heading`: Rumbo del camión, en grados medidos desde el norte.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/gps_posiciones_camiones.csv" download="gps_posiciones_camiones.csv">Descargar gps_posiciones_camiones.csv</a>
+</div>
+
+Antes de construir el flujo, veamos dónde ocurre la operación. La @fig-plano-flota-acarreo muestra en planta los reportes GPS de la flota, coloreados por su cota, junto con los puntos de carguío y los dos destinos:
+
+```{python}
+#| echo: false
+# Leemos los archivos completos, sólo para ilustrar la operación.
+plan_gps = (
+    pd.read_csv("datasets/gps_posiciones_camiones.csv", parse_dates=["fix_utc"])
+    .dropna(subset=["x_m", "y_m"])
+    .sort_values("fix_utc")
+)
+plan_cycles = (
+    pd.read_csv("datasets/ciclos_de_acarreo.csv", parse_dates=["t_dump_start"])
+    .sort_values("t_dump_start")
+)
+
+# Ubicamos cada destino en la mediana de las posiciones al comenzar la descarga.
+sink_positions = (
+    pd.merge_asof(
+        plan_cycles,
+        plan_gps[["machine", "fix_utc", "x_m", "y_m"]],
+        left_on="t_dump_start",
+        right_on="fix_utc",
+        by="machine",
+        direction="nearest",
+    )
+    .groupby("sink")[["x_m", "y_m"]]
+    .median()
+)
+
+# Tomamos uno de cada cuatro reportes y fijamos el encuadre en el grueso de los datos.
+plan_sample = plan_gps.iloc[::4]
+plan_xlim = plan_gps["x_m"].quantile([0.0005, 0.9995]) + [-100, 100]
+plan_ylim = plan_gps["y_m"].quantile([0.0005, 0.9995]) + [-100, 100]
+```
+
+```{python}
+#| echo: false
+#| label: fig-plano-flota-acarreo
+#| fig-cap: "Vista en planta de los reportes GPS de la flota de camiones durante los tres días, coloreados por su cota (uno de cada cuatro reportes). Los triángulos son los puntos de carguío informados por el FMS y los cuadrados, la posición de los dos destinos de descarga. Los caminos se reconocen como franjas continuas que descienden desde el chancador y el botadero hacia los frentes de carguío; los puntos aislados fuera de los caminos son saltos del GPS, y unos pocos reportes quedan fuera del encuadre."
+fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+
+points = ax.scatter(
+    plan_sample["x_m"],
+    plan_sample["y_m"],
+    c=plan_sample["z_m"],
+    s=2,
+    cmap="viridis",
+    rasterized=True,
+)
+ax.scatter(
+    plan_cycles["source_x"],
+    plan_cycles["source_y"],
+    marker="^",
+    s=40,
+    color="black",
+    label="Puntos de carguío",
+)
+
+# Marcamos y rotulamos cada destino de descarga.
+for sink_i, (x_i, y_i) in sink_positions.iterrows():
+    ax.scatter(
+        x_i,
+        y_i,
+        marker="s",
+        s=90,
+        color="firebrick",
+    )
+    ax.annotate(
+        sink_i,
+        xy=(x_i, y_i),
+        xytext=(-10, 10),
+        textcoords="offset points",
+        ha="right",
+        fontweight="bold",
+        bbox=dict(
+            boxstyle="round",
+            facecolor="white",
+            alpha=0.85,
+        ),
+    )
+
+ax.set_xlim(plan_xlim.to_numpy())
+ax.set_ylim(plan_ylim.to_numpy())
+ax.set_aspect("equal")
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.set_title(
+    "Reportes GPS de la flota de camiones",
+    loc="left",
+    fontweight="bold",
+)
+ax.legend(loc="upper left")
+fig.colorbar(
+    points,
+    ax=ax,
+    label="Cota [m]",
+    shrink=0.8,
+)
+
+plt.show()
+```
+
+El chancador primario y el botadero sur están en la parte alta, sobre los 300 m de cota, y los frentes de carguío, más abajo, en el fondo del rajo. Por eso el viaje cargado es, en general, un viaje cuesta arriba, y esperamos que los camiones lo recorran más lento que el viaje vacío. La figura también deja ver algunos puntos aislados lejos de los caminos: Son saltos del GPS, un defecto clásico de los reportes crudos, del que nos ocuparemos durante la transformación.
+
+La @fig-flujo-elt-acarreo resume el flujo que construiremos. A diferencia del caso 1, <strong><font color='darkmagenta'>Pandas</font></strong> aparece sólo en los extremos: Para cargar los archivos crudos, sin transformarlos, y para analizar las tablas finales. Todo lo intermedio ocurre dentro de la base de datos, en <strong><font color='firebrick'>SQL</font></strong>:
+
+::: {.zoomable-diagram}
+```{mermaid}
+%%| label: fig-flujo-elt-acarreo
+%%| fig-cap: "Flujo ELT para los datos de acarreo. Los archivos diarios del FMS se cargan sin transformar en las tablas crudas de SQLite, y una bitácora de cargas registra la huella digital de cada archivo. Las transformaciones se ejecutan dentro de la base de datos: Vistas que asignan tipos, una tabla de reportes únicos con su cuarentena de conflictos, una tabla sin saltos del GPS, la asignación de cada reporte a su ciclo y fase, y el resumen por ciclo. Las pruebas de integridad revisan el resultado antes de que Pandas lo consuma."
+flowchart TB
+    LZ[("Zona de aterrizaje<br/>archivos diarios del FMS")] --> LR["Carga cruda<br/>load_landing()"]
+    subgraph DB["Base de datos SQLite"]
+        direction TB
+        RC[("raw_cycles")] --> CY["Vista cycles"]
+        RG[("raw_gps")] --> GT["Vista gps_typed"]
+        LL[("load_log")]
+        GT --> GD["gps_dedup"]
+        GT --> GC[("gps_conflicts<br/>cuarentena")]
+        GD --> GN["gps_clean"]
+        GN --> GF["gps_cycle_fixes"]
+        CY --> GF
+        GF --> CS["cycle_summary"]
+        CY --> CS
+    end
+    LR --> RC
+    LR --> RG
+    LR --> LL
+    CS --> TS{"Pruebas de<br/>integridad"}
+    TS -->|"Aprobadas"| PD["Análisis con Pandas<br/>read_sql_query()"]
+    TS -->|"Error"| ER["Error con<br/>mensaje claro"]
+
+    classDef source fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef raw fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef transform fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef target fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef error fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class LZ source
+    class LR,RC,RG,LL,TS raw
+    class CY,GT,GD,GN,GF transform
+    class CS,PD target
+    class GC,ER error
+```
+:::
+
+### Extracción y carga de los datos crudos
+
+Igual que en el caso 1, simulemos las exportaciones del FMS. Leemos ambos archivos como texto, con `dtype=str`, y escribimos un archivo por día y por fuente en una nueva zona de aterrizaje. El día de cada ciclo es el de su inicio, y el de cada reporte GPS, el de su instante:
+
+```{python}
+# Creamos la zona de aterrizaje del FMS.
+fleet_landing_dir = workspace / "landing" / "fleet"
+fleet_landing_dir.mkdir(parents=True)
+
+# Leemos los archivos completos como texto, sólo para simular las exportaciones diarias.
+fleet_exports = {
+    "cycles": (pd.read_csv("datasets/ciclos_de_acarreo.csv", dtype=str), "t_empty_start"),
+    "gps": (pd.read_csv("datasets/gps_posiciones_camiones.csv", dtype=str), "fix_utc"),
+}
+
+# Escribimos una exportación por fuente y por día.
+for source_i, (export_i, time_column_i) in fleet_exports.items():
+    export_day_i = export_i[time_column_i].str[:10]
+    for day_j, daily_export_j in export_i.groupby(export_day_i):
+        daily_export_j.to_csv(
+            fleet_landing_dir / f"{source_i}_{day_j}.csv",
+            index=False,
+        )
+
+sorted(path_i.name for path_i in fleet_landing_dir.glob("*.csv"))
+```
+
+Tenemos siete archivos: Tres de ciclos y cuatro de reportes GPS. El 4 de septiembre no tiene archivo de ciclos, porque ningún ciclo comienza ese día, pero sí uno de reportes GPS: Los de los primeros minutos del día, en que terminan los últimos ciclos que comenzaron el 3. Es un buen ejemplo de lo que mencionamos al comienzo: Los reportes GPS de un ciclo que cruza la medianoche quedan en dos archivos distintos.
+
+#### Las tablas crudas
+
+En un flujo ELT, la carga cruda tiene una sola regla: Guardar los datos exactamente como llegaron. Por eso leeremos cada archivo con `dtype=str`, de modo que <strong><font color='darkmagenta'>Pandas</font></strong> no interprete ninguna columna, y lo escribiremos en una tabla cuyas columnas son todas de texto. Sólo agregamos dos columnas de metadatos (del inglés *metadata*, datos sobre los datos): El archivo de origen, `_source_file`, y el instante de la carga, `_loaded_at`. El guion bajo inicial es una convención habitual para distinguir las columnas que agrega el flujo de las que vienen de la fuente.
+
+¿Cómo hacemos que esta carga sea idempotente? En el caso 1 reemplazamos meses completos. Aquí haremos algo parecido, pero a nivel de archivo, con la ayuda de una **bitácora de cargas**: Una tabla de la base de datos, `load_log`, con una fila por archivo cargado, su huella digital y su número de filas. Su esquema es el siguiente:
+
+```{python}
+# Definimos el esquema de la bitácora de cargas, con el archivo como clave primaria.
+create_load_log = """
+CREATE TABLE IF NOT EXISTS load_log (
+    file TEXT PRIMARY KEY,
+    raw_table TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    rows INTEGER NOT NULL,
+    loaded_at TEXT NOT NULL
+)
+"""
+```
+
+Con la bitácora, la carga de un archivo sigue tres reglas. Si el archivo no aparece en la bitácora, es nuevo y lo cargamos. Si aparece con la misma huella, ya lo cargamos y lo omitimos. Y si aparece con otra huella, alguien lo reemplazó por una versión distinta: Borramos las filas que provienen de él y lo cargamos de nuevo. Escribamos la función que aplica estas reglas a un archivo:
+
+```{python}
+def load_raw_file(connection, path, raw_table):
+    """
+    Carga un archivo crudo en su tabla, sin transformarlo, si es nuevo o cambió.
+
+    Parámetros:
+    -----------
+    connection : Conexión abierta a la base de datos.
+    path : Ruta del archivo crudo.
+    raw_table : Nombre de la tabla cruda de destino.
+
+    Retorna:
+    --------
+    El estado de la carga: "cargado", "omitido" o "recargado".
+    """
+    # Comparamos la huella del archivo con la que registra la bitácora.
+    connection.execute(create_load_log)
+    fingerprint = file_fingerprint(path)
+    previous = connection.execute(
+        "SELECT sha256 FROM load_log WHERE file = ?",
+        (path.name,),
+    ).fetchone()
+    if previous is not None and previous[0] == fingerprint:
+        return "omitido"
+
+    # Leemos el archivo como texto y agregamos los metadatos de la carga.
+    loaded_at = pd.Timestamp.now(tz="UTC").isoformat()
+    raw = (
+        pd.read_csv(path, dtype=str)
+        .assign(
+            _source_file=path.name,
+            _loaded_at=loaded_at,
+        )
+    )
+
+    # Borramos la versión anterior, registramos la carga e insertamos las filas.
+    with connection:
+        if previous is not None:
+            connection.execute(
+                f"DELETE FROM {raw_table} WHERE _source_file = ?",
+                (path.name,),
+            )
+        connection.execute(
+            "INSERT OR REPLACE INTO load_log VALUES (?, ?, ?, ?, ?)",
+            (path.name, raw_table, fingerprint, len(raw), loaded_at),
+        )
+        raw.to_sql(
+            raw_table,
+            connection,
+            if_exists="append",
+            index=False,
+        )
+
+    return "cargado" if previous is None else "recargado"
+```
+
+Hay tres detalles nuevos en esta función:
+
+- **`INSERT OR REPLACE`:** Inserta una fila y, si ya existe otra con la misma clave primaria, la reemplaza. Es la forma más simple de **upsert** (de *update* e *insert*) en <strong><font color='dodgerblue'>SQLite</font></strong>: Actualizar si existe, insertar si no. La bitácora queda siempre con una sola fila por archivo, la de su última carga.
+- **El orden dentro de la transacción:** El método `to_sql()` confirma la transacción en curso cuando termina de escribir, y la deshace si falla. Por eso lo dejamos al final del bloque: El borrado, el registro en la bitácora y la inserción quedan confirmados juntos o no quedan, y nunca tendremos un archivo registrado en la bitácora sin sus filas.
+- **El nombre de la tabla en la consulta:** Los parámetros `?` sirven para valores, no para nombres de tablas o columnas. Por eso escribimos el nombre de la tabla con un *f-string*. Es seguro sólo porque el nombre lo elegimos nosotros, nunca el contenido de un archivo.
+
+Ahora escribamos una función que recorra la zona de aterrizaje y cargue cada archivo en su tabla cruda, según el prefijo de su nombre:
+
+```{python}
+# Asociamos el prefijo de cada archivo a su tabla cruda.
+raw_tables = {
+    "cycles": "raw_cycles",
+    "gps": "raw_gps",
+}
+
+
+def load_landing(db_path, landing_dir):
+    """
+    Carga en la base de datos los archivos nuevos o modificados de la zona de aterrizaje.
+
+    Parámetros:
+    -----------
+    db_path : Ruta de la base de datos.
+    landing_dir : Carpeta con los archivos diarios del FMS.
+
+    Retorna:
+    --------
+    Una serie con el estado de la carga de cada archivo.
+    """
+    connection = sqlite3.connect(db_path)
+    try:
+        statuses = {}
+        for path_i in sorted(landing_dir.glob("*.csv")):
+            source_i = path_i.name.split("_")[0]
+            statuses[path_i.name] = load_raw_file(
+                connection,
+                path_i,
+                raw_tables[source_i],
+            )
+        return pd.Series(statuses, name="estado")
+    finally:
+        connection.close()
+```
+
+Carguemos la zona de aterrizaje en una base de datos nueva:
+
+```{python}
+# Cargamos por primera vez los archivos crudos.
+fleet_db = workspace / "fleet.sqlite"
+load_landing(fleet_db, fleet_landing_dir)
+```
+
+Los siete archivos quedaron cargados. Si ejecutamos la carga otra vez, la bitácora debe reconocerlos todos:
+
+```{python}
+# Repetimos la carga sin cambios en la zona de aterrizaje.
+load_landing(fleet_db, fleet_landing_dir).value_counts()
+```
+
+Los siete archivos se omitieron, y las tablas crudas no cambiaron. Abramos una conexión que usaremos durante el resto del caso y revisemos la bitácora:
+
+```{python}
+# Abrimos una conexión para las transformaciones y consultamos la bitácora.
+elt_connection = sqlite3.connect(fleet_db)
+
+pd.read_sql_query(
+    "SELECT file, raw_table, rows, substr(sha256, 1, 12) AS sha256 FROM load_log",
+    elt_connection,
+)
+```
+
+La función `substr()` de <strong><font color='firebrick'>SQL</font></strong>, igual que `str[:12]` en <strong><font color='darkmagenta'>Pandas</font></strong>, recorta cada huella a sus doce primeros caracteres para que la tabla quepa en pantalla. Comprobemos ahora que la tabla cruda de reportes GPS guarda realmente texto. La función `typeof()` entrega el tipo con que <strong><font color='dodgerblue'>SQLite</font></strong> almacenó cada valor:
+
+```{python}
+# Contamos los valores de la coordenada x según su tipo de almacenamiento.
+pd.read_sql_query(
+    """
+    SELECT typeof(x_m) AS storage_type,
+           COUNT(*) AS n
+    FROM raw_gps
+    GROUP BY storage_type
+    """,
+    elt_connection,
+)
+```
+
+Las 97623 coordenadas presentes están guardadas como texto, y las 204 ausentes, como `NULL`, el equivalente de `NaN` en <strong><font color='firebrick'>SQL</font></strong>. Es exactamente lo que queremos de una capa cruda: Ninguna decisión de interpretación se tomó todavía, y si mañana descubrimos que una columna debía leerse de otra forma, los datos originales siguen intactos.
+
+::: {.callout-note}
+## La carga cruda en producción
+
+En producción, la carga cruda casi nunca se escribe a mano. Existen herramientas de **ingesta** dedicadas a copiar datos desde sistemas de origen, como un FMS, un historizador o un sistema de mantención, hacia un almacén de datos, con conectores ya construidos para cientos de fuentes. Algunas copian además sólo los registros nuevos desde la última carga, en vez de archivos completos, una técnica conocida como **captura de cambios** (del inglés *change data capture*). Las reglas que aplicamos aquí, como cargar sin transformar, registrar el origen y la huella y tolerar las recargas, son las mismas que esas herramientas implementan por dentro.
+:::
+
+### Transformación dentro de la base de datos
+
+Comienza ahora la etapa que distingue a un flujo ELT: Transformar los datos dentro de la base de datos. Organizaremos las transformaciones como una secuencia de modelos, siguiendo el vocabulario de las herramientas de transformación en <strong><font color='firebrick'>SQL</font></strong>: Cada modelo es una consulta que construye una vista o una tabla a partir de las tablas crudas o de modelos anteriores. Guardaremos cada modelo en un diccionario, con su nombre como clave, y lo escribiremos de modo que pueda ejecutarse cuantas veces queramos: Antes de crear su objeto, lo borra si ya existe. Creamos el diccionario vacío:
+
+```{python}
+# Creamos el diccionario de modelos, que conservará el orden en que los definamos.
+models = {}
+```
+
+#### Vistas con tipos
+
+El primer paso es asignar a cada columna su tipo. Lo haremos con una **vista** (del inglés *view*): Una consulta guardada en la base de datos con un nombre, que se consulta como si fuera una tabla, pero que no almacena datos. Cada vez que consultamos una vista, la base de datos ejecuta su consulta sobre las tablas de origen, de modo que una vista siempre está al día, no ocupa espacio y no hay que reconstruirla cuando llegan datos nuevos. Definamos la vista de los ciclos:
+
+```{python}
+# Definimos la vista de los ciclos, con tipos, material y duración de cada fase.
+models["cycles"] = """
+DROP VIEW IF EXISTS cycles;
+CREATE VIEW cycles AS
+SELECT CAST(cycle_id AS INTEGER) AS cycle_id,
+       machine,
+       sink,
+       CASE
+           WHEN sink LIKE 'Chancador%' THEN 'Mineral'
+           ELSE 'Estéril'
+       END AS material,
+       t_empty_start,
+       t_load_start,
+       t_full_start,
+       t_dump_start,
+       t_cycle_end,
+       CAST(leg_length_m AS REAL) AS leg_length_m,
+       CAST(payload_t AS REAL) AS payload_t,
+       (julianday(t_load_start) - julianday(t_empty_start)) * 1440 AS empty_travel_min,
+       (julianday(t_full_start) - julianday(t_load_start)) * 1440 AS loading_min,
+       (julianday(t_dump_start) - julianday(t_full_start)) * 1440 AS loaded_travel_min,
+       (julianday(t_cycle_end) - julianday(t_dump_start)) * 1440 AS dumping_min,
+       _source_file
+FROM raw_cycles
+"""
+```
+
+La vista introduce tres herramientas de <strong><font color='firebrick'>SQL</font></strong>:
+
+- **`CAST(columna AS tipo)`:** Convierte una columna a otro tipo, como `astype()` en <strong><font color='darkmagenta'>Pandas</font></strong>. Los tipos más usados en <strong><font color='dodgerblue'>SQLite</font></strong> son `INTEGER`, `REAL`, para números con decimales, y `TEXT`.
+- **`CASE WHEN ... THEN ... ELSE ... END`:** Asigna un valor según una condición, como `np.where()` o `np.select()`. El operador `LIKE 'Chancador%'` compara con un patrón en que `%` representa cualquier secuencia de caracteres. Así, la vista agrega la columna `material`, que no viene en el archivo: El mineral va al chancador y el estéril, al botadero.
+- **`julianday()`:** <strong><font color='dodgerblue'>SQLite</font></strong> no tiene un tipo de fecha propio. Guarda las fechas como texto, y sus funciones de fecha las interpretan cuando las necesitan. La función `julianday()` convierte una fecha en su **día juliano**, el número de días, con decimales, transcurridos desde un origen fijo en la antigüedad. La resta de dos días julianos es una duración en días, y al multiplicarla por 1440, los minutos de un día, obtenemos la duración en minutos.
+
+Además, conservamos `_source_file`, de modo que cada ciclo siga siendo rastreable hasta su archivo. La vista de los reportes GPS es más simple, aunque descarta los reportes sin coordenadas horizontales, que no sirven para ubicar el camión:
+
+```{python}
+# Definimos la vista de los reportes GPS con tipos, sin los reportes sin posición.
+models["gps_typed"] = """
+DROP VIEW IF EXISTS gps_typed;
+CREATE VIEW gps_typed AS
+SELECT machine,
+       fix_utc,
+       CAST(x_m AS REAL) AS x_m,
+       CAST(y_m AS REAL) AS y_m,
+       CAST(z_m AS REAL) AS z_m,
+       CAST(speed AS REAL) AS speed_ms,
+       CAST(heading AS REAL) AS heading_deg
+FROM raw_gps
+WHERE x_m IS NOT NULL
+  AND y_m IS NOT NULL
+"""
+```
+
+En <strong><font color='firebrick'>SQL</font></strong>, la condición para detectar un valor ausente es `IS NULL` o `IS NOT NULL`, nunca `= NULL`, por una razón parecida a la de `NaN`: `NULL` no es igual a nada, ni siquiera a sí mismo. Notemos también que la vista no incluye las columnas de metadatos. Lo hacemos a propósito, como veremos en el paso siguiente. El método `executescript()` de una conexión ejecuta un texto con varias instrucciones separadas por punto y coma. Ejecutemos ambos modelos y consultemos la vista de ciclos:
+
+```{python}
+# Creamos las dos vistas.
+elt_connection.executescript(models["cycles"])
+elt_connection.executescript(models["gps_typed"])
+
+# Consultamos los primeros ciclos de la vista.
+pd.read_sql_query(
+    """
+    SELECT cycle_id, machine, material, t_empty_start,
+           empty_travel_min, loading_min, loaded_travel_min, dumping_min
+    FROM cycles
+    LIMIT 3
+    """,
+    elt_connection,
+).round(2)
+```
+
+Las duraciones son coherentes: Unos 5 minutos de viaje vacío, otros tantos de carguío, unos 10 de viaje cargado y unos 4 de descarga. La cláusula `LIMIT 3` cumple el papel de `head(3)`.
+
+#### Reportes repetidos y una tabla de cuarentena
+
+Los FMS suelen reenviar algunos reportes cuando se recupera la comunicación con un camión, de modo que el mismo reporte aparece dos veces. Contemos cuántos reportes hay en la vista y cuántas combinaciones distintas de camión e instante:
+
+```{python}
+# Comparamos el número de reportes, de reportes distintos y de claves distintas.
+pd.read_sql_query(
+    """
+    SELECT (SELECT COUNT(*) FROM gps_typed) AS reports,
+           (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM gps_typed)) AS distinct_reports,
+           (SELECT COUNT(*) FROM (SELECT DISTINCT machine, fix_utc FROM gps_typed)) AS distinct_keys
+    """,
+    elt_connection,
+)
+```
+
+Esta consulta usa **subconsultas**: Consultas completas, entre paréntesis, cuyo resultado se usa dentro de otra consulta. `SELECT DISTINCT` elimina las filas idénticas, como `drop_duplicates()`. La comparación revela dos problemas distintos:
+
+- **Duplicados exactos:** Hay 292 reportes que son copias idénticas de otro. Eliminarlos es seguro, porque no perdemos información. Si la vista incluyera `_source_file`, un reporte reenviado en el archivo del día siguiente no sería idéntico a su original, y no lo detectaríamos. Por eso la dejamos fuera.
+- **Conflictos:** Quedan 3 reportes distintos que comparten camión e instante. Un camión no puede estar en dos lugares al mismo tiempo, así que uno de los dos es erróneo, pero los datos no nos dicen cuál.
+
+Para los conflictos usaremos una **tabla de cuarentena**: Una tabla donde dejamos los registros que no sabemos resolver, fuera del flujo principal pero disponibles para revisarlos. Es mejor que elegir uno de los dos al azar, porque no inventa una posición, y mejor que borrarlos sin dejar rastro, porque alguien podrá investigarlos después. Para detectar los conflictos usaremos una **función de ventana** (del inglés *window function*): Una función que, para cada fila, calcula un valor a partir de un grupo de filas relacionadas, la **ventana**, sin colapsar el grupo en una sola fila. La sintaxis es `función() OVER (PARTITION BY columnas)`. Por ejemplo, `COUNT(*) OVER (PARTITION BY machine, fix_utc)` entrega, en cada fila, cuántas filas comparten su camión y su instante. Es el equivalente de `groupby(["machine", "fix_utc"]).transform("size")` en <strong><font color='darkmagenta'>Pandas</font></strong>:
+
+```{python}
+# Definimos la cuarentena de conflictos y la tabla de reportes únicos.
+models["gps_dedup"] = """
+DROP TABLE IF EXISTS gps_conflicts;
+CREATE TABLE gps_conflicts AS
+WITH distinct_reports AS (
+    SELECT DISTINCT * FROM gps_typed
+),
+counted AS (
+    SELECT *,
+           COUNT(*) OVER (PARTITION BY machine, fix_utc) AS versions
+    FROM distinct_reports
+)
+SELECT * FROM counted WHERE versions > 1;
+
+DROP TABLE IF EXISTS gps_dedup;
+CREATE TABLE gps_dedup AS
+WITH distinct_reports AS (
+    SELECT DISTINCT * FROM gps_typed
+),
+counted AS (
+    SELECT *,
+           COUNT(*) OVER (PARTITION BY machine, fix_utc) AS versions
+    FROM distinct_reports
+)
+SELECT machine, fix_utc, x_m, y_m, z_m, speed_ms, heading_deg
+FROM counted
+WHERE versions = 1;
+"""
+```
+
+Este modelo introduce dos ideas más:
+
+- **`CREATE TABLE ... AS SELECT`:** Crea una tabla con el resultado de una consulta. A diferencia de una vista, una tabla así **materializa** el resultado: Lo calcula una vez y lo guarda. Conviene materializar los pasos costosos o los que consultaremos muchas veces, y dejar como vistas los pasos baratos.
+- **Expresiones `WITH`:** También llamadas **expresiones de tabla comunes** (del inglés *common table expressions*, CTE), permiten nombrar una consulta intermedia y usarla en la consulta principal, como si fuera una tabla temporal. Aquí `distinct_reports` y `counted` son dos pasos encadenados que se leen de arriba hacia abajo, con el mismo espíritu que una cadena de métodos.
+
+Ejecutemos el modelo y revisemos la cuarentena:
+
+```{python}
+# Construimos la cuarentena y la tabla de reportes únicos.
+elt_connection.executescript(models["gps_dedup"])
+
+pd.read_sql_query("SELECT * FROM gps_conflicts", elt_connection)
+```
+
+Los tres conflictos son elocuentes. En los dos primeros, las dos versiones de cada reporte están a decenas o cientos de metros de distancia, con rumbos distintos. En el tercero, una versión tiene al camión moviéndose a 2.32 m/s y la otra, prácticamente detenido. Ninguna regla simple decide cuál es la correcta, y la cuarentena los deja a la vista sin contaminar las tablas siguientes.
+
+#### Saltos del GPS y funciones de ventana con orden
+
+El defecto que vimos en la @fig-plano-flota-acarreo, los puntos aislados lejos de los caminos, es un **salto** del GPS: Un reporte cuya posición se aleja bruscamente de la trayectoria y vuelve a ella en el reporte siguiente. ¿Cómo lo detectamos? Con la física del camión. Si dos reportes consecutivos están separados por una distancia $d$ y un intervalo $\Delta t$, el camión debió moverse a una velocidad media $d/\Delta t$. Un camión de extracción cargado rara vez supera los 50 km/h, de modo que una velocidad implícita sobre $v_{\max} = 25$ m/s, es decir, 90 km/h, es imposible. Un salto es un reporte al que se llega y del que se sale a una velocidad imposible.
+
+Calcular la distancia exige una raíz cuadrada, y no todas las versiones de <strong><font color='dodgerblue'>SQLite</font></strong> la incluyen. Podemos evitarla comparando cuadrados, porque ambos lados de la desigualdad son positivos. Si $(x_{k}, y_{k})$ es la posición del reporte $k$ de un camión y $t_{k}$ su instante, el reporte $k$ es un salto cuando se cumplen las dos condiciones siguientes:
+
+::: {.eq-scroll}
+$$
+(x_{k} - x_{k-1})^{2} + (y_{k} - y_{k-1})^{2} > \big(v_{\max}\,(t_{k} - t_{k-1})\big)^{2} \quad ;\quad (x_{k+1} - x_{k})^{2} + (y_{k+1} - y_{k})^{2} > \big(v_{\max}\,(t_{k+1} - t_{k})\big)^{2} \tag{9.2}
+$$
+:::
+
+Exigir ambas condiciones es importante. Si sólo pidiéramos la primera, marcaríamos también el reporte que vuelve a la trayectoria después del salto, que es correcto. Para evaluar la ecuación (9.2) necesitamos, en cada fila, los valores del reporte anterior y del siguiente del mismo camión. Las funciones de ventana `LAG()` y `LEAD()` entregan exactamente eso: El valor de una columna en la fila anterior o siguiente dentro de la ventana, que ahora debe estar ordenada. La ventana `PARTITION BY machine ORDER BY fix_utc` separa los reportes por camión y los ordena en el tiempo. En <strong><font color='darkmagenta'>Pandas</font></strong>, `LAG(x_m)` equivale a `groupby("machine")["x_m"].shift(1)` sobre una tabla ordenada, y `LEAD(x_m)`, a `shift(-1)`. Contemos primero los saltos:
+
+```{python}
+# Contamos los reportes que cumplen la primera condición y ambas condiciones.
+spike_steps = """
+WITH steps AS (
+    SELECT *,
+           ROUND((julianday(fix_utc) - julianday(LAG(fix_utc) OVER w)) * 86400) AS dt_prev_s,
+           (x_m - LAG(x_m) OVER w) * (x_m - LAG(x_m) OVER w)
+             + (y_m - LAG(y_m) OVER w) * (y_m - LAG(y_m) OVER w) AS d2_prev,
+           ROUND((julianday(LEAD(fix_utc) OVER w) - julianday(fix_utc)) * 86400) AS dt_next_s,
+           (LEAD(x_m) OVER w - x_m) * (LEAD(x_m) OVER w - x_m)
+             + (LEAD(y_m) OVER w - y_m) * (LEAD(y_m) OVER w - y_m) AS d2_next
+    FROM gps_dedup
+    WINDOW w AS (PARTITION BY machine ORDER BY fix_utc)
+)
+"""
+
+pd.read_sql_query(
+    spike_steps
+    + """
+    SELECT SUM(d2_prev > (25 * dt_prev_s) * (25 * dt_prev_s)) AS fast_arrivals,
+           SUM(d2_prev > (25 * dt_prev_s) * (25 * dt_prev_s)
+               AND d2_next > (25 * dt_next_s) * (25 * dt_next_s)) AS spikes
+    FROM steps
+    """,
+    elt_connection,
+)
+```
+
+Hay varios detalles en esta consulta:
+
+- **La cláusula `WINDOW`:** Como usamos la misma ventana muchas veces, la definimos una sola vez al final, con un nombre, `w`, y la referimos con `OVER w`.
+- **Los intervalos en segundos:** Multiplicamos la diferencia de días julianos por 86400, los segundos de un día, y la redondeamos con `ROUND()`. El redondeo elimina errores de punto flotante como 19.000018 s en lugar de 19 s.
+- **Sumar condiciones:** En <strong><font color='dodgerblue'>SQLite</font></strong>, una comparación vale 1 si es verdadera y 0 si es falsa, de modo que `SUM(condición)` cuenta las filas que la cumplen, igual que `sum()` sobre una serie Booleana.
+- **El primer y el último reporte:** En la primera fila de cada camión, `LAG()` entrega `NULL`, y cualquier comparación con `NULL` es `NULL`, que no suma. Esos reportes nunca se marcan como saltos.
+
+De las 410 llegadas a velocidad imposible, 198 son saltos aislados. El resto son, casi todas, las llegadas de vuelta a la trayectoria después de un salto. Construyamos la tabla `gps_clean`, que excluye los saltos:
+
+```{python}
+# Definimos la tabla de reportes sin saltos, con el umbral de 25 m/s.
+models["gps_clean"] = (
+    "DROP TABLE IF EXISTS gps_clean;\nCREATE TABLE gps_clean AS\n"
+    + spike_steps
+    + """
+SELECT machine, fix_utc, x_m, y_m, z_m, speed_ms, heading_deg
+FROM steps
+WHERE NOT (
+    COALESCE(d2_prev > (25 * dt_prev_s) * (25 * dt_prev_s), 0)
+    AND COALESCE(d2_next > (25 * dt_next_s) * (25 * dt_next_s), 0)
+)
+"""
+)
+
+elt_connection.executescript(models["gps_clean"])
+pd.read_sql_query("SELECT COUNT(*) AS reports FROM gps_clean", elt_connection)
+```
+
+La función `COALESCE()` entrega su primer argumento que no sea `NULL`, como `fillna()`. La usamos para que las comparaciones con `NULL` del primer y el último reporte de cada camión valgan 0, es decir, falso, y esos reportes se conserven. La tabla limpia tiene 198 reportes menos que `gps_dedup`.
+
+::: {.callout-warning}
+## Efecto del intervalo entre reportes sobre la detección de saltos
+
+Para un umbral de 25 m/s, un desplazamiento de 300 m entre dos reportes separados por 10 segundos equivale a 30 m/s. Si entre ambos reportes transcurriesen 20 segundos, obtendríamos 15 m/s. En el primer caso superaríamos el umbral y en el segundo quedaríamos por debajo de él, aun cuando la distancia fuese exactamente la misma. Recordemos que para clasificar el punto intermedio como un salto verificamos también la velocidad con que el camión habría regresado a la trayectoria.
+
+Al disminuir el umbral podríamos excluir desplazamientos de apenas unas decenas de metros entre reportes muy próximos en el tiempo. Al aumentarlo podríamos conservar saltos de mayor magnitud. Para estudiar la sensibilidad del resultado basta modificar la condición en `gps_clean` y reconstruir los modelos que dependen de éste. En este flujo ELT ya disponemos de los reportes originales en la base de datos, de modo que podemos repetir el ejercicio sin extraer ni cargar nuevamente los archivos.
+:::
+
+#### Uniones por rango e índices
+
+El paso siguiente es asignar cada reporte GPS a su ciclo y a su fase. Un reporte pertenece a un ciclo si es del mismo camión y su instante está entre el inicio y el término del ciclo. Es una **unión por rango**: La condición de la unión no es una igualdad de claves, como en las uniones que conocemos, sino una desigualdad. En <strong><font color='darkmagenta'>Pandas</font></strong>, la resolveríamos con `merge_asof()`; en <strong><font color='firebrick'>SQL</font></strong>, basta con escribir la condición en la cláusula `ON`. Comparar instantes escritos como texto es correcto porque ambas tablas usan el mismo formato, `AAAA-MM-DD HH:MM:SS`, en que el orden alfabético coincide con el orden cronológico. Midamos cuánto demora esta unión:
+
+```{python}
+# Escribimos la unión por rango entre ciclos y reportes.
+range_join = """
+SELECT COUNT(*) AS assigned_reports
+FROM cycles AS c
+JOIN gps_clean AS g
+  ON g.machine = c.machine
+ AND g.fix_utc >= c.t_empty_start
+ AND g.fix_utc < c.t_cycle_end
+"""
+
+# Medimos el tiempo de la unión.
+start = time.perf_counter()
+assigned = pd.read_sql_query(range_join, elt_connection)
+print(f"{assigned.loc[0, 'assigned_reports']} reportes en {time.perf_counter() - start:.3f} s")
+```
+
+¿Es mucho o poco? Para saberlo, preguntémosle a la base de datos cómo ejecutó la consulta. La instrucción `EXPLAIN QUERY PLAN`, antepuesta a una consulta, describe el **plan de ejecución**: El orden en que la base de datos recorre las tablas y cómo busca las filas de cada una:
+
+```{python}
+# Consultamos el plan de ejecución de la unión.
+query_plan = pd.read_sql_query("EXPLAIN QUERY PLAN " + range_join, elt_connection)
+for detail_i in query_plan["detail"]:
+    print(detail_i)
+```
+
+Antes de leer el plan, definamos su protagonista. Un **índice** es una estructura auxiliar, guardada junto a una tabla, que mantiene sus filas ordenadas según una o varias columnas, de modo que encontrar las filas con un valor o un rango de valores no exige recorrer la tabla completa. Funciona como el índice alfabético al final de un libro. Ahora sí, el plan tiene dos líneas. La primera dice que la base de datos recorre completa (`SCAN`) la tabla cruda de ciclos, que es la que está detrás de la vista `cycles`. La segunda dice que, para cada ciclo, busca (`SEARCH`) los reportes de su camión en `gps_clean` con un **índice automático**: Un índice que la base de datos construye por su cuenta, al ejecutar la consulta, y descarta al terminar.
+
+La estrategia es buena: Recorrer los 1313 ciclos y, para cada uno, buscar sólo los reportes de su camión entre su inicio y su término es mucho más barato que revisar todos los pares de ciclo y reporte. El problema es que el índice automático se construye de nuevo en cada ejecución, y ordenar 97 mil reportes es casi todo el tiempo que medimos. Si la unión se ejecutará muchas veces, conviene crear un índice permanente sobre `gps_clean`, ordenado por camión y por instante. Lo agregamos como un modelo más, justo después de `gps_clean`, porque al reconstruir esa tabla su índice se borra con ella:
+
+```{python}
+# Definimos el índice de los reportes limpios por camión e instante.
+models["gps_clean_index"] = """
+CREATE INDEX IF NOT EXISTS idx_gps_clean_machine_fix
+ON gps_clean (machine, fix_utc)
+"""
+
+elt_connection.executescript(models["gps_clean_index"])
+
+# Medimos de nuevo el tiempo de la unión y revisamos su plan.
+start = time.perf_counter()
+assigned = pd.read_sql_query(range_join, elt_connection)
+print(f"{assigned.loc[0, 'assigned_reports']} reportes en {time.perf_counter() - start:.3f} s")
+
+query_plan = pd.read_sql_query("EXPLAIN QUERY PLAN " + range_join, elt_connection)
+for detail_i in query_plan["detail"]:
+    print(detail_i)
+```
+
+El resultado es el mismo, pero la consulta es del orden de cien veces más rápida. El plan conserva la estrategia, pero ahora busca en nuestro índice permanente, `idx_gps_clean_machine_fix`, que ya está construido. El índice además es **cubriente** (del inglés *covering index*), porque contiene todas las columnas que la consulta necesita, y la base de datos ni siquiera debe leer la tabla. Con tres días de datos la diferencia se mide en fracciones de segundo, pero con un año de reportes GPS es la diferencia entre una consulta de segundos y una de horas.
+
+::: {.callout-tip}
+## ¿Cuándo crear un índice?
+
+Un índice acelera las búsquedas y las uniones por las columnas que ordena, pero tiene costos: Ocupa espacio y hace más lentas las inserciones, porque cada fila nueva debe ubicarse también en el índice. La regla práctica es crear índices sobre las columnas por las que filtramos o unimos con frecuencia, empezando por la columna que se compara por igualdad, como `machine`, y siguiendo por la que se compara por rango, como `fix_utc`. El plan de ejecución es la herramienta para comprobar si un índice se usa realmente.
+:::
+
+Con el índice en su lugar, definamos el modelo que materializa la asignación. Cada reporte recibe el identificador de su ciclo y una fase, que determinamos con un `CASE` comparando su instante con los límites de cada fase:
+
+```{python}
+# Definimos la tabla de reportes asignados a su ciclo y su fase.
+models["gps_cycle_fixes"] = """
+DROP TABLE IF EXISTS gps_cycle_fixes;
+CREATE TABLE gps_cycle_fixes AS
+SELECT c.cycle_id,
+       g.machine,
+       g.fix_utc,
+       g.x_m,
+       g.y_m,
+       g.z_m,
+       g.speed_ms,
+       CASE
+           WHEN g.fix_utc < c.t_load_start THEN 'Viaje vacío'
+           WHEN g.fix_utc < c.t_full_start THEN 'Carguío'
+           WHEN g.fix_utc < c.t_dump_start THEN 'Viaje cargado'
+           ELSE 'Descarga'
+       END AS phase
+FROM cycles AS c
+JOIN gps_clean AS g
+  ON g.machine = c.machine
+ AND g.fix_utc >= c.t_empty_start
+ AND g.fix_utc < c.t_cycle_end
+"""
+
+elt_connection.executescript(models["gps_cycle_fixes"])
+
+# Resumimos los reportes asignados por fase.
+pd.read_sql_query(
+    """
+    SELECT phase,
+           COUNT(*) AS reports,
+           AVG(speed_ms) AS mean_speed_ms
+    FROM gps_cycle_fixes
+    GROUP BY phase
+    ORDER BY mean_speed_ms
+    """,
+    elt_connection,
+).round(2)
+```
+
+Las velocidades medias por fase confirman que la asignación tiene sentido físico. Durante el carguío y la descarga, el camión está casi detenido, con unos 0.15 m/s, que son en buena parte el ruido del GPS. El viaje vacío, cuesta abajo, es el más rápido, con 6.69 m/s, unos 24 km/h, y el viaje cargado, cuesta arriba, el más lento, con 3.87 m/s, unos 14 km/h, tal como anticipaba la @fig-plano-flota-acarreo. Notemos que no todos los reportes quedaron asignados: Unos 700 caen fuera de cualquier ciclo, antes del primer ciclo de cada camión, después del último o en las pausas entre ciclos. No son errores, y no los perdemos: Siguen en `gps_clean`.
+
+#### El resumen por ciclo
+
+El último modelo construye la tabla que consumirán los análisis: Una fila por ciclo, con sus datos del FMS y tres indicadores calculados con el GPS. El primero es la distancia del viaje cargado. Si el reporte $k$ de un ciclo tiene velocidad $v_{k}$ y ocurre $\Delta t_{k} = t_{k} - t_{k-1}$ segundos después del reporte anterior, la distancia recorrida durante una fase se aproxima sumando velocidad por tiempo sobre los reportes de esa fase:
+
+::: {.eq-scroll}
+$$
+d_{\text{GPS}} \approx \sum_{k \,\in\, \text{fase}} v_{k}\,\Delta t_{k} \tag{9.3}
+$$
+:::
+
+Es la versión discreta de integrar la velocidad en el tiempo, la regla del rectángulo que usa la velocidad al final de cada intervalo, y no necesita raíces cuadradas. Los otros dos indicadores son las velocidades medias del viaje vacío y del viaje cargado. Por último, comparamos la distancia del GPS con la que informa el FMS mediante su cociente:
+
+::: {.eq-scroll}
+$$
+r = \frac{d_{\text{GPS}}}{d_{\text{FMS}}} \tag{9.4}
+$$
+:::
+
+donde $d_{\text{FMS}}$ es la columna `leg_length_m`. Si ambas fuentes describen el mismo viaje, $r$ debería estar cerca de 1. El modelo combina todo lo que hemos visto: Una expresión `WITH` con una función de ventana para los intervalos, una agregación condicional y una unión izquierda con la vista de ciclos:
+
+```{python}
+# Definimos el resumen por ciclo, con los indicadores del GPS.
+models["cycle_summary"] = """
+DROP TABLE IF EXISTS cycle_summary;
+CREATE TABLE cycle_summary AS
+WITH steps AS (
+    SELECT cycle_id,
+           phase,
+           speed_ms,
+           ROUND(
+               (julianday(fix_utc)
+                - julianday(LAG(fix_utc) OVER (PARTITION BY cycle_id ORDER BY fix_utc))) * 86400
+           ) AS dt_s
+    FROM gps_cycle_fixes
+),
+per_cycle AS (
+    SELECT cycle_id,
+           COUNT(*) AS gps_reports,
+           SUM(CASE WHEN phase = 'Viaje cargado' THEN speed_ms * dt_s END) AS gps_loaded_m,
+           AVG(CASE WHEN phase = 'Viaje cargado' THEN speed_ms END) AS loaded_speed_ms,
+           AVG(CASE WHEN phase = 'Viaje vacío' THEN speed_ms END) AS empty_speed_ms
+    FROM steps
+    GROUP BY cycle_id
+)
+SELECT c.*,
+       p.gps_reports,
+       p.gps_loaded_m,
+       p.loaded_speed_ms,
+       p.empty_speed_ms,
+       p.gps_loaded_m / c.leg_length_m AS distance_ratio
+FROM cycles AS c
+LEFT JOIN per_cycle AS p
+  USING (cycle_id)
+"""
+
+```
+
+La expresión `SUM(CASE WHEN phase = 'Viaje cargado' THEN speed_ms * dt_s END)` es una **agregación condicional**: El `CASE` sin `ELSE` entrega `NULL` en las filas de otras fases, y `SUM()` ignora los `NULL`, de modo que sólo suma las del viaje cargado. Es una forma compacta de calcular, en una sola pasada, agregados de distintos subconjuntos, algo que en <strong><font color='darkmagenta'>Pandas</font></strong> haríamos con varias máscaras o con una tabla dinámica. Por su parte, `USING (cycle_id)` es una abreviatura de `ON c.cycle_id = p.cycle_id` cuando la columna se llama igual en ambas tablas, y la unión izquierda garantiza que ningún ciclo desaparezca, aunque no tenga reportes GPS. Construyamos la tabla y revisémosla:
+
+```{python}
+# Construimos el resumen por ciclo.
+elt_connection.executescript(models["cycle_summary"])
+
+# Revisamos el tamaño de la tabla y los indicadores de los primeros ciclos.
+cycle_summary_head = pd.read_sql_query(
+    """
+    SELECT cycle_id, machine, material, leg_length_m,
+           gps_reports, gps_loaded_m, loaded_speed_ms, distance_ratio
+    FROM cycle_summary
+    LIMIT 4
+    """,
+    elt_connection,
+)
+
+print(pd.read_sql_query("SELECT COUNT(*) AS n FROM cycle_summary", elt_connection))
+cycle_summary_head.round(2)
+```
+
+La tabla tiene los 1313 ciclos, y en los primeros la distancia del GPS y la del FMS difieren en menos de un 5%.
+
+#### Todos los modelos en una función
+
+Construimos los modelos uno por uno para entenderlos, pero el flujo debe poder reconstruirlos todos, en orden, con una sola llamada. Como cada modelo borra su objeto antes de crearlo, reconstruirlos es idempotente:
+
+```{python}
+def build_models(connection, models):
+    """
+    Reconstruye, en orden, todos los modelos a partir de las tablas crudas.
+
+    Parámetros:
+    -----------
+    connection : Conexión abierta a la base de datos.
+    models : Diccionario con el nombre y la instrucción SQL de cada modelo, en orden.
+
+    Retorna:
+    --------
+    Una serie con el tiempo de construcción de cada modelo, en segundos.
+    """
+    durations = {}
+    for name_i, sql_i in models.items():
+        start_i = time.perf_counter()
+        connection.executescript(sql_i)
+        durations[name_i] = time.perf_counter() - start_i
+    return pd.Series(durations, name="segundos")
+```
+
+Reconstruyamos todos los modelos:
+
+```{python}
+# Reconstruimos todos los modelos desde las tablas crudas.
+build_models(elt_connection, models).round(3)
+```
+
+Reconstruir todo toma alrededor de un segundo, y la tabla de tiempos muestra cuánto pesa cada paso. Los dos modelos con funciones de ventana sobre los casi 100 mil reportes GPS, `gps_dedup` y `gps_clean`, son los más costosos, como era de esperar. En un almacén de datos de producción, las herramientas de transformación hacen esto mismo a gran escala: Leen los modelos, deducen el orden en que deben ejecutarse a partir de las tablas que cada uno usa y registran cuánto demora cada uno.
+
+### Pruebas de integridad
+
+En el caso 1 verificamos la tabla de salida mediante <strong><font color='darkmagenta'>Pandas</font></strong>. Como en el segundo caso disponemos de las tablas y de las vistas en la base de datos, podemos efectuar las comprobaciones directamente mediante <strong><font color='firebrick'>SQL</font></strong>. Escribiremos cada **prueba de integridad** como una consulta que selecciona los registros que incumplen una condición. Si la consulta retorna cero filas, todos los registros evaluados satisfacen la condición. En caso contrario, podemos examinar directamente las filas que retornó la consulta.
+
+No todas las violaciones son igual de graves. Un ciclo con sus fases en desorden indica un error en los datos o en el flujo, y no deberíamos publicar la tabla hasta entenderlo; un ciclo cuya distancia GPS difiere de la del FMS en un 20% merece una revisión, pero no invalida las demás filas. Por eso cada prueba tendrá una **severidad**: Las pruebas de severidad `"error"` detienen el flujo, y las de severidad `"advertencia"` sólo se informan. Definamos las pruebas:
+
+```{python}
+# Definimos las pruebas de integridad: Cada consulta devuelve las filas que violan una regla.
+integrity_tests = [
+    {
+        "prueba": "Ciclo con identificador repetido",
+        "severidad": "error",
+        "sql": "SELECT cycle_id FROM cycles GROUP BY cycle_id HAVING COUNT(*) > 1",
+    },
+    {
+        "prueba": "Ciclo con un instante ausente",
+        "severidad": "error",
+        "sql": """
+            SELECT cycle_id FROM cycles
+            WHERE t_empty_start IS NULL OR t_load_start IS NULL OR t_full_start IS NULL
+               OR t_dump_start IS NULL OR t_cycle_end IS NULL
+        """,
+    },
+    {
+        "prueba": "Ciclo con fases en desorden",
+        "severidad": "error",
+        "sql": """
+            SELECT cycle_id FROM cycles
+            WHERE NOT (t_empty_start < t_load_start AND t_load_start < t_full_start
+                       AND t_full_start < t_dump_start AND t_dump_start < t_cycle_end)
+        """,
+    },
+    {
+        "prueba": "Ciclos superpuestos del mismo camión",
+        "severidad": "error",
+        "sql": """
+            SELECT cycle_id FROM (
+                SELECT cycle_id,
+                       t_empty_start,
+                       LAG(t_cycle_end) OVER (PARTITION BY machine ORDER BY t_empty_start)
+                           AS previous_end
+                FROM cycles
+            )
+            WHERE t_empty_start < previous_end
+        """,
+    },
+    {
+        "prueba": "Carga útil fuera de 150 a 300 t",
+        "severidad": "error",
+        "sql": "SELECT cycle_id FROM cycles WHERE payload_t NOT BETWEEN 150 AND 300",
+    },
+    {
+        "prueba": "Reporte GPS con clave repetida",
+        "severidad": "error",
+        "sql": """
+            SELECT machine, fix_utc FROM gps_clean
+            GROUP BY machine, fix_utc HAVING COUNT(*) > 1
+        """,
+    },
+    {
+        "prueba": "Ciclo con menos de 5 reportes GPS",
+        "severidad": "error",
+        "sql": """
+            SELECT cycle_id FROM cycle_summary
+            WHERE gps_reports IS NULL OR gps_reports < 5
+        """,
+    },
+    {
+        "prueba": "Llegada a más de 25 m/s tras la limpieza",
+        "severidad": "advertencia",
+        "sql": """
+            WITH steps AS (
+                SELECT ROUND((julianday(fix_utc) - julianday(LAG(fix_utc) OVER w)) * 86400) AS dt_s,
+                       (x_m - LAG(x_m) OVER w) * (x_m - LAG(x_m) OVER w)
+                         + (y_m - LAG(y_m) OVER w) * (y_m - LAG(y_m) OVER w) AS d2
+                FROM gps_clean
+                WINDOW w AS (PARTITION BY machine ORDER BY fix_utc)
+            )
+            SELECT * FROM steps WHERE d2 > (25 * dt_s) * (25 * dt_s)
+        """,
+    },
+    {
+        "prueba": "Distancia GPS y FMS difieren en más de 15%",
+        "severidad": "advertencia",
+        "sql": "SELECT cycle_id FROM cycle_summary WHERE ABS(distance_ratio - 1) > 0.15",
+    },
+]
+```
+
+Cada prueba es un diccionario con su nombre, su severidad y su consulta, y la lista las reúne en el orden en que se ejecutarán. Varias consultas reutilizan herramientas de esta sección: `GROUP BY ... HAVING` para las claves repetidas, `LAG()` para comparar cada ciclo con el anterior del mismo camión, y la misma condición de la ecuación (9.2) para buscar saltos remanentes. El operador `BETWEEN` incluye ambos extremos, como `between()` en <strong><font color='darkmagenta'>Pandas</font></strong>. Escribamos ahora la función que ejecuta las pruebas y la que detiene el flujo cuando falla una prueba de severidad `"error"`:
+
+```{python}
+def run_integrity_tests(connection, tests):
+    """
+    Ejecuta las pruebas de integridad y cuenta las filas que viola cada una.
+
+    Parámetros:
+    -----------
+    connection : Conexión abierta a la base de datos.
+    tests : Lista de pruebas, cada una con su nombre, su severidad y su consulta.
+
+    Retorna:
+    --------
+    Una tabla con el nombre, la severidad, las filas que violan la regla y el resultado
+    de cada prueba.
+    """
+    results = [
+        {
+            "prueba": test_i["prueba"],
+            "severidad": test_i["severidad"],
+            "filas": len(pd.read_sql_query(test_i["sql"], connection)),
+        }
+        for test_i in tests
+    ]
+    return pd.DataFrame(results).assign(aprobada=lambda d: d["filas"].eq(0))
+
+
+def assert_integrity(results):
+    """
+    Detiene el flujo si falla alguna prueba de severidad "error".
+
+    Parámetros:
+    -----------
+    results : Tabla de resultados de run_integrity_tests().
+
+    Retorna:
+    --------
+    La misma tabla, si ninguna prueba de severidad "error" falló.
+    """
+    failed = results.loc[results["severidad"].eq("error") & ~results["aprobada"], "prueba"]
+    if not failed.empty:
+        raise ValueError(f"Fallaron pruebas de integridad: {failed.tolist()}")
+    return results
+```
+
+Ejecutemos las pruebas sobre los modelos recién construidos:
+
+```{python}
+# Ejecutamos las pruebas de integridad.
+integrity_results = run_integrity_tests(elt_connection, integrity_tests)
+integrity_results
+```
+
+Todas las pruebas de severidad `"error"` se aprueban, y las dos advertencias merecen una lectura:
+
+- **Llegadas rápidas remanentes:** Quedan 26 llegadas sobre 25 m/s después de eliminar los saltos aislados. Casi todas ocurren entre reportes separados por uno o dos segundos, en que unas pocas decenas de metros de ruido de posición bastan para producir una velocidad implícita imposible, y algunas corresponden a dos saltos consecutivos, que nuestra regla, pensada para saltos aislados, no detecta. Son pocas y su efecto en los indicadores por ciclo es pequeño, porque la distancia de la ecuación (9.3) usa la velocidad informada, no la posición.
+- **Discrepancias de distancia:** Cinco ciclos tienen una distancia GPS que difiere en más de un 15% de la del FMS. Los estudiaremos en el ejemplo de la próxima sección.
+
+#### El flujo completo
+
+Reunamos las etapas en una sola función: Carga cruda, reconstrucción de los modelos y pruebas de integridad. A diferencia del caso 1, el flujo no necesita decidir qué archivos son nuevos para transformarlos, porque la bitácora ya evita recargar los archivos sin cambios, y los modelos siempre se reconstruyen completos a partir de las tablas crudas:
+
+```{python}
+def run_fleet_pipeline(db_path, landing_dir, models, tests):
+    """
+    Ejecuta el flujo ELT de los datos de acarreo.
+
+    Parámetros:
+    -----------
+    db_path : Ruta de la base de datos.
+    landing_dir : Carpeta con los archivos diarios del FMS.
+    models : Diccionario con los modelos, en orden de construcción.
+    tests : Lista de pruebas de integridad.
+
+    Retorna:
+    --------
+    El estado de la carga de cada archivo y la tabla de resultados de las pruebas.
+    """
+    # Cargamos los archivos crudos nuevos o modificados.
+    statuses = load_landing(db_path, landing_dir)
+
+    # Reconstruimos los modelos y ejecutamos las pruebas.
+    connection = sqlite3.connect(db_path)
+    try:
+        build_models(connection, models)
+        results = assert_integrity(run_integrity_tests(connection, tests))
+    finally:
+        connection.close()
+
+    return statuses, results
+```
+
+Pongámosla a prueba con un error real. Supongamos que el FMS reenvía el archivo de ciclos del 2 de septiembre con una corrección, pero que, por un error en la exportación, en uno de los ciclos quedan intercambiados el inicio del viaje cargado y el de la descarga:
+
+```{python}
+# Intercambiamos dos instantes de un ciclo en el archivo del 2 de septiembre.
+corrected_path = fleet_landing_dir / "cycles_2026-09-02.csv"
+original_cycles_0902 = pd.read_csv(corrected_path, dtype=str)
+
+swapped_cycles = original_cycles_0902.copy()
+swapped_cycles.loc[0, ["t_full_start", "t_dump_start"]] = (
+    original_cycles_0902.loc[0, ["t_dump_start", "t_full_start"]].to_numpy()
+)
+swapped_cycles.to_csv(corrected_path, index=False)
+
+# Ejecutamos el flujo completo.
+try:
+    run_fleet_pipeline(
+        db_path=fleet_db,
+        landing_dir=fleet_landing_dir,
+        models=models,
+        tests=integrity_tests,
+    )
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Notemos que, al modificar el archivo, cambió su huella digital. El flujo volvió a cargar únicamente ese archivo, reconstruyó los modelos y se interrumpió al evaluar la regla indicada en el mensaje. A fin de intercambiar los dos instantes al preparar la prueba utilizamos `to_numpy()`. De haber asignado directamente el DataFrame, <strong><font color='darkmagenta'>Pandas</font></strong> habría alineado las columnas por sus nombres y cada instante habría conservado su posición original. Ejecutemos la consulta de la prueba para identificar el ciclo en que efectuamos el intercambio:
+
+```{python}
+# Buscamos el ciclo que viola la regla de orden de las fases.
+failed_test = next(
+    test_i for test_i in integrity_tests if test_i["prueba"] == "Ciclo con fases en desorden"
+)
+pd.read_sql_query(failed_test["sql"], elt_connection)
+```
+
+Restauramos el archivo original y ejecutamos el flujo una vez más:
+
+```{python}
+# Restauramos el archivo original y ejecutamos el flujo.
+original_cycles_0902.to_csv(corrected_path, index=False)
+
+fleet_statuses, fleet_results = run_fleet_pipeline(
+    db_path=fleet_db,
+    landing_dir=fleet_landing_dir,
+    models=models,
+    tests=integrity_tests,
+)
+fleet_statuses
+```
+
+El archivo restaurado vuelve a tener la huella original, distinta de la que quedó registrada en la bitácora con la versión corregida, así que el flujo lo recarga, y las demás exportaciones se omiten. Con los datos restaurados, todas las pruebas de severidad `"error"` vuelven a aprobarse.
+
+### Uso de las tablas transformadas
+
+Con las pruebas aprobadas, las tablas transformadas están listas para el análisis. Aquí vuelve <strong><font color='darkmagenta'>Pandas</font></strong>: Leemos sólo la tabla que necesitamos, ya combinada y resumida, con `read_sql_query()`.
+
+**Ejemplo 9.2 – Conciliación entre el FMS y el GPS:** El FMS informa la distancia de cada viaje cargado, `leg_length_m`, normalmente a partir de la ruta asignada al camión. El GPS mide, de forma independiente, la distancia que el camión realmente recorrió. ¿Coinciden ambas fuentes? Una **conciliación** entre dos fuentes que miden lo mismo es una de las pruebas de calidad más poderosas que existen, porque es muy improbable que ambas fallen de la misma manera. Leamos el resumen por ciclo y calculemos la diferencia relativa:
+
+```{python}
+# Leemos el resumen por ciclo y calculamos la diferencia relativa de distancias.
+reconciliation = (
+    pd.read_sql_query(
+        """
+        SELECT cycle_id, machine, material, t_empty_start,
+               leg_length_m, gps_loaded_m, loaded_travel_min, distance_ratio
+        FROM cycle_summary
+        ORDER BY cycle_id
+        """,
+        elt_connection,
+        parse_dates={"t_empty_start": {"utc": True}},
+    )
+    .assign(relative_difference=lambda d: d["distance_ratio"] - 1)
+)
+
+reconciliation["distance_ratio"].describe().round(3)
+```
+
+El argumento `parse_dates` de `read_sql_query()` convierte las columnas de texto en fechas al leerlas; con `{"utc": True}`, las interpreta en UTC. El cociente de la ecuación (9.4) tiene una mediana de 1.02, con la mitad central de los ciclos entre 1.00 y 1.04: El GPS mide, sistemáticamente, alrededor de un 2% más que el FMS. Grafiquemos ambas distancias y la distribución del cociente:
+
+```{python}
+#| label: fig-conciliacion-fms-gps
+#| fig-cap: "Conciliación entre la distancia del viaje cargado informada por el FMS y la medida por el GPS en 1313 ciclos. A la izquierda, ambas distancias, con la línea de igualdad en gris; a la derecha, la distribución de su cociente, con los límites de ±15% en rojo."
+fig, axes = plt.subplots(
+    ncols=2,
+    figsize=(9, 4),
+    layout="constrained",
+)
+
+reconciliation.plot(
+    kind="scatter",
+    x="leg_length_m",
+    y="gps_loaded_m",
+    s=8,
+    alpha=0.5,
+    color="C0",
+    ax=axes[0],
+)
+axes[0].axline(
+    (1000, 1000),
+    slope=1,
+    color="gray",
+    linestyle="--",
+)
+axes[0].set_xlabel("Distancia FMS [m]")
+axes[0].set_ylabel("Distancia GPS [m]")
+axes[0].set_title(
+    "Distancias del viaje cargado",
+    loc="left",
+    fontweight="bold",
+)
+
+reconciliation["distance_ratio"].plot(
+    kind="hist",
+    bins=40,
+    ax=axes[1],
+)
+for limit_i in [0.85, 1.15]:
+    axes[1].axvline(
+        limit_i,
+        color="firebrick",
+        linestyle="--",
+    )
+axes[1].set_xlabel("Cociente GPS / FMS")
+axes[1].set_ylabel("Ciclos")
+axes[1].set_title(
+    "Cociente de distancias",
+    loc="left",
+    fontweight="bold",
+)
+
+plt.show()
+```
+
+El panel izquierdo muestra que ambas fuentes coinciden muy bien a lo largo de todo el rango de distancias, desde viajes de unos 1100 m hasta otros de más de 3000 m, y que la nube queda levemente sobre la línea de igualdad. El sesgo de 2% tiene una explicación plausible en la propia ecuación (9.3): El GPS nunca informa velocidades negativas, de modo que el ruido de la velocidad suma distancia, pero nunca la resta, y las maniobras dentro del destino también agregan algunos metros que la ruta del FMS no considera. Veamos los ciclos que superan la advertencia:
+
+```{python}
+# Seleccionamos los ciclos cuya diferencia supera el 15%.
+(
+    reconciliation
+    .loc[reconciliation["relative_difference"].abs() > 0.15]
+    .round(
+        {
+            "gps_loaded_m": 1,
+            "loaded_travel_min": 2,
+            "distance_ratio": 2,
+            "relative_difference": 2,
+        }
+    )
+)
+```
+
+Los cinco ciclos tienen una distancia GPS mayor que la del FMS, pero no todos son igual de llamativos. Cuatro apenas superan el límite, con diferencias de 15% y 16%, en el borde derecho del histograma. El único claramente anómalo es el ciclo 817, con una diferencia de 30%. Además, cuatro de los cinco corresponden a los viajes más cortos de la flota, de unos 1140 m según el FMS, recorridos en unos 3.6 minutos. Que la duración del viaje cargado sea normal para esa ruta sugiere que el camión no se desvió durante varios minutos; una diferencia de 200 a 300 m en un viaje corto puede deberse a unas pocas velocidades ruidosas o a una maniobra adicional en el destino. Ahora bien, los datos no permiten distinguir entre esas explicaciones y una ruta realmente distinta de la asignada. Para hacerlo necesitaríamos comparar la trayectoria de esos ciclos, en `gps_cycle_fixes`, con la de otros ciclos al mismo destino, o consultar con despacho si hubo un desvío. Eso es lo que hace valiosa la advertencia: No corrige nada por su cuenta, pero señala exactamente qué cinco viajes, entre más de mil, merecen esa revisión. ◼︎
+
+Antes de terminar el caso, cerramos la conexión que usamos durante las transformaciones:
+
+```{python}
+# Cerramos la conexión de las transformaciones.
+elt_connection.close()
+```
+
+## ETL versus ELT
+
+Con los dos casos construidos, podemos comparar los patrones con algo más que definiciones. La @tbl-etl-versus-elt resume sus diferencias, tal como aparecieron en nuestros casos:
+
+| Aspecto | ETL (caso 1, molino SAG) | ELT (caso 2, flota de acarreo) |
+|---|---|---|
+| Dónde ocurre la transformación | En un proceso intermedio, con funciones de <strong><font color='darkmagenta'>Pandas</font></strong> encadenadas con `pipe()` | Dentro de la base de datos, con modelos escritos en <strong><font color='firebrick'>SQL</font></strong> |
+| Qué guarda el destino | Sólo la tabla consolidada; los archivos crudos quedan en la zona de aterrizaje | Las tablas crudas, sin transformar, y todos los modelos construidos a partir de ellas |
+| Cómo se cambia una regla | Se edita la función y se reprocesan los archivos desde la zona de aterrizaje | Se edita el modelo y se reconstruyen los modelos, sin volver a extraer ni cargar |
+| Unidad de reproceso | El archivo mensual, que alimenta una partición | El archivo diario en la carga; los modelos se reconstruyen completos |
+| Transformaciones entre archivos | Difíciles: Cada ejecución sólo ve los archivos nuevos | Naturales: La base de datos ve todos los días a la vez |
+| Validación | Comprobaciones en <strong><font color='darkmagenta'>Pandas</font></strong> antes de cargar | Pruebas de integridad en <strong><font color='firebrick'>SQL</font></strong> después de transformar |
+| Volumen que conviene | Moderado: La transformación debe caber en la memoria del proceso | Grande: La base de datos filtra y agrega sin cargar todo en memoria |
+| Exposición de datos sensibles | Menor: Lo que no se carga no queda en el destino | Mayor: Los datos crudos quedan completos en el destino y deben protegerse |
+
+: Comparación entre los dos patrones de flujo de datos, a partir de los dos casos de esta entrada. {#tbl-etl-versus-elt}
+
+La tabla no declara un ganador, y no debería. El patrón ETL sigue siendo la opción natural cuando las transformaciones son complejas y conviene escribirlas en un lenguaje general como <strong><font color='firebrick'>Python</font></strong>, cuando el volumen cabe sin problemas en la memoria de un proceso, como el de nuestro molino, o cuando hay datos que no deben llegar crudos al destino, por ejemplo información personal de los operadores. El patrón ELT brilla cuando el volumen es grande, cuando las transformaciones combinan muchas fuentes o muchos períodos, y cuando las reglas cambian con frecuencia, como el umbral de los saltos del GPS.
+
+Notemos que en el caso 2 utilizamos <strong><font color='darkmagenta'>Pandas</font></strong> para cargar los archivos crudos y analizar la tabla resultante, mientras que en el caso 1 podríamos continuar transformando en <strong><font color='firebrick'>SQL</font></strong> los registros horarios que cargamos en <strong><font color='dodgerblue'>SQLite</font></strong>. En una misma operación podemos combinar ambos procedimientos. Por ejemplo, podríamos cargar los datos crudos, preparar mediante <strong><font color='firebrick'>SQL</font></strong> las tablas que consultan distintas áreas y utilizar <strong><font color='firebrick'>Python</font></strong> para interpolar una señal o ajustar un modelo. En ambos casos nos interesa poder reproducir el cálculo, identificar las fuentes utilizadas, verificar los contratos de datos y detener la carga ante una inconsistencia que invalide el resultado. En la @tbl-principios-flujo discutimos también cómo incorporar las modificaciones de forma incremental e idempotente.
+
+Antes de terminar, limpiemos la carpeta temporal en que simulamos el servidor de archivos y las bases de datos:
+
+```{python}
+# Borramos la carpeta temporal con todos los archivos del flujo.
+shutil.rmtree(workspace)
+print(workspace.exists())
+```
+
+## Comentarios finales
+
+Volvamos a la corrección del archivo de marzo. En el flujo ETL del molino SAG utilizamos la huella digital de cada exportación mensual para identificar los archivos modificados. Aplicamos el contrato de datos, encadenamos las transformaciones mediante `pipe()`, registramos sus resultados en una bitácora y verificamos la tabla horaria antes de cargarla en Parquet y en <strong><font color='dodgerblue'>SQLite</font></strong>. Al definir el mes conforme a la hora local pudimos reemplazar los registros correspondientes a la exportación corregida, aun cuando las últimas mediciones de marzo correspondiesen a abril en UTC.
+
+En el flujo ELT de la flota de camiones conservamos en la base de datos los registros crudos del FMS y del GPS. Construimos las tablas de análisis mediante vistas, funciones de ventana y uniones por rango, revisamos el uso de índices y efectuamos las pruebas de integridad mediante <strong><font color='firebrick'>SQL</font></strong>. Al conciliar las distancias de los viajes cargados pudimos identificar discrepancias que difícilmente habríamos advertido examinando cada fuente por separado.
+
+Conviene distinguir dos propiedades de las cargas que implementamos. Al procesar únicamente los archivos nuevos o modificados efectuamos una carga incremental. Al verificar que una segunda ejecución con los mismos archivos conserva el contenido de la tabla de destino comprobamos su idempotencia para los casos ensayados. El reemplazo del mes completo es una forma de obtener esta última propiedad. También podríamos insertar únicamente las claves nuevas y actualizar los valores correspondientes a las claves existentes. Si en el archivo corregido se hubiese eliminado una medición, tendríamos que determinar, además, cómo identificar y retirar el registro que dejó de figurar en la fuente.
+
+En el ejemplo de `to_parquet()` vimos qué ocurre cuando cada ejecución escribe un archivo adicional en una misma partición. Aun utilizando exactamente los mismos parámetros de escritura, al leer la carpeta completa obtuvimos registros repetidos. Por otra parte, al reemplazar una partición debemos disponer de todos los registros que le corresponden y prever cómo recuperar su contenido si se interrumpe la escritura.
+
+Ejecutamos ambos flujos en un *notebook*, utilizando una carpeta temporal y una base de datos local. Para programar su ejecución periódica, registrar las fallas y reintentar las tareas que se interrumpan podemos utilizar un orquestador y disponer las tablas en una base de datos compartida.
+
+Nos queda pendiente revisar qué ocurre con los valores de las señales una vez satisfecho el contrato de datos. Por ejemplo, si reemplazamos las mediciones fuera de rango por `NaN`, podríamos terminar con un mes completo sin registros válidos de una variable. Inversamente, un transmisor podría repetir durante semanas una misma lectura admisible o presentar una deriva gradual sin que se alterasen el tipo de dato, las claves ni el orden de la tabla. En la [próxima entrada, dedicada al control de calidad de datos](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/control-de-calidad-de-datos/), retomaremos las señales del molino SAG a fin de medir su cobertura, definir los umbrales de los criterios de calidad y resumir sus resultados mediante un puntaje por señal.
