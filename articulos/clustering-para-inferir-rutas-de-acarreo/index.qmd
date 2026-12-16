@@ -31,7 +31,9 @@ format:
 ::: {.callout-note}
 ## Idea central
 
-Una mina a cielo abierto cambia de forma todas las semanas, y con ella cambian sus caminos. El mapa que reposa en la oficina de planificación suele ir un paso atrás de lo que realmente recorren los camiones. Sin embargo, la flota de acarreo deja un registro continuo de su paso: Una posición GPS cada pocos segundos. En este artículo usaremos ese rastro para inferir la red vial completa, separando tres preguntas que conviene no mezclar: Por dónde circulan los camiones (lo que usualmente guarda relación con conceptos típicos en análisis de datos como densidad y *clustering*), dónde trabajan (envolventes convexas de las áreas de carga y descarga) y qué caminos conectan cada frente con cada destino (agrupamiento de viajes completos). El resultado es un mapa útil y, al mismo tiempo, honesto sobre lo que un GPS de baja precisión puede y no puede decirnos.
+Supongamos que disponemos de las coordenadas de un camión cada 20 segundos y que sabemos en qué frente se cargó y en qué chancador descargó. Si entre ambos puntos hay dos caminos, ¿cómo determinamos por cuál de ellos circuló el camión? ¿Y si, además, desconocemos el trazado de ambos caminos?
+
+En este artículo utilizaremos los registros de posición y los ciclos de acarreo de ocho camiones para reconstruir los caminos por los que circularon durante tres días. Estudiaremos por separado la distribución espacial de las posiciones, las áreas en que los camiones se detuvieron a cargar y descargar y las trayectorias que describieron al viajar cargados. Para ello, utilizaremos dos algoritmos de *clustering*, DBSCAN y HDBSCAN, y algunos resultados de geometría computacional.
 :::
 
 ::: {.callout-tip}
@@ -40,17 +42,21 @@ Una mina a cielo abierto cambia de forma todas las semanas, y con ella cambian s
 Se recomienda reservar entre 3 y 5 horas para ejecutar el código y probar variaciones. Desarrollaremos los conceptos de geometría y de *clustering* a medida que aparezcan; para seguir la implementación, se asume familiaridad con funciones, arreglos de <strong><font color="darkmagenta">Numpy</font></strong> y tablas de <strong><font color="darkmagenta">Pandas</font></strong>. Si quieres reforzar la idea de agrupar observaciones por proximidad, puedes repasar la [clase de k-medias](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/) y el [índice de modelos de clustering](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/), donde se ubica el agrupamiento basado en densidad que aquí usaremos de forma aplicada.
 :::
 
-## Un mapa que nadie dibujó
+## ¿Qué camino siguió el camión?
 
-Pidamos a cualquier ingeniero de planificación el plano de caminos de una mina y probablemente nos entregará un archivo limpio: Líneas rectas, curvas suaves, rampas con pendiente de diseño y accesos numerados. Pidamos ahora a un operador de camión que describa por dónde circula realmente y nos hablará de un atajo que se abrió el martes, de una rampa que se cerró porque la pala avanzó, de un desvío por una zona húmeda y de una intersección donde todos reducen la velocidad aunque el plano no lo indique. Ambos tienen razón. Son mapas de cosas distintas: El primero describe lo que se diseñó; el segundo, lo que ocurre.
+Supongamos que, al revisar los ciclos de acarreo de un turno, encontramos dos viajes de un mismo camión desde el mismo frente de carga hasta el chancador. En el segundo viaje, el camión demoró dos minutos más que en el primero. ¿Podemos concluir que en el segundo viaje circuló a menor velocidad?
 
-La diferencia no es una curiosidad. En una mina a cielo abierto, los bancos se profundizan, los frentes de carga se desplazan, los botaderos crecen y los accesos se rehacen con una frecuencia que ningún levantamiento topográfico puede seguir semana a semana. El acarreo, es decir, el transporte del material desde los frentes hasta el chancador o los botaderos, concentra una parte sustancial del costo operacional y de la energía consumida por la operación, por lo que conocer con precisión **cuánto recorre cada camión, por dónde y a qué velocidad** es una condición para planificar, simular y mejorar el sistema.
+Para efectuar esta comparación tendríamos que conocer, a lo menos, la distancia que recorrió en cada viaje. Si entre ambos viajes se habilitó un desvío, bien podría haber circulado a la misma velocidad media y haber demorado más. A una velocidad media de 18 km/h, por ejemplo, los dos minutos adicionales corresponden a un aumento de 600 m en la distancia recorrida.
 
-Aquí aparece una oportunidad. Toda flota moderna reporta continuamente su posición a un sistema central. Esos reportes se almacenan, casi siempre, para fines de despacho y auditoría, y rara vez se explotan como lo que también son: Una fotografía estadística de la red vial. Si miles de camiones pasan una y otra vez por los mismos corredores, la **densidad** de posiciones debería delatarlos. Formulado como problema de datos:
+Ahora bien, al avanzar una pala cambia la ubicación del punto de carga y, con ella, la longitud del acceso al frente. Algo similar ocurre al avanzar la descarga en un botadero. Si utilizamos el mismo plano para calcular las distancias de acarreo de todo un mes, ¿a qué viajes corresponderá la distancia que calculemos?
+
+Aprovechemos que, además de registrar los instantes de inicio y término de cada fase del ciclo, el sistema de gestión de flota registra la posición de los camiones. Planteemos el problema en los siguientes términos:
 
 > Dado un historial de posiciones GPS de baja precisión de una flota de camiones, inferir la geometría de los caminos, las áreas donde se carga y se descarga, las rutas que conectan cada par de frente y destino, y la velocidad con que se recorre cada tramo.
 
-El problema es más delicado de lo que parece. Los reportes llegan cada 20 s, un intervalo en el que un camión vacío puede avanzar más de 200 m. Cada reporte puede estar desplazado varios metros, y más aún en el fondo del rajo. Los caminos se cruzan, se bifurcan y se recorren en dos sentidos. Y la mayor parte de los reportes corresponde a camiones detenidos en colas, frentes y botaderos, no a camiones circulando. Resolverlo exige combinar tres herramientas que rara vez aparecen juntas: Limpieza cinemática de trayectorias, agrupamiento por densidad y geometría computacional.
+Consideremos un camión que circula a 36 km/h, es decir, a 10 m/s. Durante los 20 s que transcurren entre dos reportes consecutivos, recorre 200 m. Si en esos 200 m el camino describe una curva, al unir ambas posiciones mediante un segmento de recta subestimaremos la distancia recorrida, aun cuando conozcamos exactamente las coordenadas de sus extremos.
+
+¿Cómo podríamos aprovechar las posiciones de los demás camiones que recorrieron la misma curva? Observemos que, para ello, tendremos que identificar primero cuáles de esos camiones circularon por el mismo camino.
 
 ::: {.callout-important}
 ## ¿Qué representa este ejercicio?
@@ -116,7 +122,9 @@ Un camión repite un patrón que llamamos **ciclo de acarreo**. Sus fases, que r
 | Viaje cargado | Sube por la rampa hacia el chancador o el botadero. | 8 a 20 km/h cuesta arriba. | Trayectoria lenta, que domina el tiempo del ciclo. |
 | Cola y descarga | Espera, retrocede y descarga. | Cercana a 0 km/h. | Nube densa en el chancador, o una franja sobre la cresta del botadero. |
 
-Dos observaciones físicas nos acompañarán. La primera es que **el camión cargado sube lento y el vacío baja rápido**: Un camión de 200 t con motor de potencia acotada no puede mantener más que unos pocos metros por segundo en una rampa de 8% a 10%, y un camión vacío que desciende debe frenar con retardadores. La segunda es que **la mayor parte del tiempo del ciclo no está en movimiento libre**: Una fracción importante transcurre en colas y maniobras. Un mapa de caminos que ignore esto confundirá "donde hay mucho GPS" con "donde hay camino".
+Si un camión demora cinco minutos en una cola y registra su posición cada 20 s, dispondremos de unas 15 observaciones en las proximidades de un mismo punto. En los mismos cinco minutos, a 36 km/h, obtendremos aproximadamente el mismo número de observaciones distribuidas a lo largo de 3 km. ¿Qué estaríamos midiendo si contásemos los reportes por unidad de superficie?
+
+Aun sin detenciones, un mismo camión puede dejar más reportes al subir cargado por una rampa que al bajar vacío por ella. Para estimar el número de pasadas nos interesará, entonces, considerar la distancia recorrida entre reportes sucesivos.
 
 Una última precisión geométrica. Los camiones circulan por un carril, con otro sentido de circulación en el carril contiguo (por la derecha en la mayoría de los países, aunque algunas minas operan por la izquierda). Como regla de diseño muy usada, un camino de doble vía mide del orden de tres veces y media el ancho del camión (véase el tratamiento de caminos de acarreo en Hustrulid et al., 2013), es decir, alrededor de 25 a 35 m para los equipos más grandes. Para nuestro problema, esto significa que **un camino no es una línea sino una banda con dos carriles**, y que dos reportes de sentidos opuestos sobre la misma ruta pueden estar separados por varios metros aun sin ningún error del GPS.
 
@@ -156,7 +164,7 @@ Para este artículo bastan las dos primeras, que corresponden a los archivos <st
 ::: {.callout-warning}
 ## Un FMS no es un sistema topográfico
 
-Un FMS está diseñado para despachar camiones, no para medir terreno. Sus coordenadas verticales, en particular, son mucho menos confiables que las horizontales, y sus "ubicaciones" son zonas operativas, no polígonos topográficos. Todo lo que inferimos aquí tiene la precisión de un receptor de navegación montado en un vehículo en movimiento. Sirve para describir cómo circula la flota; no reemplaza un levantamiento.
+Cuando el FMS registra que un camión llegó al chancador, podemos utilizar la hora de llegada para calcular la duración del viaje. Si queremos determinar la pendiente del acceso al chancador, en cambio, necesitamos conocer la diferencia de cota entre dos puntos de dicho acceso y la distancia horizontal que los separa. Al calcular esa diferencia intervienen los errores de ambas cotas. De ahí el interés de estudiar la precisión de las coordenadas que entrega el receptor instalado en el camión.
 :::
 
 ### De dónde viene el error de un GPS minero
@@ -176,7 +184,7 @@ donde $\mathbf{p}(t_{k})\in\mathbb{R}^{3}$ es la posición real del camión en e
 
 ## Ventajas y riesgos de inferir un mapa solo con GPS
 
-Antes de escribir código conviene ordenar qué ganamos y qué arriesgamos al derivar un mapa de caminos únicamente desde posiciones de camiones. La @tbl-ventajas-riesgos resume ambos lados.
+En la @tbl-ventajas-riesgos comparamos los antecedentes que podemos obtener de los registros de posición con los que tendríamos que obtener de otras fuentes:
 
 : Ventajas y riesgos de inferir la red vial solamente con el GPS de la flota {#tbl-ventajas-riesgos}
 
@@ -190,7 +198,7 @@ Antes de escribir código conviene ordenar qué ganamos y qué arriesgamos al de
 | Geometría | Puede capturar bifurcaciones y variantes que el plano no registra. | Cruces a distinta cota se confunden en dos dimensiones; un cruce real y un desvío ocasional son difíciles de separar. |
 | Alcance | Cubre todo el rajo por donde pasa la flota. | No incluye caminos de servicio recorridos por otros vehículos, ni distingue si un camino está autorizado. |
 
-Hay una asimetría de fondo que conviene tener presente desde el principio. Los errores de un mapa inferido **no son simétricos**: Es más probable que perdamos un camino poco usado que inventemos uno, y es más probable que desplacemos una curva que que la borremos. Esas asimetrías dependen de decisiones como el umbral de tráfico, el radio de vecindad o el intervalo entre reportes. Por eso, más adelante, no sólo evaluaremos el mapa que obtenemos sino también cuánto cambia cuando movemos esas decisiones.
+Supongamos que un camión ingresa al taller una sola vez durante el período que estamos analizando. Si para identificar un camino exigimos varias pasadas por cada uno de sus tramos, ¿qué ocurrirá con el acceso al taller? Más adelante variaremos el radio de la vecindad y el número mínimo de pasadas y calcularemos por separado qué fracción del tráfico conservamos y qué fracción de este acceso logramos identificar.
 
 ::: {.callout-warning}
 ## Un mapa inferido no es un mapa autorizado
@@ -202,7 +210,7 @@ Que los camiones hayan pasado por un lugar no significa que sea un camino permit
 
 ### Una mina ficticia con una red oculta
 
-Para poder evaluar cuán bien reconstruimos una red vial, necesitamos conocer la red verdadera. Con datos reales eso casi nunca es posible, así que construiremos un simulador. La idea es sencilla: Definimos una red de caminos en tres dimensiones, hacemos circular camiones por ella con una dinámica razonable, les agregamos los errores de un GPS minero y guardamos solamente lo que un FMS guardaría. La red verdadera queda en un archivo aparte, que no tocaremos hasta la sección de validación.
+Para cuantificar el error que cometemos al reconstruir un camino necesitamos conocer su trazado. Con este objeto, definiremos una red de caminos en tres dimensiones y simularemos el movimiento de los camiones sobre ella. A las posiciones calculadas les agregaremos los errores de medición y, posteriormente, generaremos las tablas de posiciones y ciclos de acarreo. Conservaremos por separado los vértices de los caminos y la ruta que le asignamos a cada viaje, de modo de poder comparar ambos antecedentes con los resultados de la inferencia.
 
 La mina ficticia tiene cuatro frentes de carga a distintas cotas, un chancador primario en el borde del rajo, un botadero de estéril y un taller de mantenimiento. Los frentes se conectan con el borde mediante una rampa principal que sube desde unos 130 m hasta unos 330 m de cota, con una pendiente media cercana a 8% y tramos de hasta 10%. Algunas conexiones admiten dos rutas alternativas: Un desvío más directo, que los camiones usan una parte del tiempo, y la rampa principal. La @tbl-nodos-red resume los nodos principales.
 
@@ -1094,7 +1102,9 @@ Los archivos quedan disponibles para su descarga directa:
 ::: {.callout-important}
 ## Cómo leer el resto del artículo
 
-A partir de aquí actuaremos como un analista que recibe los dos primeros archivos y no conoce la red. Los dos archivos de verdad oculta sólo se abrirán cuando ya tengamos un mapa inferido. Esa disciplina es lo que da sentido a la validación: Los parámetros que elijamos antes de mirar la verdad son, por construcción, los que podríamos haber elegido en una operación real.
+Para reconstruir los caminos utilizaremos las posiciones y los ciclos de acarreo. Para evaluar el resultado dispondremos, además, de dos antecedentes que conocemos por haber efectuado la simulación. Compararemos los grupos de viajes con las rutas asignadas a cada ciclo y el eje de cada camino con los vértices de la red original.
+
+Al escoger los umbrales de histéresis probamos distintas combinaciones sobre esta misma red. Por consiguiente, la comparación nos permitirá cuantificar el error del ajuste en esta mina simulada. Para estimar el error que obtendríamos en otra mina tendríamos que mantener fijos los parámetros y repetir el análisis sobre una red independiente.
 :::
 
 ## Exploración de las posiciones crudas
@@ -1914,7 +1924,7 @@ El embebido anterior es una versión simplificada de la distancia entre segmento
 
 Con 270 mil muestras y 5 dimensiones, un DBSCAN directo funcionaría, pero el costo crecería con cada día adicional de datos. Para evitarlo agregamos las muestras en **voxeles**, que son celdas en el espacio de posición y dirección: Un voxel agrupa las muestras con el mismo índice $(i_{x},i_{y},i_{z},i_{\theta})$, donde $i_{x}$ e $i_{y}$ discretizan la posición horizontal en celdas de 5 m, $i_{z}$ discretiza la cota en celdas de 6 m (menores que la altura de un banco) e $i_{\theta}$ discretiza el ángulo doble en 12 sectores.
 
-La clave es contar bien. Cada muestra representa 20 m de camino; un voxel de lado $\ell=5$ m recibe, en promedio, una muestra de cada cuatro pasadas, pues un camión lo cruza en 5 m de los 20 que separan sus muestras. Si asignamos a cada muestra el peso
+Supongamos que remuestreamos una trayectoria cada 20 m y que, en cada pasada, el camión recorre 5 m en el interior de un voxel de lado $\ell=5$ m. Si el primer punto de muestreo se distribuye uniformemente a lo largo de los primeros 20 m de la trayectoria, la probabilidad de que una muestra quede dentro del voxel es de 5/20. En promedio, obtendremos una muestra cada cuatro pasadas. Si asignamos a cada muestra el peso
 
 ::: {.eq-scroll}
 $$
@@ -2847,7 +2857,7 @@ fig.update_layout(margin=dict(l=130, r=30, t=90, b=60))
 show_plotly(fig)
 ```
 
-Conviene resumir lo aprendido con una regla práctica. **Las envolventes convexas sirven para áreas compactas** (frentes, zonas de descarga, talleres) **y no sirven para corredores**. Para un camino, cualquier forma que no preserve su largo y su curvatura destruye lo que se quiere describir. Por eso, para la red vial usaremos otra técnica, el esqueleto morfológico, y reservaremos las envolventes para los nodos de la red.
+Volvamos al camino en L. Dos puntos ubicados sobre ramales distintos pertenecen a la envolvente convexa y, por definición, también pertenece a ella el segmento de recta que los une. El camión, en cambio, tiene que recorrer ambos ramales hasta completar el viraje. De ahí que, para estimar la distancia de acarreo, nos interese conservar el trazado del eje del camino. Obtendremos dicho eje mediante el adelgazamiento de la máscara vial y utilizaremos las envolventes convexas para delimitar las áreas de trabajo.
 
 ### Las envolventes como geocercas
 
@@ -3226,13 +3236,15 @@ fig.update_layout(
 show_plotly(fig)
 ```
 
-A simple vista, la red se parece a una mina: Una columna vertebral que sube desde el fondo, ramales que llegan a cuatro frentes, una bifurcación hacia el chancador y otra hacia el botadero. Sin la verdad oculta no podemos juzgar más. Dos observaciones, sin embargo, conviene guardar para la validación. La primera es que el esqueleto muestra dos intersecciones muy cercanas entre sí, cerca del borde del rajo, donde se unen varios caminos. La segunda es que esperaríamos un extremo de camino en cada una de las siete áreas de trabajo que detectamos con los reportes detenidos (cuatro frentes, dos destinos y un taller), y encontramos sólo seis. Volveremos a ambas.
+Identifiquemos en la figura los ramales que conducen a los cuatro frentes, al chancador y al botadero. Recordemos que, al agrupar las posiciones de los camiones detenidos, identificamos además el taller. Si a cada una de estas siete áreas le correspondiese un extremo del esqueleto, ¿por qué obtuvimos sólo seis?
+
+Observemos también las dos intersecciones próximas al borde del rajo. Al superponer el esqueleto a la red que utilizamos en la simulación podremos verificar si en ese sector efectivamente se intersectan los caminos en dos puntos distintos.
 
 ## Rutas entre frentes y destinos
 
 ### Por qué una máscara no basta
 
-La red vial responde a "por dónde circulan los camiones", pero no a "por dónde viaja un camión que sale de este frente y va a este destino". Esta segunda pregunta importa: Un par frente-destino puede admitir dos rutas con distinta distancia, distinta pendiente y distinto tiempo de viaje. Dos rutas que comparten un tramo y se separan en una bifurcación no se distinguen en una máscara, porque la máscara no recuerda a qué viaje pertenece cada voxel.
+Consideremos dos viajes desde un mismo frente hasta el chancador. Hasta la bifurcación, ambos camiones recorren los mismos voxeles. A partir de ella, cada uno circula por un ramal distinto. Al sumar las pasadas por voxel conservamos el tráfico de ambos ramales, pero perdemos la asociación entre cada pasada y el viaje al que pertenece. Para recuperar las rutas, volvamos a las trayectorias de los viajes cargados y comparémoslas entre sí.
 
 Para separarlas pasamos de reportes a **viajes completos**. Un viaje cargado es la secuencia de reportes de un ciclo en fase de viaje cargado, desde el frente hasta el destino. Con ellos resolvemos el problema en tres pasos:
 
@@ -3513,7 +3525,9 @@ La flota usa diez rutas, ocho de ellas en cuatro pares con dos alternativas. Las
 
 ### Comparación con las rutas verdaderas
 
-Un FMS real no entrega la ruta verdadera, pero nuestro simulador sí. La comparamos con el **índice de Rand ajustado** (ARI; Hubert y Arabie, 1985), una medida de la concordancia entre dos particiones: Vale 1 cuando coinciden exactamente y alrededor de 0 cuando la concordancia no supera la esperable por azar. Sólo tiene sentido en pares con más de una ruta verdadera; en pares con una sola ruta, lo relevante es que no se produzca ruido.
+Como conocemos la ruta que le asignamos a cada viaje al simularlo, podemos comparar dos particiones de los viajes de un mismo par frente-destino. ¿Qué ocurriría si a la ruta que denominamos 1 al simular le hubiésemos asignado la etiqueta 2 al agrupar, y viceversa? Ambos grupos seguirían constituidos por los mismos viajes.
+
+Utilizaremos el **índice de Rand ajustado** (ARI, del inglés *adjusted Rand index*, Hubert y Arabie, 1985), que permite efectuar esta comparación independientemente de la numeración de los grupos. Su valor es 1 cuando ambas particiones coinciden y su valor esperado es 0 al asignar los viajes al azar conservando los tamaños de los grupos. En los pares con una sola ruta revisaremos cuántos grupos obtuvimos y qué fracción de los viajes quedó clasificada como ruido:
 
 ```{python}
 #| label: rutas-rutas-validacion
@@ -3567,7 +3581,9 @@ ari_table = pd.DataFrame(ari_rows)
 ari_table
 ```
 
-En los cuatro pares con dos rutas, HDBSCAN recupera la partición exacta (ARI de 1.0, sin viajes etiquetados como ruido). En los dos pares con una sola ruta verdadera, encuentra una sola ruta, con 8% y 4% de ruido. Ese ruido es una advertencia: Un par con una ruta compacta y mucho ruido de medición, como el del frente 4, no tiene la estructura de densidad que HDBSCAN espera, y el algoritmo tiende a declarar ruido a una fracción de los viajes. Con parámetros por defecto, el ruido llegó a ser del 93% en uno de estos pares; fue necesario ajustar `min_samples` y `cluster_selection_epsilon` para estabilizarlo. En una aplicación real, **un par con ruido alto no debe interpretarse como "sin ruta" sino como "ruta difusa"**, y conviene revisar sus viajes uno a uno.
+En los cuatro pares con dos rutas obtuvimos un ARI de 1.0 y ningún viaje quedó clasificado como ruido. Para los dos pares restantes obtuvimos un grupo por par y quedaron fuera de dichos grupos, respectivamente, un 8% y un 4% de los viajes.
+
+Estas últimas cifras dependen de los parámetros de HDBSCAN. Al utilizar los valores por defecto, en uno de estos pares llegamos a clasificar como ruido el 93% de los viajes. Para obtener los resultados de la tabla modificamos `min_samples` y `cluster_selection_epsilon`. Si sólo dispusiésemos de los registros del FMS, podríamos graficar las trayectorias excluidas y verificar, por ejemplo, si a todas les faltan posiciones en un mismo sector del recorrido.
 
 Antes de dibujar, asignamos un color a cada par frente-destino y guardamos la participación de cada ruta en un diccionario que podemos consultar desde la figura:
 
@@ -4170,7 +4186,11 @@ time_table = (
 time_table
 ```
 
-En ocho de las diez rutas, el tiempo estimado es entre 6% y 12% menor que el mediano del FMS (razón de entre 0.88 y 0.94). En las dos rutas del frente 4, que son las más cortas, la razón baja a 0.85 y 0.77, porque en trayectos breves cualquier error de arranque o de llegada pesa más. ¿Por qué el sesgo es sistemático? Hay una razón matemática: El promedio **aritmético** de velocidades sobreestima la velocidad efectiva de un recorrido. Si un camión recorre $n$ tramos de igual largo con velocidades $v_{k}$, la velocidad efectiva es la media **armónica** y se cumple, por la desigualdad de Jensen,
+En ocho de las diez rutas, el cociente entre el tiempo estimado y la mediana de los tiempos del FMS varía entre 0.88 y 0.94. Es decir, subestimamos dicha mediana entre un 6% y un 12%. Para las dos rutas del frente 4, que son las más cortas, obtuvimos cocientes de 0.85 y 0.77.
+
+Volvamos a los dos minutos de diferencia entre los viajes que propusimos al comienzo. Ya separamos los viajes por ruta. ¿Cómo influye ahora el hecho de promediar las velocidades? Supongamos que un camión recorre dos tramos de 1 km, el primero a 12 km/h y el segundo a 24 km/h. Demora 5 minutos en el primero y 2.5 minutos en el segundo. Si dividiésemos los 2 km por la media aritmética de ambas velocidades, 18 km/h, obtendríamos 6 minutos y 40 segundos, es decir, 50 segundos menos que el tiempo de viaje.
+
+En general, si recorremos $n$ tramos de igual longitud a velocidades positivas $v_{k}$, la velocidad media del recorrido corresponde a la **media armónica** de dichas velocidades. Al aplicar la desigualdad de Jensen a la función recíproca obtenemos
 
 ::: {.eq-scroll}
 $$
@@ -4179,17 +4199,19 @@ $$
 $$
 :::
 
-Dicho de otra forma, el tiempo real es mayor que el calculado con velocidades promedio. Si además hay pérdidas de señal que sesgan hacia los tramos rápidos o detenciones breves que el filtro de movimiento descarta, el sesgo aumenta. La lección es práctica: **un tiempo de viaje derivado de un mapa de velocidades requiere una calibración contra los tiempos del FMS**, y es razonable usar esta razón como factor de corrección, siempre que se verifique su estabilidad en el tiempo.
+Observemos que en la ecuación (16) se obtiene la igualdad cuando todas las velocidades son iguales. En nuestro cálculo promediamos las velocidades de los voxeles vecinos de cada tramo y luego sumamos los tiempos estimados para los distintos tramos. Además, comparamos esta suma con la mediana de los tiempos de varios viajes. Por consiguiente, la desigualdad ilustra el efecto que puede tener el promedio de velocidades, pero por sí sola no explica la magnitud de las diferencias de la tabla.
+
+Por ejemplo, si el cociente fuese 0.88 y el tiempo estimado fuese de 8.8 minutos, para reproducir la mediana de 10 minutos tendríamos que dividir 8.8 por 0.88. Antes de utilizar este cociente para corregir los tiempos de otros turnos, tendríamos que verificar su estabilidad en viajes que no hayan intervenido en su cálculo y revisar qué detenciones excluimos al filtrar las posiciones.
 
 ## Qué tan bien reconstruimos la mina
 
 ### La verdad oculta
 
-Es momento de abrir los archivos de la verdad. Comparamos el esqueleto con los caminos verdaderos con dos métricas. Para un conjunto de puntos verdaderos $\mathcal{T}$ y un conjunto de puntos inferidos $\mathcal{Q}$, la **cobertura** a una tolerancia $\tau$ es la fracción de puntos verdaderos que tienen algún punto inferido a distancia menor o igual que $\tau$:
+Anteriormente comparamos los grupos de viajes con las rutas asignadas a cada ciclo. Comparemos ahora los ejes de los caminos con los vértices de la red original. Denotemos por $\mathcal{T}$ el conjunto de puntos de la red original y por $\mathcal{Q}$ el conjunto de puntos del esqueleto. Para una tolerancia $\tau$, definiremos la **cobertura** como la fracción de puntos de la red original que tienen, a una distancia menor o igual que $\tau$, a lo menos un punto del esqueleto:
 
 ::: {.eq-scroll}
 $$
-\text{cobertura}_{\tau}=\frac{1}{\left|\mathcal{T}\right|}\sum_{\mathbf{t}\in\mathcal{T}}\mathbb{1}\left[\min_{\mathbf{q}\in\mathcal{Q}}\left\lVert\mathbf{t}-\mathbf{q}\right\rVert\leq\tau\right]
+\text{cobertura}_{\tau}=\frac{1}{\left|\mathcal{T}\right|}\sum_{\mathbf{t}\in\mathcal{T}}\mathbf{1}\left[\min_{\mathbf{q}\in\mathcal{Q}}\left\lVert\mathbf{t}-\mathbf{q}\right\rVert\leq\tau\right]
 \tag{17}
 $$
 :::
@@ -4237,7 +4259,9 @@ network_quality = pd.Series(
 network_quality
 ```
 
-El esqueleto tiene un error mediano de 4.5 m y un percentil 95 de 14.3 m, cubre el 92% del camino verdadero a 15 m y el 98% a 25 m. La longitud inferida (6.23 km) coincide con la verdadera (6.23 km) casi exactamente, una coincidencia en parte afortunada: Un camino que falta se compensa con pequeñas desviaciones que alargan otros. La @fig-rutas-verdad-versus-inferencia superpone ambas redes.
+Si escogemos un punto del esqueleto y calculamos su distancia al punto más cercano de la red original, obtenemos, al repetir el cálculo para todos los puntos del esqueleto, una mediana de 4.5 m y un percentil 95 de 14.3 m. Al efectuar la consulta en el sentido inverso, encontramos que el 92% de los puntos de la red original tiene algún punto del esqueleto a 15 m o menos. Al aumentar la tolerancia a 25 m, la cobertura aumenta al 98%.
+
+Expresadas en kilómetros y con dos decimales, ambas longitudes son iguales a 6.23 km. ¿Cómo se explica entonces que nos falte un extremo del esqueleto? En la @fig-rutas-verdad-versus-inferencia podemos examinar dónde se compensan las diferencias de longitud al sumar los tramos.
 
 Antes de graficar, seleccionamos los nodos que queremos rotular (los frentes, el chancador, el botadero y el taller) y reunimos sus coordenadas en un arreglo:
 
@@ -4366,7 +4390,9 @@ vertical_summary = pd.Series(
 vertical_summary
 ```
 
-El error vertical es pequeño: La cota estimada se aparta de la verdadera en una mediana de 0.25 m, con un percentil 95 de 1.3 m y un sesgo medio casi nulo (0.08 m). Parece sorprendente, porque un reporte aislado tiene un error vertical de varios metros. La explicación es la misma que ya vimos en el plano: Cada voxel promedia decenas de reportes y cada punto del esqueleto promedia muchos voxeles, de modo que el ruido, que es independiente entre reportes, se cancela. Ojo con lo que esto **no** dice: En nuestra simulación el error de cota no tiene sesgo, y un GPS real puede tener derivas lentas y diferencias sistemáticas entre equipos que ningún promedio elimina. Este resultado es, por tanto, una cota optimista, y en una operación real conviene calibrar la cota contra un levantamiento topográfico antes de usarla para calcular pendientes.
+La mediana y el percentil 95 del valor absoluto del error de cota fueron de 0.25 y 1.3 m, respectivamente. Para calcular el sesgo medio de 0.08 m conservamos el signo de cada diferencia. Observemos que comparamos la cota estimada con la del punto de la red original más cercano en planta. En una rampa, un desplazamiento a lo largo del eje del camino también modifica la cota de referencia.
+
+Al promediar las observaciones de varios camiones reducimos parte de la variabilidad que introdujimos al simular los reportes. Si todos los receptores registrasen sistemáticamente 2 m de más, al promediar sus lecturas conservaríamos esos 2 m adicionales. Para estimar un desplazamiento de este tipo necesitaríamos puntos de cota conocida.
 
 La @fig-rutas-verdad-3d superpone ambas redes en el espacio. Si la giramos, vemos que la línea azul sigue a la cinta gris tanto en planta como en altura:
 
@@ -4438,12 +4464,14 @@ fig.update_layout(
 show_plotly(fig)
 ```
 
-Ahora podemos resolver los dos misterios que dejamos pendientes en el esqueleto. Primero, las dos intersecciones cercanas: Corresponden a **una** intersección real, la del borde del rajo donde se dividen los caminos hacia el chancador y el botadero y se unen la rampa principal y su desvío. El esqueleto la representa con dos nodos porque la banda de reportes es ancha justo ahí y la unión de cuatro caminos no se adelgaza a un único punto. Con ello, el esqueleto encontró cuatro de las cinco intersecciones reales, una de ellas dividida en dos nodos. Segundo, el extremo que falta: Es el **camino de acceso al taller**, el único que el esqueleto no recuperó, y por eso tampoco aparece la quinta intersección, donde ese camino se une a la ruta hacia el botadero. Sus celdas acumulan unas 12 pasadas o menos, y en buena parte de su largo quedan por debajo del umbral bajo de 8, de modo que la histéresis lo descarta. La máscara de DBSCAN sí lo contenía, pero la etapa de esqueleto es más exigente.
+Las dos intersecciones próximas al borde del rajo corresponden a un mismo punto de la red original. En él se unen la rampa principal, su desvío y los caminos al chancador y al botadero. Al adelgazar la franja que forman los reportes de los cuatro caminos obtuvimos dos nodos.
+
+Por otra parte, el extremo que nos faltaba corresponde al acceso al taller. Observemos que la máscara de DBSCAN sí contiene este camino. Sus celdas acumulan unas 12 pasadas o menos y en buena parte del acceso ni siquiera alcanzan el umbral inferior de 8 pasadas que utilizamos en la histéresis. Al perder el acceso perdimos también la intersección con el camino al botadero. Identificamos, por lo tanto, cuatro de las cinco intersecciones originales y representamos una de ellas mediante dos nodos.
 
 ::: {.callout-warning}
 ## Los caminos poco usados son los primeros en desaparecer
 
-Cualquier método basado en densidad tiene un sesgo hacia el tráfico: Entre más se usa un camino, más fácil es encontrarlo. Los caminos de acceso a talleres, estacionamientos, surtidores, pozos de agua o frentes que se cerraron hace poco son precisamente los que tienen poco tráfico, y también los que más importan para una evaluación de seguridad o de rutas de emergencia. Un mapa inferido así debe declarar su **umbral de tráfico** y entregar, junto con la geometría, el número de pasadas de cada tramo, para que quien lo use sepa qué es lo que no puede ver.
+Si sólo hubiésemos revisado el esqueleto, ¿habríamos podido distinguir entre un taller al cual no ingresó ningún camión y otro al cual ingresaron muy pocos? En este caso pudimos localizar el taller con los reportes de los camiones detenidos y seguir parte del acceso con los reportes en movimiento. Para repetir esta revisión en otro período, conservemos junto con el eje de cada camino la máscara, el número de pasadas por celda y los umbrales utilizados.
 :::
 
 ### Qué ocurre si el GPS es peor
@@ -4623,17 +4651,19 @@ fig.update_yaxes(title_text="Ruido (× error base)", col=1)
 show_plotly(fig)
 ```
 
-La @fig-rutas-estres contiene un resultado que contradice la intuición: **El ruido del GPS importa mucho menos que la cadencia de los reportes**. Multiplicar por seis el error de medición (de 0.5 a 3 veces el base) apenas cambia el error mediano del esqueleto, que sube de 3.5 a 5.1 m con reportes cada 10 s; en cambio, con el error base, pasar de 20 a 60 s entre reportes lo triplica, de unos 4.6 a unos 14.7 m, y la cobertura a 25 m cae de 0.98 a 0.67. La razón es la ecuación (4): Con reportes muy espaciados el camión recorre cientos de metros entre uno y otro, el esqueleto corta cada curva y el error de cuerda domina al error de medición. Promediar muchas pasadas disminuye el error aleatorio de cada reporte, pero no hay promedio que recupere una curva que ningún reporte pisó.
+Leamos la @fig-rutas-estres manteniendo fijo, en primer lugar, el intervalo entre reportes. Para un intervalo de 10 s, al aumentar el factor que multiplica al error de 0.5 a 3, el error mediano del esqueleto aumenta de 3.5 a 5.1 m. Fijemos ahora dicho factor en 1 y aumentemos el intervalo entre reportes de 20 a 60 s. El error mediano aumenta de 4.6 a 14.7 m y la cobertura a 25 m disminuye de 0.98 a 0.67.
+
+Volvamos al camión que circulaba a 36 km/h. En 60 s recorre 600 m. De acuerdo con la ecuación (4), al triplicar la longitud de la cuerda de un arco de radio constante, la desviación estimada se multiplica por nueve, siempre que siga siendo válida la aproximación. Además, al espaciar los reportes disponemos de menos observaciones para reconstruir el trazado. En estas simulaciones de dos días, la variación del intervalo produjo la mayor de las dos diferencias que acabamos de calcular.
 
 ::: {.callout-warning}
 ## Un resultado condicionado a un ruido sin sesgo
 
-Nuestro simulador produce errores **de media cero**: Cada reporte se aleja de la verdad en una dirección aleatoria. Esos errores se cancelan al acumular pasadas. Un error sistemático, como un desplazamiento fijo de la antena o una reflexión que repite el mismo error en el mismo lugar, no se cancela, y desplazaría el esqueleto sin que ninguna métrica interna lo advirtiera. Conviene que esta conclusión se verifique con datos reales: Por ejemplo, comparando el esqueleto con un levantamiento de un tramo conocido.
+Supongamos que, al recorrer una determinada curva, todos los camiones registran posiciones desplazadas 5 m hacia el este. Al aumentar el número de pasadas podríamos obtener una estimación cada vez menos dispersa del eje de la curva y seguir ubicándolo 5 m al este de su posición real. En las simulaciones anteriores variamos la dispersión del error de media cero. Para estudiar este otro caso podríamos comparar, por camión y por sentido de circulación, las posiciones registradas con las coordenadas de una curva levantada topográficamente.
 :::
 
 ### Sensibilidad a los parámetros del DBSCAN
 
-Falta una pregunta incómoda: ¿Qué tan sensible es el resultado a $\varepsilon$ y a las pasadas mínimas? Barrimos cinco radios (de 6 a 24 m) y cinco umbrales de tráfico (de 1 a 100 pasadas) sobre la ventana principal, y registramos, para cada combinación, qué fracción de las pasadas conserva la máscara y qué fracción del camino al taller sobrevive.
+Volvamos al acceso al taller. ¿Qué fracción de este camino identificamos al variar el radio $\varepsilon$ y el número mínimo de pasadas? Para cada una de las 25 combinaciones de cinco radios, de 6 a 24 m, y cinco mínimos, de 1 a 100 pasadas, calcularemos la fracción de puntos del acceso que se encuentran a 15 m o menos de algún voxel retenido. Comparemos esta fracción con la de las pasadas que conservamos en toda la red:
 
 ```{python}
 #| label: rutas-sensibilidad-ejecucion
@@ -4750,30 +4780,32 @@ fig.update_yaxes(title_text="Radio eps", col=1)
 show_plotly(fig)
 ```
 
-La @fig-rutas-sensibilidad-dbscan separa dos comportamientos. A la izquierda, la máscara conserva casi todo el tráfico en casi todas las combinaciones: Con $\varepsilon\geq12$ m retiene 97% o más de las pasadas aun con 100 pasadas mínimas, y sólo con un radio muy pequeño (6 m) y un umbral exigente pierde una parte apreciable (72%). Es decir, **el tráfico está concentrado en pocos corredores**, y la máscara de lo importante es robusta. A la derecha, en cambio, el camino de bajo tráfico es muy sensible: Sobrevive íntegro con 5 pasadas mínimas, 76% con 20 y apenas 24% con 50 pasadas. La conclusión es la misma que antes, vista desde otro ángulo: Los parámetros casi no importan para los caminos principales y lo deciden todo para los marginales.
+Revisemos la fila correspondiente a un radio de 12 m en ambos paneles de la @fig-rutas-sensibilidad-dbscan. Al exigir 5, 20 y 50 pasadas como mínimo, conservamos, respectivamente, el 99%, el 98% y el 98% de las pasadas de la red. Para esos mismos mínimos, la cobertura del acceso al taller es de un 100%, un 76% y un 24%. Es decir, al aumentar el mínimo de 20 a 50 pasadas, la cobertura del acceso disminuyó en 52 puntos porcentuales, aun cuando al redondear la fracción de pasadas conservadas obtuvimos el mismo porcentaje.
 
-## Qué no permite concluir este mapa
+Para $\varepsilon\geq12$ m conservamos a lo menos el 97% de las pasadas en todas las combinaciones ensayadas. El menor valor del panel izquierdo se obtiene con un radio de 6 m y un mínimo de 100 pasadas. En este caso conservamos el 72% de las pasadas y excluimos el 28% restante.
 
-Es importante, antes de cerrar, ordenar los límites de lo que hicimos:
+## Alcance de la reconstrucción de la red vial
+
+Si utilizásemos la red inferida para calcular las distancias de acarreo de otro turno, ¿qué antecedentes tendríamos que revisar?
 
 - **No es un mapa autorizado:** Describe dónde circularon los camiones, no dónde está permitido circular.
 - **Es descriptivo, no causal:** Que una ruta sea más usada no significa que sea mejor. La asignación de rutas depende de colas, restricciones operativas y decisiones del despacho que no modelamos.
 - **Depende de la ventana de datos:** Tres días de datos no distinguen un camino nuevo de uno ocasional. Una operación real conviene analizarla con capas por período (por ejemplo, mensuales) para observar cómo evoluciona la red.
-- **La cota es poco fiable:** La inferencia vertical es mucho más ruidosa que la horizontal. Nuestro esqueleto es bidimensional, de modo que dos caminos que se cruzan a distinta cota se confundirían. En un rajo con rampas en espiral esa fusión es una posibilidad cierta, y para evitarla se debe incluir la cota en el embebido, como hicimos con $\lambda_{z}$, y verificar la separación.
-- **Los umbrales se afinaron con la verdad:** Elegimos los umbrales de histéresis (8 y 24 pasadas) probando algunas combinaciones contra la red oculta. En una aplicación real no tendremos esa referencia: Habrá que fijarlos por inspección visual, por estabilidad entre ventanas de tiempo y contra un levantamiento puntual, y reportar la calidad como una estimación optimista.
-- **El ruido es de media cero:** Es el supuesto más fuerte de todo el experimento, y el que con mayor probabilidad no se cumple en una operación real.
+- **Cruces a distinta cota:** Al construir el esqueleto en el plano podemos unir dos caminos que se cruzan a distinta altura. Aun cuando hayamos incorporado la cota mediante $\lambda_{z}$ al calcular las distancias entre muestras, tendremos que verificar si existen trayectorias que pasen de un ramal al otro en la intersección inferida.
+- **Selección de los umbrales:** Escogimos los umbrales de histéresis de 8 y 24 pasadas después de comparar varias combinaciones con la red original. Para evaluar estos valores en terreno podríamos reservar un sector con levantamiento topográfico y excluirlo del ajuste.
+- **Error de posición:** Al comparar los ejes de dos períodos, revisemos si los mismos equipos circularon por el sector en ambos períodos. Un desplazamiento sistemático en las coordenadas de un equipo podría atribuirse erróneamente a un cambio en el trazado.
 - **La muestra es la flota de acarreo:** Los caminos que usan sólo camionetas, equipos auxiliares o equipos de perforación no aparecen.
-- **Una buena coincidencia con el FMS no valida el mapa:** El 98% de coincidencia de las geocercas y el buen ajuste de los tiempos dicen que las fuentes son coherentes entre sí, no que ambas sean exactas.
+- **Comparación con el FMS:** El 98% de los viajes cargados terminó dentro de la geocerca del destino registrado. Esta comparación nos permite revisar la asignación de destinos. Para cuantificar el error en el eje del camino necesitamos una referencia geométrica independiente.
 
 ## Comentarios finales
 
-Partimos de una pregunta simple: ¿Podemos dibujar el mapa de caminos de una mina escuchando a sus camiones? La respuesta del experimento es afirmativa con matices. Con tres días de reportes ruidosos de ocho camiones recuperamos los caminos principales con un error mediano de 4.5 m, separamos las rutas alternativas de cada par frente-destino sin equivocarnos en ninguno de los cuatro pares donde había más de una, y obtuvimos un mapa de velocidades que reproduce la física de la subida cargada y la bajada vacía.
+Volvamos a los dos viajes desde un mismo frente de carga hasta el chancador. En el caso del frente 1 identificamos dos rutas. Por una de ellas se efectuó el 64% de los viajes y por la otra, el 36% restante. Si hubiésemos agrupado los tiempos de viaje solamente por frente y destino, habríamos calculado una única mediana para el conjunto de viajes de ambas rutas.
 
-Lo aprendido se ordena en tres ideas. La primera es que **cada pregunta pide su propia herramienta**. La densidad ponderada con dirección entrega una máscara de dónde circulan los camiones; el esqueleto convierte la máscara en una red; el agrupamiento de viajes completos separa rutas; y las envolventes convexas delimitan áreas compactas, donde sí corresponde usarlas. Aplicar cualquiera de ellas fuera de su terreno (una envolvente a un corredor, un DBSCAN a toda la red esperando rutas) produce resultados que parecen razonables y no lo son.
+Para separar estos viajes tuvimos que conservar el orden en que cada camión recorrió el camino. Utilizamos las envolventes convexas de las áreas de trabajo para recortar las maniobras en los extremos de las trayectorias y comparamos los recorridos comprendidos entre ambas áreas. En los cuatro pares frente-destino para los cuales simulamos dos rutas, los grupos obtenidos con HDBSCAN coincidieron con los que definimos al simular los viajes.
 
-La segunda idea es que **la cadencia de los reportes pesa más que su exactitud**. Un GPS con más error pero más frecuente describe mejor las curvas que uno más exacto pero más espaciado. Esto es contraintuitivo, porque solemos hablar de la precisión de un GPS como si fuera su única propiedad relevante, y tiene una consecuencia práctica concreta: Antes de invertir en mejorar la exactitud de los receptores, conviene revisar cada cuánto reportan.
+Para reconstruir el eje de los caminos, en cambio, nos interesó acumular las pasadas de los ocho camiones. Con los tres días de registros obtuvimos un error mediano de 4.5 m. Al repetir el ejercicio con intervalos de hasta 60 s entre reportes, observamos cuánto se deterioraba la representación de las curvas. De ahí el interés de revisar la distribución de dichos intervalos, incluso cuando conocemos la frecuencia de reporte configurada en el FMS.
 
-La tercera es que **un mapa inferido es una medición con un sesgo declarado**. Los caminos con poco tráfico quedan fuera o dependen de umbrales; los errores sistemáticos de la antena no se promedian; la cota y los cruces a distinta altura exigen cuidado; y la calidad que reportamos para este experimento es optimista, porque conocemos la verdad y podemos validar contra ella. Entregar un mapa así sin su número de pasadas, su ventana de tiempo y sus parámetros es entregar menos información de la que parece.
+El acceso al taller ilustra por qué nos interesó calcular también la cobertura. Si eliminamos un ramal completo, ninguno de sus puntos interviene en el cálculo del error mediano del esqueleto. En cambio, al calcular la cobertura, los puntos de ese ramal siguen formando parte de la red de referencia.
 
 Si quisiéramos llevar esta herramienta a una operación real, revisaría personalmente cinco aspectos:
 
@@ -4783,4 +4815,6 @@ Si quisiéramos llevar esta herramienta a una operación real, revisaría person
 - **Validación independiente:** Comparar al menos un tramo con un levantamiento, para medir si hay sesgos que el ruido de media cero oculta.
 - **Documentación de los parámetros:** Umbrales de tráfico, radios y reglas de limpieza, que deben acompañar al mapa.
 
-Quedan abiertas varias preguntas que no desarrollamos aquí. Una es convertir el esqueleto en un grafo **dirigido** con atributos (largo, pendiente, velocidad por sentido y tráfico), que permitiría simular ciclos o buscar rutas de menor tiempo. Otra es la detección automática de cambios: Comparar la red de dos ventanas y reportar qué caminos aparecieron, desaparecieron o se desplazaron. Y una tercera es integrar la información vertical de un levantamiento topográfico para corregir la cota. Cada una merece su propio tratamiento, y ninguna cambia lo esencial del recorrido: Primero entender cómo se miden los datos, después escoger la herramienta correcta para cada pregunta y, por último, preguntarnos qué no nos permiten concluir.
+Una continuación de este ejercicio consistiría en representar cada tramo mediante dos arcos dirigidos y asignarle a cada uno su longitud, pendiente, número de pasadas y velocidad por sentido de circulación. Podríamos entonces estimar por separado los tiempos de viaje cargado y vacío y compararlos con los de los ciclos de otro turno.
+
+Al repetir la reconstrucción para dos períodos consecutivos, podríamos estudiar el avance de los accesos a los frentes y botaderos. Para ello tendríamos que distinguir un cambio de trazado de una disminución del tránsito, como la que acabamos de estudiar en el acceso al taller, y contrastar las cotas con un levantamiento topográfico.

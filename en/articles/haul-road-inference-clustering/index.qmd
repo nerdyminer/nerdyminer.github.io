@@ -38,7 +38,9 @@ format:
 ::: {.callout-note}
 ## Central idea
 
-An open-pit mine changes shape every week, and its haul roads change with it. The map sitting in the planning office is usually one step behind what the trucks actually drive. Meanwhile, the haulage fleet leaves a continuous record of its movements: A GPS position every few seconds. In this article we will use that trail to infer the complete road network, separating three questions that are best kept apart: Where the trucks travel (which usually relates to typical data analysis concepts such as density and *clustering*), where they work (convex hulls of the loading and dumping areas), and which roads connect each face with each destination (grouping of complete trips). The result is a useful map that is also honest about what a low-precision GPS can and cannot tell us.
+Suppose we have a GPS fix for a haul truck every 20 seconds. We know which face it loaded at and which crusher it dumped at. If two roads connect the face to the crusher, how can we tell which one the truck took? What if we have no map of either road?
+
+We will use three days of GPS fixes and haul cycles from eight trucks to reconstruct the roads they traveled. We will examine the spatial distribution of the fixes, the areas where trucks stopped to load and dump, and the paths they followed while loaded. We will use two clustering algorithms, DBSCAN and HDBSCAN, along with several methods from computational geometry.
 :::
 
 ::: {.callout-tip}
@@ -47,17 +49,21 @@ An open-pit mine changes shape every week, and its haul roads change with it. Th
 We recommend setting aside 3 to 5 hours to run the code and try out variations. We will develop the geometry and *clustering* concepts as they appear; to follow the implementation, we assume familiarity with functions, <strong><font color="darkmagenta">Numpy</font></strong> arrays, and <strong><font color="darkmagenta">Pandas</font></strong> tables. If you would like to reinforce the idea of grouping observations by proximity, you can review the [k-means lesson (in Spanish)](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/) and the [index of clustering models (in Spanish)](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/), where the density-based clustering that we apply here is located.
 :::
 
-## A map nobody drew
+## Which road did the truck take?
 
-Ask any planning engineer for the haul road plan of a mine and they will probably hand us a clean file: Straight lines, smooth curves, ramps with a design grade, and numbered accesses. Now ask a truck operator to describe where they actually drive, and they will tell us about a shortcut that opened on Tuesday, a ramp that was closed because the shovel advanced, a detour around a wet area, and an intersection where everyone slows down even though the plan does not say so. Both are right. They are maps of different things: The first describes what was designed; the second, what actually happens.
+Suppose we find two trips in a shift’s haul cycle records. The same truck hauled material from the same face to the same crusher, but the second trip took two minutes longer. Can we conclude that the truck traveled more slowly on the second trip?
 
-The difference is not a curiosity. In an open-pit mine, benches are deepened, loading faces move, waste dumps grow, and accesses are rebuilt at a pace that no survey campaign can follow week after week. Haulage, that is, the transport of material from the faces to the crusher or the waste dumps, accounts for a substantial share of the operating cost and of the energy consumed by the operation, so knowing precisely **how far each truck travels, along which route, and at what speed** is a prerequisite for planning, simulating, and improving the system.
+We would need to know at least how far the truck traveled on each trip. If a detour opened between trips, the truck could have maintained the same average speed and taken longer. At an average speed of 18 km/h, for instance, the extra two minutes would account for another 600 m of travel.
 
-Here an opportunity appears. Every modern fleet continuously reports its position to a central system. Those reports are stored, almost always, for dispatch and audit purposes, and they are rarely exploited as what they also are: A statistical snapshot of the road network. If thousands of trucks pass again and again through the same corridors, the **density** of positions should give them away. Stated as a data problem:
+As a shovel advances, the loading point moves and the length of the access road changes. The same happens as dumping progresses at a waste dump. If we use a single plan to calculate haul distances for an entire month, which trips will those distances represent?
+
+In addition to the start and end times of each phase of a haul cycle, the fleet management system records truck positions. We can use those records to address the following problem:
 
 > Given a history of low-precision GPS positions from a truck fleet, infer the geometry of the roads, the areas where material is loaded and dumped, the routes that connect each face-destination pair, and the speed at which each stretch is driven.
 
-The problem is more delicate than it looks. The reports arrive every 20 s, an interval in which an empty truck can advance more than 200 m. Each report can be offset by several meters, and even more at the bottom of the pit. Roads cross, fork, and are driven in both directions. And most of the reports come from trucks stopped in queues, at faces, and at dumps, not from trucks on the move. Solving it requires combining three tools that rarely appear together: Kinematic cleaning of trajectories, density-based clustering, and computational geometry.
+A truck traveling at 36 km/h covers 10 m each second, or 200 m between successive fixes 20 seconds apart. If the road curves over those 200 m, joining the two fixes with a straight line will underestimate the distance traveled even if we know both positions exactly.
+
+Could we fill in the curve using fixes from other trucks? To do that, we first need to determine which trucks took the same road.
 
 ::: {.callout-important}
 ## What does this exercise represent?
@@ -123,7 +129,9 @@ A truck repeats a pattern that we call the **haul cycle**. Its phases, which wil
 | Loaded trip | It climbs the ramp toward the crusher or the waste dump. | 8 to 20 km/h uphill. | Slow trajectory, which dominates the cycle time. |
 | Queue and dumping | It waits, backs up, and dumps. | Close to 0 km/h. | Dense cloud at the crusher, or a strip along the dump crest. |
 
-Two physical observations will stay with us. The first is that **the loaded truck climbs slowly and the empty one descends fast**: A 200 t truck with limited engine power cannot hold more than a few meters per second on an 8% to 10% ramp, and an empty truck going downhill has to brake with retarders. The second is that **most of the cycle time is not free movement**: A significant fraction is spent in queues and maneuvers. A road map that ignores this will confuse “where there is a lot of GPS” with “where there is a road”.
+A truck waiting in a queue for five minutes will produce about 15 fixes near the same point if it reports every 20 seconds. At 36 km/h, the same five minutes yield about as many fixes spread over 3 km. What would a count of fixes per unit area measure?
+
+Even without stops, a truck may produce more fixes climbing a ramp loaded than descending it empty. To estimate the number of passes, we will account for the distance traveled between successive fixes.
 
 One last geometric clarification. Trucks drive in a single lane, with the opposite direction of travel in the adjacent lane (on the right in most countries, although some mines operate on the left). As a widely used design rule, a two-lane road measures about three and a half times the width of the truck (see the treatment of haul roads in Hustrulid et al., 2013), that is, around 25 to 35 m for the largest equipment. For our problem this means that **a road is not a line but a band with two lanes**, and that two fixes from opposite directions on the same route can be several meters apart even with no GPS error at all.
 
@@ -163,7 +171,7 @@ For this article the first two are enough, and they correspond to the files <str
 ::: {.callout-warning}
 ## An FMS is not a survey system
 
-An FMS is designed to dispatch trucks, not to measure terrain. Its vertical coordinates, in particular, are much less reliable than the horizontal ones, and its “locations” are operational zones, not surveyed polygons. Everything we infer here has the precision of a navigation receiver mounted on a moving vehicle. It is good for describing how the fleet circulates; it does not replace a survey.
+When the FMS records a truck arriving at the crusher, we can use the arrival time to calculate trip duration. To calculate the grade of the approach road, we need the elevation difference between two points and their horizontal separation. Errors in both elevations enter that difference. Let us examine the accuracy of the coordinates recorded by the truck’s receiver.
 :::
 
 ### Where mining GPS error comes from
@@ -183,7 +191,7 @@ where $\mathbf{p}(t_{k})\in\mathbb{R}^{3}$ is the true position of the truck at 
 
 ## Advantages and risks of inferring a map from GPS alone
 
-Before writing code, it is worth laying out what we gain and what we risk by deriving a road map solely from truck positions. @tbl-ventajas-riesgos summarizes both sides.
+@tbl-ventajas-riesgos summarizes what we can learn from the fixes and where we need additional information:
 
 : Advantages and risks of inferring the road network from fleet GPS alone {#tbl-ventajas-riesgos}
 
@@ -197,7 +205,7 @@ Before writing code, it is worth laying out what we gain and what we risk by der
 | Geometry | It can capture forks and variants that the plan does not record. | Crossings at different elevations are confused in two dimensions; a real crossing and an occasional detour are hard to tell apart. |
 | Scope | It covers the whole pit wherever the fleet goes. | It does not include service roads driven by other vehicles, nor does it tell whether a road is authorized. |
 
-There is a fundamental asymmetry worth keeping in mind from the start. The errors of an inferred map **are not symmetric**: We are more likely to miss a little-used road than to invent one, and more likely to shift a curve than to erase it. These asymmetries depend on decisions such as the traffic threshold, the neighborhood radius, or the interval between fixes. For that reason, later on, we will evaluate not only the map we obtain but also how much it changes when we move those decisions.
+Suppose a truck visits the shop just once during the period under study. If we require several passes along each segment to identify a road, what will happen to the shop access road? We will vary the neighborhood radius and minimum pass count and measure separately the fraction of traffic retained and the fraction of this road we recover.
 
 ::: {.callout-warning}
 ## An inferred map is not an authorized map
@@ -209,7 +217,7 @@ The fact that trucks have passed through a place does not mean that it is a perm
 
 ### A fictional mine with a hidden network
 
-To evaluate how well we reconstruct a road network, we need to know the true network. With real data that is almost never possible, so we will build a simulator. The idea is simple: We define a three-dimensional road network, we make trucks drive on it with reasonable dynamics, we add the errors of a mining GPS, and we save only what an FMS would save. The true network goes into a separate file, which we will not touch until the validation section.
+To measure the error in a reconstructed road, we need its original alignment. We will define a three-dimensional road network, simulate truck movements along it, add measurement errors to the positions, and generate the GPS and haul cycle tables. We will keep the road vertices and the route assigned to each trip in separate files so we can compare both with our estimates.
 
 The fictional mine has four loading faces at different elevations, a primary crusher at the rim of the pit, a waste dump, and a maintenance workshop. The faces connect to the rim through a main ramp that climbs from about 130 m to about 330 m of elevation, with an average grade close to 8% and stretches of up to 10%. Some connections admit two alternative routes: A more direct bypass, which trucks use part of the time, and the main ramp. @tbl-nodos-red summarizes the main nodes.
 
@@ -1101,7 +1109,9 @@ The files are available for direct download:
 
 ## How to read the rest of the article
 
-From here on we will act as an analyst who receives the first two files and knows nothing about the network. The two hidden-truth files will only be opened once we already have an inferred map. That discipline is what gives the validation its meaning: The parameters we choose before looking at the truth are, by construction, the ones we could have chosen in a real operation.
+We will reconstruct the roads from GPS fixes and haul cycles. The simulation provides two additional records for evaluating our results. We will compare the trip clusters with the route assigned to each cycle and the inferred road centerlines with the original road vertices.
+
+We tested several combinations of hysteresis thresholds on this same network. The comparison therefore measures how well we fit this simulated mine. To estimate how well the method would work at another mine, we would need to hold the parameters fixed and repeat the analysis on an independent network.
 :::
 
 ## Exploring the raw positions
@@ -1921,7 +1931,7 @@ The embedding above is a simplified version of the distance between trajectory s
 
 With 270 thousand samples and 5 dimensions, a direct DBSCAN would work, but the cost would grow with each additional day of data. To avoid that, we aggregate the samples into **voxels**, which are cells in the space of position and direction: A voxel groups the samples with the same index $(i_{x},i_{y},i_{z},i_{\theta})$, where $i_{x}$ and $i_{y}$ discretize the horizontal position into 5 m cells, $i_{z}$ discretizes the elevation into 6 m cells (smaller than the height of a bench), and $i_{\theta}$ discretizes the double angle into 12 sectors.
 
-The key is to count properly. Each sample represents 20 m of road; a voxel of side $\ell=5$ m receives, on average, one sample for every four passes, since a truck crosses it in 5 m out of the 20 m that separate its samples. If we assign to each sample the weight
+Suppose we resample a trajectory every 20 m and the truck travels 5 m inside a voxel of side $\ell=5$ m on each pass. If the first sample is uniformly distributed over the first 20 m of the trajectory, the probability of sampling inside the voxel is 5/20. On average, we obtain one sample every four passes. If we assign each sample the weight
 
 ::: {.eq-scroll}
 $$
@@ -2855,7 +2865,7 @@ fig.update_layout(margin=dict(l=130, r=30, t=90, b=60))
 show_plotly(fig)
 ```
 
-It is worth summing up what we learned with a practical rule. **Convex hulls work for compact areas** (faces, dumping zones, workshops) **and do not work for corridors**. For a road, any shape that does not preserve its length and curvature destroys what we want to describe. That is why, for the road network, we will use another technique, the morphological skeleton, and reserve hulls for the nodes of the network.
+Consider the L-shaped road again. Pick a point on each leg. Both points belong to the convex hull, so the entire line segment joining them also belongs to it. The truck must follow the legs around the bend. To estimate haul distance, we need to retain that bend in the road centerline. We will extract the centerline by thinning the road mask and use convex hulls to delineate work areas.
 
 ### Convex hulls as geofences
 
@@ -3234,13 +3244,15 @@ fig.update_layout(
 show_plotly(fig)
 ```
 
-At first glance, the network looks like a mine: A backbone that climbs from the pit bottom, branches reaching four faces, a fork toward the crusher, and another toward the waste dump. Without the hidden truth we cannot judge any further. Two observations, however, are worth keeping for the validation. The first is that the skeleton shows two junctions very close to each other, near the pit rim, where several roads come together. The second is that we would expect a road endpoint at each of the seven work areas we detected from the stationary fixes (four faces, two destinations, and a workshop), and we find only six. We will come back to both.
+Locate the branches leading to the four faces, the crusher, and the waste dump. When we clustered stationary fixes, we also identified the shop. If each of these seven areas corresponds to an endpoint of the skeleton, why did we find only six?
+
+Also note the two junctions near the pit rim. Overlaying the skeleton on the simulated network will let us check whether the roads actually meet at two distinct points there.
 
 ## Routes between faces and destinations
 
 ### Why a mask is not enough
 
-The road network answers “where do the trucks drive,” but not “where does a truck that leaves this face and heads to this destination drive.” This second question matters: A face-destination pair can admit two routes with different distance, different grade, and different travel time. Two routes that share a stretch and split at a fork cannot be told apart in a mask, because the mask does not remember which trip each voxel belongs to.
+Consider two trips from the same face to the crusher. The trucks traverse the same voxels up to a fork and then take different branches. Adding up passes per voxel preserves the traffic on both branches but discards the link between each pass and its trip. To recover the routes, we will return to the individual loaded trips and compare their trajectories.
 
 To separate them we move from fixes to **complete trips**. A loaded trip is the sequence of fixes of a cycle in the loaded-travel phase, from the face to the destination. With them we solve the problem in three steps:
 
@@ -3521,7 +3533,9 @@ The fleet uses ten routes, eight of them in four pairs with two alternatives eac
 
 ### Comparison with the true routes
 
-A real FMS does not hand us the true route, but our simulator does. We compare against it with the **adjusted Rand index** (ARI; Hubert and Arabie, 1985), a measure of agreement between two partitions: It equals 1 when they coincide exactly and is around 0 when the agreement is no better than what chance would produce. It only makes sense for pairs with more than one true route; for pairs with a single route, what matters is that no noise is produced.
+Since we assigned each trip a route in the simulation, we can compare two partitions of the trips for each face and destination. Suppose the clustering algorithm labels simulated route 1 as route 2 and vice versa. Both groups still contain exactly the same trips.
+
+We will use the **adjusted Rand index** (ARI, Hubert and Arabie, 1985) to compare partitions independently of the labels assigned to the clusters. The index equals 1 for identical partitions. Its expected value is 0 under random assignment with fixed group sizes. For pairs with a single route, we will examine the number of clusters and the fraction of trips classified as noise:
 
 ```{python}
 #| label: rutas-rutas-validacion
@@ -3575,7 +3589,9 @@ ari_table = pd.DataFrame(ari_rows)
 ari_table
 ```
 
-In the four pairs with two routes, HDBSCAN recovers the exact partition (ARI of 1.0, with no trips labeled as noise). In the two pairs with a single true route, it finds a single route, with 8% and 4% noise. That noise is a warning: A pair with a compact route and a lot of measurement noise, like the one at face 4, does not have the density structure HDBSCAN expects, and the algorithm tends to declare a fraction of the trips as noise. With default parameters, the noise reached 93% in one of these pairs; we had to tune `min_samples` and `cluster_selection_epsilon` to stabilize it. In a real application, **a pair with high noise should not be read as “no route” but as “diffuse route,”** and it is worth reviewing its trips one by one.
+For all four pairs with two routes, the ARI was 1.0 and HDBSCAN classified no trips as noise. For the two remaining pairs, we obtained one cluster each, with 8% and 4% of trips outside the respective clusters.
+
+These percentages depend on the HDBSCAN parameters. With the defaults, the algorithm classified 93% of trips for one pair as noise. We adjusted `min_samples` and `cluster_selection_epsilon` to obtain the results in the table. With only FMS records available, we could plot the excluded trips and check whether they all lack fixes along the same stretch of road.
 
 Before drawing, we assign a color to each face-destination pair and store the share of each route in a dictionary that we can query from the figure. We also define the short destination names for the legend:
 
@@ -4185,7 +4201,11 @@ time_table = (
 time_table
 ```
 
-On eight of the ten routes, the estimated time is between 6% and 12% lower than the FMS median (a ratio between 0.88 and 0.94). On the two routes of face 4, which are the shortest, the ratio drops to 0.85 and 0.77, because on short trips any error at departure or arrival weighs more. Why is the bias systematic? There is a mathematical reason: The **arithmetic** mean of speeds overestimates the effective speed of a trip. If a truck covers $n$ stretches of equal length with speeds $v_{k}$, the effective speed is the **harmonic** mean, and by Jensen's inequality we have
+For eight of the ten routes, the estimated travel time divided by the median FMS time ranges from 0.88 to 0.94. We underestimated the median by 6% to 12%. For the two shortest routes, both from face 4, the ratios were 0.85 and 0.77.
+
+Recall the two-minute difference between trips in our opening example. We have now separated trips by route. How does averaging speeds affect our estimates? Suppose a truck travels 1 km at 12 km/h and another kilometer at 24 km/h. The two legs take 5 and 2.5 minutes, respectively. Dividing 2 km by the arithmetic mean speed of 18 km/h gives 6 minutes and 40 seconds, which falls 50 seconds short of the actual travel time.
+
+In general, for $n$ segments of equal length traveled at positive speeds $v_{k}$, the effective speed is the **harmonic mean** of the segment speeds. Applying Jensen’s inequality to the reciprocal function gives
 
 ::: {.eq-scroll}
 $$
@@ -4194,17 +4214,19 @@ $$
 $$
 :::
 
-In other words, the real time is longer than the one computed with average speeds. If, in addition, there are signal losses that bias the data toward the fast stretches, or brief stops that the movement filter discards, the bias grows. The lesson is practical: **a travel time derived from a speed map needs to be calibrated against the FMS times**, and it is reasonable to use this ratio as a correction factor, as long as we verify that it remains stable over time.
+Equality holds in equation (16) when all speeds are equal. In our calculation we average speeds from neighboring voxels for each segment, then add the estimated segment times. We compare that sum with the median duration of several trips. The inequality illustrates one effect of averaging speeds. It cannot by itself account for the differences in the table.
+
+For example, given a ratio of 0.88 and an estimated time of 8.8 minutes, we would divide 8.8 by 0.88 to recover the median of 10 minutes. Before applying that adjustment to other shifts, we would need to check whether the ratio holds for trips excluded from its calculation and review which stops we removed when filtering fixes.
 
 ## How well did we reconstruct the mine?
 
 ### The hidden truth
 
-It is time to open the truth files. We compare the skeleton with the true roads using two metrics. For a set of true points $\mathcal{T}$ and a set of inferred points $\mathcal{Q}$, the **coverage** at a tolerance $\tau$ is the fraction of true points that have some inferred point within a distance less than or equal to $\tau$:
+We have compared trip clusters with the routes assigned to each cycle. We can now compare the centerlines with the original road vertices. Let $\mathcal{T}$ denote the set of points on the original network and $\mathcal{Q}$ the set of skeleton points. For a tolerance $\tau$, we define **coverage** as the fraction of original points with at least one skeleton point at a distance less than or equal to $\tau$:
 
 ::: {.eq-scroll}
 $$
-\text{coverage}_{\tau}=\frac{1}{\left|\mathcal{T}\right|}\sum_{\mathbf{t}\in\mathcal{T}}\mathbb{1}\left[\min_{\mathbf{q}\in\mathcal{Q}}\left\lVert\mathbf{t}-\mathbf{q}\right\rVert\leq\tau\right]
+\text{coverage}_{\tau}=\frac{1}{\left|\mathcal{T}\right|}\sum_{\mathbf{t}\in\mathcal{T}}\mathbf{1}\left[\min_{\mathbf{q}\in\mathcal{Q}}\left\lVert\mathbf{t}-\mathbf{q}\right\rVert\leq\tau\right]
 \tag{17}
 $$
 :::
@@ -4252,7 +4274,9 @@ network_quality = pd.Series(
 network_quality
 ```
 
-The skeleton has a median error of 4.5 m and a 95th percentile of 14.3 m, and it covers 92% of the true road at 15 m and 98% at 25 m. The inferred length (6.23 km) matches the true one (6.23 km) almost exactly, a coincidence that is partly lucky: A missing road is offset by small deviations that lengthen others. @fig-rutas-verdad-versus-inferencia overlays both networks.
+For each skeleton point we measured the distance to the nearest point on the original network. The median was 4.5 m and the 95th percentile was 14.3 m. Reversing the search, we found a skeleton point within 15 m of 92% of the original points. At 25 m, coverage increased to 98%.
+
+Both networks measure 6.23 km to two decimal places. How can the skeleton be missing an endpoint? We can use @fig-rutas-verdad-versus-inferencia to examine where differences in segment lengths offset one another in the total.
 
 Before plotting, we select the nodes that we want to label (the faces, the crusher, the dump, and the workshop) and gather their coordinates in an array:
 
@@ -4382,7 +4406,9 @@ vertical_summary = pd.Series(
 vertical_summary
 ```
 
-The vertical error is small: The estimated elevation deviates from the true one by a median of 0.25 m, with a 95th percentile of 1.3 m and a mean bias that is almost zero (0.08 m). This seems surprising, because an isolated fix has a vertical error of several meters. The explanation is the same one we saw in the plan view: Each voxel averages dozens of fixes and each skeleton point averages many voxels, so the noise, which is independent between fixes, cancels out. Mind what this does **not** say: In our simulation the elevation error is unbiased, while a real GPS can have slow drifts and systematic differences between units that no average removes. This result is therefore an optimistic bound, and in a real operation it is wise to calibrate the elevation against a topographic survey before using it to compute grades.
+The median absolute elevation error was 0.25 m and the 95th percentile was 1.3 m. We retained the sign of each difference to calculate the mean bias of 0.08 m. The reference elevation comes from the nearest original point in plan view. On a ramp, shifting that point along the centerline also changes the reference elevation.
+
+Averaging observations from several trucks reduces some of the variability we introduced in the simulation. If all receivers systematically reported elevations 2 m too high, the average would retain the full 2 m offset. We would need points of known elevation to estimate such an offset.
 
 @fig-rutas-verdad-3d overlays both networks in space. If we rotate it, we see that the blue line follows the gray ribbon both in plan and in height:
 
@@ -4454,12 +4480,14 @@ fig.update_layout(
 show_plotly(fig)
 ```
 
-Now we can solve the two mysteries that we left pending in the skeleton. First, the two nearby junctions: They correspond to **one** real junction, the one at the pit rim where the roads to the crusher and to the waste dump split and where the main ramp and its bypass join. The skeleton represents it with two nodes because the band of fixes is wide right there, and the union of four roads does not thin down to a single point. With this, the skeleton found four of the five real junctions, one of them split into two nodes. Second, the missing endpoint: It is the **access road to the workshop**, the only one that the skeleton did not recover, and that is also why the fifth junction does not appear, where that road joins the route to the waste dump. Its cells accumulate about 12 passes or fewer, and over a good part of its length they fall below the low threshold of 8, so the hysteresis discards it. The DBSCAN mask did contain it, but the skeleton stage is more demanding.
+The two junctions near the pit rim correspond to one junction in the original network. The main ramp, its bypass, and the roads to the crusher and waste dump meet there. Thinning the band of fixes from all four roads gave us two nodes.
+
+The missing endpoint belongs to the shop access road. DBSCAN retained this road in the mask. Its cells accumulated about 12 passes or fewer, and much of the road fell below the lower hysteresis threshold of 8 passes. Losing the access road also removed its junction with the waste dump road. We recovered four of the five original junctions and represented one of them with two nodes.
 
 ::: {.callout-warning}
 ## Little-used roads are the first to disappear
 
-Any density-based method is biased toward traffic: The more a road is used, the easier it is to find. Access roads to workshops, parking areas, fuel stations, water wells, or faces that were closed recently are precisely the ones with little traffic, and also the ones that matter most for a safety assessment or for emergency routes. A map inferred this way should declare its **traffic threshold** and deliver, along with the geometry, the number of passes of each stretch, so that whoever uses it knows what it cannot see.
+From the skeleton alone, could we tell whether no trucks visited the shop or just a few did? Here we could locate the shop using stationary fixes and trace its approach using moving fixes. To repeat the check for another period, we should keep the mask, cell pass counts, and thresholds along with the road centerlines.
 :::
 
 ### What happens if the GPS is worse
@@ -4639,17 +4667,19 @@ fig.update_yaxes(title_text="Noise (× base error)", col=1)
 show_plotly(fig)
 ```
 
-@fig-rutas-estres holds a result that runs against intuition: **GPS noise matters much less than the reporting rate**. Multiplying the measurement error sixfold (from 0.5 to 3 times the base) barely changes the median skeleton error, which rises from 3.5 to 5.1 m with fixes every 10 s. In contrast, with the base error, going from 20 to 60 s between fixes triples it, from about 4.6 to about 14.7 m, and the coverage at 25 m falls from 0.98 to 0.67. The reason is equation (4): With widely spaced fixes the truck covers hundreds of meters between one fix and the next, the skeleton cuts every curve, and the chord error dominates the measurement error. Averaging many passes reduces the random error of each fix, but no average recovers a curve that no fix ever touched.
+In @fig-rutas-estres, first hold the reporting interval at 10 seconds. Increasing the GPS error multiplier from 0.5 to 3 raises the median skeleton error from 3.5 to 5.1 m. Now hold the multiplier at 1 and increase the reporting interval from 20 to 60 seconds. The median error increases from 4.6 to 14.7 m and coverage within 25 m drops from 0.98 to 0.67.
+
+Recall the truck traveling at 36 km/h. It covers 600 m in 60 seconds. According to equation (4), tripling the chord length at a fixed radius increases the estimated deviation by a factor of nine, provided the approximation still holds. Longer intervals also leave us with fewer fixes to reconstruct the alignment. In these two-day simulations, changing the interval produced the larger of the two differences we calculated.
 
 ::: {.callout-warning}
 ## A result conditioned on unbiased noise
 
-Our simulator produces **zero-mean** errors: Each fix drifts away from the truth in a random direction. Those errors cancel out as passes accumulate. A systematic error, such as a fixed offset of the antenna or a reflection that repeats the same error at the same place, does not cancel, and it would shift the skeleton without any internal metric warning us. This conclusion should be verified with real data: For example, by comparing the skeleton with a survey of a known stretch.
+Suppose every truck reports positions 5 m east of its actual location along a particular bend. Additional passes could reduce the scatter in our centerline estimate while leaving it 5 m east of the road. In the preceding simulations we varied the spread of a zero-mean error. To investigate a systematic offset, we could compare the fixes with a surveyed bend, grouping them by truck and direction of travel.
 :::
 
 ### Sensitivity to the DBSCAN parameters
 
-An uncomfortable question remains: How sensitive is the result to $\varepsilon$ and to the minimum number of passes? We sweep five radii (from 6 to 24 m) and five traffic thresholds (from 1 to 100 passes) over the main window, and for each combination we record what fraction of the passes the mask retains and what fraction of the workshop road survives.
+How much of the shop access road can we recover as we vary the radius $\varepsilon$ and minimum pass count? For each of 25 combinations of five radii from 6 to 24 m and five minimum counts from 1 to 100 passes, we will calculate the fraction of access road points within 15 m of a retained voxel. We will compare it with the fraction of passes retained across the network:
 
 ```{python}
 #| label: rutas-sensibilidad-ejecucion
@@ -4766,30 +4796,32 @@ fig.update_yaxes(title_text="Radius eps", col=1)
 show_plotly(fig)
 ```
 
-@fig-rutas-sensibilidad-dbscan separates two behaviors. On the left, the mask retains almost all the traffic in almost every combination: With $\varepsilon\geq12$ m it retains 97% or more of the passes even with a minimum of 100 passes, and only with a very small radius (6 m) and a demanding threshold does it lose an appreciable share (72%). That is, **the traffic is concentrated in a few corridors**, and the mask of what matters is robust. On the right, in contrast, the low-traffic road is very sensitive: It survives intact with a minimum of 5 passes, 76% with 20, and barely 24% with 50 passes. The conclusion is the same as before, seen from another angle: The parameters hardly matter for the main roads and decide everything for the marginal ones.
+Read the 12 m row in both panels of @fig-rutas-sensibilidad-dbscan. At minimum counts of 5, 20, and 50 passes, we retain 99%, 98%, and 98% of all passes, respectively. The corresponding coverage of the shop access road is 100%, 76%, and 24%. Increasing the minimum from 20 to 50 passes reduces access road coverage by 52 percentage points even though the rounded percentage of passes retained stays the same.
 
-## What this map does not let us conclude
+For $\varepsilon\geq12$ m we retained at least 97% of passes in every combination tested. The smallest value in the left panel occurs at a radius of 6 m and a minimum of 100 passes. We retained 72% of passes and excluded the remaining 28%.
 
-Before closing, it is important to lay out the limits of what we did:
+## Scope of the road network reconstruction
+
+What would we need to check before using this network to calculate haul distances for another shift?
 
 - **It is not an authoritative map:** It describes where the trucks drove, not where driving is permitted.
 - **It is descriptive, not causal:** The fact that a route is used more does not mean that it is better. Route assignment depends on queues, operational constraints, and dispatch decisions that we did not model.
 - **It depends on the data window:** Three days of data cannot tell a new road from an occasional one. A real operation is better analyzed with layers by period (for example, monthly) to observe how the network evolves.
-- **The elevation is unreliable:** Vertical inference is much noisier than horizontal inference. Our skeleton is two-dimensional, so two roads that cross at different elevations would be confused. In a pit with spiral ramps that merge is a real possibility, and to avoid it we must include the elevation in the embedding, as we did with $\lambda_{z}$, and verify the separation.
-- **The thresholds were tuned with the truth:** We chose the hysteresis thresholds (8 and 24 passes) by trying a few combinations against the hidden network. In a real application we will not have that reference: We will have to set them by visual inspection, by stability across time windows, and against a spot survey, and report the quality as an optimistic estimate.
-- **The noise is zero-mean:** It is the strongest assumption of the whole experiment, and the one most likely to fail in a real operation.
+- **Grade separations:** Extracting a skeleton in plan view can join roads that cross at different elevations. Even after including elevation through $\lambda_{z}$ in the distance between samples, we need to check whether any trips actually move from one branch to the other at the inferred junction.
+- **Threshold selection:** We chose the hysteresis thresholds of 8 and 24 passes after comparing several combinations against the original network. To evaluate them in the field, we could set aside a surveyed area and exclude it from tuning.
+- **Position error:** Before comparing centerlines across periods, check which trucks used the road in each period. A systematic offset in one truck’s positions could look like a change in alignment.
 - **The sample is the haulage fleet:** The roads used only by pickup trucks, auxiliary equipment, or drilling equipment do not appear.
-- **A good match with the FMS does not validate the map:** The 98% agreement of the geofences and the good fit of the times tell us that the sources are consistent with each other, not that either is exact.
+- **Comparison with the FMS:** Of the loaded trips, 98% ended inside the geofence of the recorded destination. This checks destination assignments. Measuring centerline error requires an independent geometric reference.
 
 ## Final remarks
 
-We started from a simple question: Can we draw the road map of a mine just by listening to its trucks? The answer of the experiment is yes, with caveats. With three days of noisy fixes from eight trucks, we recovered the main roads with a median error of 4.5 m, we separated the alternative routes of each face-destination pair without a single mistake in any of the four pairs that had more than one, and we obtained a speed map that reproduces the physics of the loaded climb and the empty descent.
+Recall the two trips from the same face to the crusher. For face 1, we identified two routes. One accounted for 64% of trips and the other for the remaining 36%. Grouping travel times by face and destination alone would have given us a single median for trips along both routes.
 
-What we learned boils down to three ideas. The first is that **each question calls for its own tool**. Weighted density with direction gives a mask of where the trucks drive; the skeleton turns the mask into a network; the clustering of complete trips separates routes; and convex hulls delimit compact areas, where it is appropriate to use them. Applying any of them outside its territory (a hull to a corridor, a DBSCAN to the whole network expecting routes) produces results that look reasonable and are not.
+To separate these trips, we kept track of the order in which each truck visited points along the road. We used the convex hulls of the work areas to trim maneuvers at the endpoints and compared the paths between those areas. For all four pairs with two simulated routes, the HDBSCAN groups matched the simulated trip assignments.
 
-The second idea is that **the reporting rate weighs more than the accuracy of the fixes**. A GPS with more error but more frequent fixes describes the curves better than one that is more accurate but more widely spaced. This is counterintuitive, because we tend to talk about GPS accuracy as if it were its only relevant property, and it has a concrete practical consequence: Before investing in improving the accuracy of the receivers, it is worth checking how often they report.
+To reconstruct the centerlines, we pooled passes from all eight trucks. With three days of records, we obtained a median error of 4.5 m. Repeating the analysis with reporting intervals as long as 60 seconds showed how much detail we could lose on bends. This gives us a reason to examine the distribution of actual intervals even when we know the reporting frequency configured in the FMS.
 
-The third is that **an inferred map is a measurement with a declared bias**. The roads with little traffic are left out or depend on thresholds; systematic antenna errors do not average out; elevation and crossings at different heights demand care; and the quality that we report for this experiment is optimistic, because we know the truth and can validate against it. Delivering a map like this without its number of passes, its time window, and its parameters means delivering less information than it seems.
+The shop access road illustrates why we also measured coverage. If we drop an entire branch, none of its points enter the median skeleton error calculation. When we calculate coverage, every point on that branch remains in the reference network.
 
 If we were to take this tool to a real operation, I would personally check five things:
 
@@ -4799,4 +4831,6 @@ If we were to take this tool to a real operation, I would personally check five 
 - **Independent validation:** Compare at least one stretch with a survey, to measure whether there are biases that zero-mean noise hides.
 - **Documentation of the parameters:** Traffic thresholds, radii, and cleaning rules, which must accompany the map.
 
-Several questions remain open that we did not develop here. One is to turn the skeleton into a **directed** graph with attributes (length, grade, speed by direction, and traffic), which would let us simulate cycles or search for minimum-time routes. Another is automatic change detection: Compare the network of two windows and report which roads appeared, disappeared, or shifted. And a third is to integrate the vertical information from a topographic survey to correct the elevation. Each deserves its own treatment, and none changes the essence of the path: First understand how the data are measured, then choose the right tool for each question, and finally ask ourselves what the results do not let us conclude.
+We could extend the exercise by representing each segment as two directed edges and assigning each its length, grade, pass count, and speed in that direction. We could then estimate loaded and empty travel times separately and compare them with cycles from another shift.
+
+Reconstructing the network for consecutive periods would also let us track changes in access roads as faces and dumps advance. We would need to distinguish a change in alignment from a drop in traffic, as the shop access road illustrates, and check elevations against a survey.

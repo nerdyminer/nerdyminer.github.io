@@ -1,0 +1,3066 @@
+---
+title: "Interpolación con <strong><font color='darkmagenta'>Scipy</font></strong>"
+subtitle: "Polinomios, splines, señales con brechas, curvas paramétricas, interpolación en varias dimensiones y kriging ordinario con `scipy.interpolate`, aplicados a granulometrías, datos de planta, frentes de hundimiento y estimación de leyes"
+section_href: "/clases/data-analytics/computacion-cientifica-en-python/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 6
+resources:
+  - datasets/pi_data.csv
+  - datasets/caving_front.csv
+  - datasets/blocks_3d.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+En un análisis granulométrico del producto de molienda hemos obtenido un 75.6% pasante en la malla de 212 µm y un 86.7% en la de 300 µm. ¿Qué abertura le asignaríamos al 80% pasante? Para efectuar el cálculo requerimos establecer cómo varía el porcentaje pasante entre ambas aberturas. Estudiaremos el efecto de esta elección sobre el $P_{80}$ utilizando los interpoladores de `scipy.interpolate`. Aplicaremos estos procedimientos al análisis de señales de planta y a la representación de un frente de hundimiento. Finalmente, compararemos distintas estimaciones de la ley de cobre de un banco, incluyendo la que obtendremos mediante **kriging ordinario**.
+:::
+
+::: {.class-keywords}
+[Scipy]{.class-keyword}
+[`scipy.interpolate`]{.class-keyword}
+[Interpolación polinomial]{.class-keyword}
+[Fenómeno de Runge]{.class-keyword}
+[Splines cúbicos]{.class-keyword}
+[PCHIP y Akima]{.class-keyword}
+[Splines de suavizado]{.class-keyword}
+[Datos faltantes]{.class-keyword}
+[Curvas paramétricas]{.class-keyword}
+[Curvatura]{.class-keyword}
+[Datos dispersos]{.class-keyword}
+[Funciones de base radial]{.class-keyword}
+[Variograma]{.class-keyword}
+[Kriging ordinario]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase de matrices dispersas](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/) utilizamos las leyes de los bloques de un yacimiento de cobre para simular los errores de clasificación que podíamos cometer al asignarles un destino. Para ello promediamos las leyes de bloques vecinos y multiplicamos el resultado por una variable aleatoria lognormal. En esta oportunidad seleccionaremos sólo 250 bloques de un banco y utilizaremos sus leyes para estimar las de los bloques restantes. Reservaremos estas últimas a fin de evaluar las estimaciones.
+
+Consideremos previamente el problema del análisis granulométrico. Si representamos la abertura de una malla mediante $x$ y el porcentaje pasante acumulado mediante $F(x)$, conocemos los valores de $F$ para un número reducido de aberturas. Denominaremos **interpolación** al procedimiento mediante el cual construimos una función que reproduce los valores observados en los puntos conocidos y que podemos evaluar en posiciones intermedias.
+
+En nuestro ejemplo podríamos suponer que el porcentaje pasante varía linealmente con la abertura o bien con su logaritmo. En ambos casos reproduciremos los porcentajes medidos en las mallas de 212 y 300 µm. Sin embargo, al resolver la ecuación $F(x) = 80$ obtendremos dos valores distintos de $x$. Antes de efectuar esta comparación estudiaremos cómo construir una función interpoladora y bajo qué condiciones podemos determinarla en forma única.
+
+Recorreremos el tema en este orden:
+
+1. **El problema de interpolación:** La formulación general como un sistema lineal, la interpolación polinomial, el mal condicionamiento de la matriz de Vandermonde y el fenómeno de Runge.
+2. **Splines:** Polinomios por tramos, sus condiciones de borde y los interpoladores que preservan la monotonía, aplicados al cálculo del P80 de un análisis granulométrico.
+3. **Señales con datos faltantes:** Cómo rellenar las brechas de una señal de planta, cuándo no hacerlo y cómo suavizar una señal ruidosa con un spline.
+4. **Curvas paramétricas:** Cómo representar un frente de hundimiento como una curva cerrada y calcular su curvatura.
+5. **Interpolación en varias dimensiones:** Grillas regulares, triangulaciones, el inverso de la distancia y las funciones de base radial, comparados en un banco del modelo de bloques.
+6. **Kriging ordinario:** El variograma como modelo de la continuidad espacial, el sistema de kriging y su varianza, y una validación cruzada.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+La organización general sigue la [guía de interpolación de <strong><font color='darkmagenta'>Scipy</font></strong>](https://docs.scipy.org/doc/scipy/tutorial/interpolate.html) y la [documentación de `scipy.interpolate`](https://docs.scipy.org/doc/scipy/reference/interpolate.html), y retoma, ampliados, varios ejemplos de un apunte antiguo del autor sobre interpolación con <strong><font color='darkmagenta'>Scipy</font></strong>. La teoría de splines sigue a de Boor (2001); los interpoladores monótonos, a Fritsch y Carlson (1980) y a Akima (1970); los splines de suavizado y la validación cruzada generalizada, a Craven y Wahba (1979); y el inverso de la distancia, a Shepard (1968). La sección de kriging sigue la presentación de Emery (2000) y de Chilès y Delfiner (2012), sobre la base de Matheron (1963).
+:::
+
+## Preparación del entorno
+
+Usaremos el subpaquete `scipy.interpolate`, que reúne los interpoladores en una, dos y más dimensiones, y el subpaquete `scipy.spatial`, que contiene las triangulaciones, los árboles de búsqueda de vecinos y las funciones de distancia. Para ajustar un modelo de variograma usaremos `curve_fit()`, de `scipy.optimize`, que ya conocemos de la [clase de análisis estadístico](/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/). Importamos todas las dependencias:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from cycler import cycler
+from matplotlib import patches
+from numpy.polynomial import Chebyshev, Polynomial
+from scipy import interpolate, linalg, spatial
+from scipy.optimize import curve_fit
+```
+
+Importamos el subpaquete `scipy.interpolate` con su propio nombre, `interpolate`, para que cada llamada deje claro de dónde viene. Las clases `Polynomial` y `Chebyshev` pertenecen al módulo `numpy.polynomial` de <strong><font color='darkmagenta'>Numpy</font></strong>, que presentaremos en la próxima sección. Las figuras siguen el esquema de publicación científica de la [clase de estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) de <strong><font color='darkmagenta'>Matplotlib</font></strong>:
+
+```{python}
+# Definimos la paleta de Okabe e Ito, que distingue bien los colores con daltonismo.
+okabe_ito = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#000000",
+]
+
+# Reunimos las convenciones de una figura para publicación en un diccionario de parámetros.
+paper_style = {
+    "figure.dpi": 90,
+    "figure.facecolor": "white",
+    "font.family": "serif",
+    "font.serif": ["STIXGeneral", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+    "font.size": 12,
+    "figure.titlesize": 14,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "figure.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "legend.title_fontsize": 10,
+    "axes.linewidth": 0.9,
+    "axes.grid": False,
+    "axes.prop_cycle": cycler(color=okabe_ito),
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 6),
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "ytick.minor.visible": True,
+    "xtick.major.size": 6,
+    "ytick.major.size": 6,
+    "xtick.minor.size": 3,
+    "ytick.minor.size": 3,
+    "xtick.major.width": 0.9,
+    "ytick.major.width": 0.9,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "lines.linewidth": 1.6,
+}
+
+# Aplicamos la hoja de estilo sobre el estilo de fábrica.
+plt.style.use(["default", paper_style])
+```
+
+Varios ejemplos usan números aleatorios, así que fijamos un generador con una semilla:
+
+```{python}
+# Creamos un generador de números aleatorios con una semilla fija.
+rng = np.random.default_rng(42)
+```
+
+## El problema de interpolación
+
+Supongamos que conocemos $n$ puntos $(x_{1}, y_{1}), \dots, (x_{n}, y_{n})$, con las abscisas $x_{i}$ distintas entre sí, a las que llamaremos **nodos**. Buscamos una función $f$ que pase por todos ellos, es decir, que cumpla las **condiciones de interpolación** $f(x_{i}) = y_{i}$ para $i = 1, \dots, n$. Para que el problema sea manejable, restringimos la búsqueda a las combinaciones lineales de $n$ funciones conocidas $\phi_{1}, \dots, \phi_{n}$, que llamaremos **funciones base**:
+
+::: {.eq-scroll}
+$$
+f(x) = \sum_{j=1}^{n} c_{j}\,\phi_{j}(x)
+\tag{6.1}
+$$
+:::
+
+donde $c_{1}, \dots, c_{n}$ son coeficientes por determinar. Al imponer las condiciones de interpolación, cada nodo aporta una ecuación lineal en los coeficientes, y el problema completo se convierte en un sistema de $n$ ecuaciones con $n$ incógnitas:
+
+::: {.eq-scroll}
+$$
+\underbrace{\begin{pmatrix}
+\phi_{1}(x_{1}) & \phi_{2}(x_{1}) & \cdots & \phi_{n}(x_{1}) \\
+\phi_{1}(x_{2}) & \phi_{2}(x_{2}) & \cdots & \phi_{n}(x_{2}) \\
+\vdots & \vdots & \ddots & \vdots \\
+\phi_{1}(x_{n}) & \phi_{2}(x_{n}) & \cdots & \phi_{n}(x_{n})
+\end{pmatrix}}_{\boldsymbol{\Phi}}
+\begin{pmatrix} c_{1} \\ c_{2} \\ \vdots \\ c_{n} \end{pmatrix}
+=
+\begin{pmatrix} y_{1} \\ y_{2} \\ \vdots \\ y_{n} \end{pmatrix}
+\tag{6.2}
+$$
+:::
+
+Dicho de otra forma, interpolar es resolver $\boldsymbol{\Phi}\mathbf{c} = \mathbf{y}$, donde el elemento de la fila $i$ y la columna $j$ de la matriz $\boldsymbol{\Phi} \in \mathbb{R}^{n \times n}$ es el valor de la función base $j$ en el nodo $i$. La elección de las funciones base decide todo lo demás: Qué tan fácil es resolver el sistema, qué tan estable es su solución frente a errores de redondeo y cómo se comporta la función entre los nodos. A lo largo de la clase veremos varias familias de funciones base, y esta formulación nos acompañará hasta el kriging.
+
+### Interpolación polinomial
+
+La elección más natural es la **base canónica** de los polinomios de grado menor que $n$, es decir, $\phi_{j}(x) = x^{j-1}$, con lo cual $f$ es un polinomio $p(x) = c_{1} + c_{2}x + \dots + c_{n}x^{n-1}$. En ese caso, la matriz $\boldsymbol{\Phi}$ toma una forma especial, conocida como **matriz de Vandermonde**:
+
+::: {.eq-scroll}
+$$
+\mathbf{V} =
+\begin{pmatrix}
+1 & x_{1} & x_{1}^{2} & \cdots & x_{1}^{n-1} \\
+1 & x_{2} & x_{2}^{2} & \cdots & x_{2}^{n-1} \\
+\vdots & \vdots & \vdots & \ddots & \vdots \\
+1 & x_{n} & x_{n}^{2} & \cdots & x_{n}^{n-1}
+\end{pmatrix}
+\tag{6.3}
+$$
+:::
+
+Su determinante es el producto de todas las diferencias $x_{k} - x_{i}$ con $i < k$, que es distinto de cero si los nodos son distintos. Por lo tanto, **por $n$ puntos con abscisas distintas pasa un único polinomio de grado menor que $n$**, el polinomio interpolador.
+
+**Ejemplo 6.1 – Un polinomio por tres puntos:** Busquemos el polinomio de grado 2 que pasa por los puntos $(-1, -1)$, $(2, -4)$ y $(4, 4)$. La función `np.vander()` construye la matriz de Vandermonde a partir de los nodos, y con el argumento `increasing=True` ordena las potencias de menor a mayor, como en la ecuación (6.3). Resolvemos el sistema con `linalg.solve()`, de `scipy.linalg`:
+
+```{python}
+# Definimos los nodos y los valores que debe tomar el polinomio.
+x_nodes = np.array([-1.0, 2.0, 4.0])
+y_nodes = np.array([-1.0, -4.0, 4.0])
+
+# Construimos la matriz de Vandermonde con las potencias en orden creciente.
+vandermonde = np.vander(x_nodes, increasing=True)
+
+# Resolvemos el sistema lineal para obtener los coeficientes.
+coefficients = linalg.solve(vandermonde, y_nodes)
+
+print(vandermonde)
+print(f"Coeficientes: {coefficients}")
+```
+
+Los coeficientes son $c_{1} = -4$, $c_{2} = -2$ y $c_{3} = 1$, así que el polinomio interpolador es $p(x) = x^{2} - 2x - 4$. Podemos comprobar las condiciones de interpolación evaluándolo en los nodos con `np.polyval()`, que espera los coeficientes de mayor a menor grado, al revés de como los obtuvimos:
+
+```{python}
+# Evaluamos el polinomio en los nodos, con los coeficientes de mayor a menor grado.
+np.polyval(coefficients[::-1], x_nodes)
+```
+
+El polinomio toma exactamente los valores pedidos. ◼︎
+
+### El mal condicionamiento de la matriz de Vandermonde
+
+El ejemplo anterior funciona, pero el método no escala. A medida que crece el número de nodos, las columnas de la matriz de Vandermonde se parecen cada vez más entre sí: En un intervalo positivo, las funciones $x^{10}$ y $x^{11}$ son casi proporcionales, y sus columnas, casi paralelas. Un sistema con columnas casi paralelas es **mal condicionado**: Pequeños cambios en los datos, como los errores de redondeo de la aritmética de punto flotante, producen cambios enormes en la solución.
+
+La medida de esa sensibilidad es el **número de condición** $\kappa(\mathbf{A}) = \lVert\mathbf{A}\rVert\,\lVert\mathbf{A}^{-1}\rVert$ de la matriz. Si $\kappa(\mathbf{A}) \approx 10^{k}$, al resolver el sistema podemos perder hasta $k$ dígitos de precisión. Como la aritmética de doble precisión trabaja con unos 16 dígitos, un número de condición de $10^{16}$ significa que la solución puede no tener ningún dígito correcto.
+
+**Ejemplo 6.2 – El número de condición de la matriz de Vandermonde:** Supongamos que queremos interpolar una señal horaria a lo largo de un día, con nodos equiespaciados entre las 0 y las 24 horas. Calculemos con `np.linalg.cond()` el número de condición de la matriz de Vandermonde para distintos números de nodos. Comparemos tres casos: Los nodos en horas, los mismos nodos reescalados al intervalo $[-1, 1]$ y una base distinta, la de los polinomios de Chebyshev, que presentaremos en un momento y cuya matriz construye `chebvander()`:
+
+```{python}
+# Calculamos el número de condición para distintos números de nodos.
+condition_rows = []
+for n_i in [5, 10, 15, 20, 25]:
+    hours_i = np.linspace(0, 24, n_i)
+    scaled_i = np.linspace(-1, 1, n_i)
+    condition_rows.append(
+        {
+            "Nodos": n_i,
+            "Vandermonde en horas": np.linalg.cond(np.vander(hours_i, increasing=True)),
+            "Vandermonde en [-1, 1]": np.linalg.cond(np.vander(scaled_i, increasing=True)),
+            "Chebyshev en [-1, 1]": np.linalg.cond(
+                np.polynomial.chebyshev.chebvander(scaled_i, n_i - 1)
+            ),
+        }
+    )
+
+# Reunimos los resultados en una tabla.
+condition_table = pd.DataFrame(condition_rows).set_index("Nodos")
+condition_table.map(lambda value: f"{value:.1e}")
+```
+
+Al utilizar 25 nodos y expresar el tiempo en horas obtenemos un número de condición del orden de $10^{34}$. Recordemos que el número de condición nos permite acotar la amplificación de una perturbación relativa de los datos. El error que efectivamente obtendremos dependerá también de la dirección de dicha perturbación.
+
+Al trasladar y reescalar los nodos al intervalo $[-1,1]$, las potencias de cada abscisa quedan acotadas en valor absoluto por 1. Manteniendo estos mismos nodos y utilizando la base de Chebyshev, para 25 puntos obtenemos un número de condición del orden de $10^{5}$, aproximadamente seis órdenes de magnitud inferior al de la base canónica en el intervalo reescalado. En ambos casos estamos representando el mismo espacio de polinomios. ◼︎
+
+La lección es que **la base canónica es una mala base para trabajar con polinomios de grado alto**, aunque sea la más natural para escribirlos. Por eso, en la práctica, los polinomios interpoladores se calculan con otras bases o con fórmulas que evitan resolver el sistema.
+
+### Polinomios con <font color='darkmagenta'>Numpy</font>
+
+El módulo `numpy.polynomial` de <strong><font color='darkmagenta'>Numpy</font></strong> ofrece una clase para cada familia de polinomios: `Polynomial` para la base canónica, `Chebyshev`, `Legendre`, `Laguerre` y `Hermite`. Todas comparten la misma interfaz: Se construyen a partir de sus coeficientes en la base respectiva, se evalúan como funciones y se pueden sumar, multiplicar, derivar e integrar.
+
+**Ejemplo 6.3 – Operaciones con polinomios:** Construyamos el polinomio $p(x) = 2 - x + 5x^{2} - 4x^{3}$ a partir de sus coeficientes, en orden creciente de grado:
+
+```{python}
+# Construimos el polinomio a partir de sus coeficientes en la base canónica.
+p_cubic = Polynomial([2, -1, 5, -4])
+p_cubic
+```
+
+La representación muestra el polinomio con la notación matemática habitual. Podemos evaluarlo en un arreglo de puntos, calcular sus raíces con el método `roots()` y obtener su derivada con el método `deriv()`, que entrega otro objeto `Polynomial`:
+
+```{python}
+# Evaluamos el polinomio, calculamos sus raíces y su derivada.
+print(f"p(0), p(1), p(2): {p_cubic(np.array([0, 1, 2]))}")
+print(f"Raíces: {np.round(p_cubic.roots(), 4)}")
+print(f"Derivada: {p_cubic.deriv()}")
+```
+
+Las raíces son una real y dos complejas conjugadas, como corresponde a un polinomio cúbico con coeficientes reales que corta el eje una sola vez. La derivada, $-1 + 10x - 12x^{2}$, también es un objeto con el que podemos seguir operando. ◼︎
+
+Lo más útil del módulo, para nuestros fines, es el método de clase `fit()`. Dados unos nodos, unos valores y un grado, calcula el polinomio de ese grado que mejor ajusta los datos en el sentido de mínimos cuadrados. Si el grado es $n - 1$, con $n$ nodos, el ajuste es exacto y el resultado es el polinomio interpolador. Además, `fit()` reescala internamente los nodos al intervalo $[-1, 1]$ antes de ajustar, lo que, como vimos en el ejemplo (6.2), mejora mucho el condicionamiento. El intervalo original queda guardado en el atributo `domain` del polinomio, y el reescalado en `window`.
+
+**Ejemplo 6.4 – El polinomio interpolador en dos bases:** Interpolemos con `fit()` los tres puntos del ejemplo (6.1), primero en la base canónica y luego en la de Chebyshev:
+
+```{python}
+# Interpolamos los tres puntos en la base canónica y en la base de Chebyshev.
+p_power = Polynomial.fit(x_nodes, y_nodes, deg=2)
+p_chebyshev = Chebyshev.fit(x_nodes, y_nodes, deg=2)
+
+print(f"Base canónica, dominio {p_power.domain}: {p_power}")
+print(f"Chebyshev, dominio {p_chebyshev.domain}: {p_chebyshev}")
+print(f"Convertido a la base canónica sin reescalar: {p_power.convert()}")
+```
+
+Los coeficientes que muestran ambos objetos son distintos porque están escritos en otra variable, la reescalada, y en otra base. Pero el método `convert()`, que deshace el reescalado y expresa el polinomio en la variable original, recupera $x^{2} - 2x - 4$. Los tres objetos representan la misma función, y cualquiera de ellos se evalúa en los mismos puntos con el mismo resultado. ◼︎
+
+::: {.callout-note}
+## Los polinomios de Chebyshev
+
+Los **polinomios de Chebyshev** de primera especie se definen por la relación $T_{k}(\cos\theta) = \cos(k\theta)$, es decir, son la función coseno vista a través del cambio de variable $x = \cos\theta$. Los primeros son $T_{0}(x) = 1$, $T_{1}(x) = x$ y $T_{2}(x) = 2x^{2} - 1$, y los siguientes se obtienen con la recurrencia $T_{k+1}(x) = 2x\,T_{k}(x) - T_{k-1}(x)$. Como $\lvert\cos(k\theta)\rvert \le 1$, todos oscilan entre $-1$ y $1$ en el intervalo $[-1, 1]$, sin crecer hacia los extremos como las potencias $x^{k}$. Esa es la razón de que sus columnas en la matriz del sistema sean mucho menos parecidas entre sí, y de que el número de condición crezca tan despacio.
+:::
+
+### El fenómeno de Runge
+
+El mal condicionamiento es un problema numérico: Con aritmética exacta desaparecería. Pero los polinomios de grado alto tienen además un problema matemático, que ninguna aritmética resuelve. Lo descubrió Carl Runge en 1901 al interpolar una función de aspecto inocente, la que hoy lleva su nombre:
+
+::: {.eq-scroll}
+$$
+f(x) = \frac{1}{1 + 25x^{2}} \quad ;\quad x \in [-1, 1]
+\tag{6.4}
+$$
+:::
+
+Es una campana suave y simétrica, con todas sus derivadas continuas. Uno esperaría que, al aumentar el número de nodos equiespaciados, el polinomio interpolador se pareciera cada vez más a ella. Ocurre exactamente lo contrario: Cerca de los extremos del intervalo, el polinomio oscila cada vez con más violencia, y el error máximo crece sin límite.
+
+La explicación está en la fórmula del error de interpolación. Si $f$ tiene $n$ derivadas continuas y $p$ es su polinomio interpolador en los nodos $x_{1}, \dots, x_{n}$, para cada $x$ del intervalo existe un punto $\xi$ en él tal que
+
+::: {.eq-scroll}
+$$
+f(x) - p(x) = \frac{f^{(n)}(\xi)}{n!}\prod_{i=1}^{n}\left(x - x_{i}\right)
+\tag{6.5}
+$$
+:::
+
+El error tiene dos factores. El primero depende de la función, a través de su derivada de orden $n$, y en la función de Runge esas derivadas crecen más rápido que $n!$. El segundo depende sólo de los nodos: Es el **polinomio nodal** $\prod_{i}(x - x_{i})$, que con nodos equiespaciados es pequeño en el centro del intervalo y enorme cerca de los extremos. Esa segunda parte sí la podemos controlar eligiendo los nodos. Los nodos que minimizan el máximo del polinomio nodal en $[-1, 1]$ son los **nodos de Chebyshev**, las raíces de $T_{n}$:
+
+::: {.eq-scroll}
+$$
+x_{i} = \cos\left(\frac{(2i - 1)\pi}{2n}\right) \quad ;\quad i = 1, \dots, n
+\tag{6.6}
+$$
+:::
+
+Geométricamente, son las proyecciones sobre el eje horizontal de $n$ puntos equiespaciados sobre una semicircunferencia, y por eso se concentran cerca de los extremos del intervalo, justo donde los nodos equiespaciados fallan.
+
+**Ejemplo 6.5 – El fenómeno de Runge:** Interpolemos la función de Runge con 11 y 17 nodos equiespaciados y con el mismo número de nodos de Chebyshev, y midamos el error máximo sobre una grilla fina del intervalo:
+
+```{python}
+# Definimos la función de Runge.
+def runge(x):
+    return 1 / (1 + 25 * x**2)
+```
+
+Construimos los cuatro interpoladores con `Chebyshev.fit()`, que evita el mal condicionamiento, de modo que lo que veamos sea sólo el efecto de los nodos:
+
+```{python}
+# Definimos una grilla fina para evaluar los interpoladores.
+x_fine = np.linspace(-1, 1, 2001)
+
+# Construimos los interpoladores con nodos equiespaciados y con nodos de Chebyshev.
+runge_fits = {}
+for n_i in [11, 17]:
+    equispaced_i = np.linspace(-1, 1, n_i)
+    chebyshev_nodes_i = np.cos((2 * np.arange(1, n_i + 1) - 1) * np.pi / (2 * n_i))
+    runge_fits[("Equiespaciados", n_i)] = (
+        equispaced_i,
+        Chebyshev.fit(equispaced_i, runge(equispaced_i), deg=n_i - 1),
+    )
+    runge_fits[("Chebyshev", n_i)] = (
+        chebyshev_nodes_i,
+        Chebyshev.fit(chebyshev_nodes_i, runge(chebyshev_nodes_i), deg=n_i - 1),
+    )
+
+# Calculamos el error máximo de cada interpolador.
+for (kind_i, n_i), (_, fit_i) in runge_fits.items():
+    max_error_i = np.abs(fit_i(x_fine) - runge(x_fine)).max()
+    print(f"{kind_i:>14}, {n_i} nodos: error máximo {max_error_i:.4f}")
+```
+
+Con nodos equiespaciados, pasar de 11 a 17 nodos hace crecer el error máximo de cerca de 2 a más de 14: El interpolador empeora al agregar información. Con nodos de Chebyshev ocurre lo esperable, y el error baja de 0.11 a 0.03. La @fig-fenomeno-runge muestra dónde se produce el desastre:
+
+```{python}
+#| label: fig-fenomeno-runge
+#| fig-cap: "El fenómeno de Runge. (a) Interpolación de la función de Runge, en negro, con 11 y 17 nodos equiespaciados; cerca de los extremos el polinomio oscila con una amplitud que crece con el número de nodos. (b) Interpolación con el mismo número de nodos de Chebyshev, que se concentran hacia los extremos y controlan las oscilaciones. Los marcadores muestran los 17 nodos de cada caso."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    sharey=True,
+    layout="constrained",
+)
+panel_titles = ["(a) Nodos equiespaciados", "(b) Nodos de Chebyshev"]
+for ax_i, kind_i, title_i in zip(
+    axes,
+    ["Equiespaciados", "Chebyshev"],
+    panel_titles,
+):
+    ax_i.plot(
+        x_fine,
+        runge(x_fine),
+        color="black",
+        label="Función de Runge",
+    )
+    for n_j, color_j in zip([11, 17], [okabe_ito[0], okabe_ito[1]]):
+        nodes_j, fit_j = runge_fits[(kind_i, n_j)]
+        ax_i.plot(
+            x_fine,
+            fit_j(x_fine),
+            color=color_j,
+            label=f"{n_j} nodos",
+        )
+    nodes_17_i = runge_fits[(kind_i, 17)][0]
+    ax_i.plot(
+        nodes_17_i,
+        runge(nodes_17_i),
+        "o",
+        color=okabe_ito[1],
+        markersize=4,
+    )
+    ax_i.set_ylim(-1.5, 2.0)
+    ax_i.set_xlabel("$x$")
+    ax_i.set_title(title_i, loc="left")
+axes[0].set_ylabel("$f(x)$")
+axes[0].legend(loc="upper center")
+plt.show()
+```
+
+Con 17 nodos equiespaciados, el polinomio se sale del panel cerca de los extremos y llega a valores cercanos a $-14$. Las oscilaciones del panel (a) no son errores de redondeo: Aparecerían igual con aritmética exacta. ◼︎
+
+El fenómeno de Runge tiene una consecuencia práctica directa. En ingeniería rara vez elegimos dónde están los datos: Los sensores registran a intervalos regulares, las mallas de un análisis granulométrico vienen fijadas por una norma y los sondajes se perforan donde se puede. Con nodos que no elegimos, un polinomio de grado alto es una mala idea. La solución que veremos a continuación es renunciar a un único polinomio para todo el intervalo y usar, en cambio, polinomios de grado bajo en cada tramo.
+
+::: {.callout-tip}
+## La fórmula baricéntrica
+
+Cuando sí podemos elegir los nodos, el polinomio interpolador es una herramienta excelente, siempre que no lo calculemos resolviendo el sistema de Vandermonde. La alternativa estable es la **fórmula baricéntrica** de la interpolación de Lagrange, que evalúa el polinomio directamente a partir de los nodos y los valores, sin calcular sus coeficientes. En <strong><font color='darkmagenta'>Scipy</font></strong> la implementa la clase `BarycentricInterpolator`, y con nodos de Chebyshev permite interpolar con cientos de nodos sin perder precisión. Es la base de toda una manera de hacer cálculo numérico con polinomios, desarrollada por Trefethen (2019).
+:::
+
+**Ejemplo 6.6 – Interpolación baricéntrica con muchos nodos:** Interpolemos la función de Runge con 101 nodos de Chebyshev usando `BarycentricInterpolator`. Un polinomio de grado 100 en la base canónica sería imposible de calcular, pero la fórmula baricéntrica no lo necesita:
+
+```{python}
+# Construimos el interpolador baricéntrico con 101 nodos de Chebyshev.
+n_many = 101
+nodes_many = np.cos((2 * np.arange(1, n_many + 1) - 1) * np.pi / (2 * n_many))
+barycentric = interpolate.BarycentricInterpolator(nodes_many, runge(nodes_many))
+
+# Medimos el error máximo sobre la grilla fina.
+print(f"Error máximo con {n_many} nodos: {np.abs(barycentric(x_fine) - runge(x_fine)).max():.1e}")
+```
+
+Con 101 nodos obtenemos un error máximo de aproximadamente $1.9 \times 10^{-9}$ en los puntos que hemos evaluado. Conviene distinguir dos aspectos del cálculo. Al modificar la ubicación de los nodos cambiamos el polinomio que interpola a la función de Runge. Al utilizar la fórmula baricéntrica cambiamos el procedimiento mediante el cual evaluamos dicho polinomio. La rapidez de convergencia que observamos en este ejemplo está relacionada con la analiticidad de la función en un entorno del intervalo de interpolación. ◼︎
+
+## Splines
+
+Si un polinomio de grado alto oscila entre los nodos, la alternativa obvia es usar polinomios de grado bajo, uno en cada tramo entre dos nodos consecutivos, y pegarlos en los nodos. Una función definida así se llama **función polinomial por tramos**, y cuando los trozos se pegan de manera suave, **spline**. El nombre viene de las reglas flexibles de madera o metal que usaban los dibujantes navales para trazar curvas suaves que pasaran por puntos fijados con pesos: La regla se curvaba lo mínimo necesario para pasar por todos ellos, y esa idea de "curvarse lo mínimo" reaparecerá en la teoría.
+
+En adelante supondremos que los nodos están ordenados, $x_{1} < x_{2} < \dots < x_{n}$, y llamaremos **tramo** $k$ al intervalo $[x_{k}, x_{k+1}]$, de longitud $h_{k} = x_{k+1} - x_{k}$.
+
+### Interpolación lineal por tramos
+
+El spline más simple une cada par de nodos consecutivos con un segmento de recta. Es lo que hace un gráfico de líneas, y lo que calcula la función `np.interp()` de <strong><font color='darkmagenta'>Numpy</font></strong>. La interpolación lineal tiene virtudes que no conviene despreciar: Nunca se sale del rango de los dos datos vecinos, no oscila y es local, es decir, cambiar un dato sólo afecta a los dos tramos que lo tocan. Su defecto es que la función resultante tiene esquinas en los nodos: Es continua, pero su derivada salta de un tramo a otro. Si lo que interesa es la pendiente o la curvatura, como ocurrirá con el frente de hundimiento, la interpolación lineal no sirve.
+
+### Splines cúbicos
+
+Un **spline cúbico** es una función $s$ que en cada tramo $k$ es un polinomio de grado 3, $s_{k}(x)$, y que en los nodos interiores es continua junto con su primera y su segunda derivada. Escribamos esas condiciones. Cada polinomio cúbico tiene 4 coeficientes, así que con $n - 1$ tramos hay $4(n - 1)$ incógnitas. Las condiciones son:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+s_{k}(x_{k}) &= y_{k} \quad ;\quad s_{k}(x_{k+1}) = y_{k+1} && k = 1, \dots, n - 1 \\
+s_{k}'(x_{k+1}) &= s_{k+1}'(x_{k+1}) \quad ;\quad s_{k}''(x_{k+1}) = s_{k+1}''(x_{k+1}) && k = 1, \dots, n - 2
+\end{aligned}
+\tag{6.7}
+$$
+:::
+
+La primera línea dice que cada trozo pasa por los dos nodos de su tramo, lo que da $2(n - 1)$ ecuaciones y garantiza además que $s$ sea continua. La segunda pide que la pendiente y la curvatura no salten en los $n - 2$ nodos interiores, lo que da otras $2(n - 2)$ ecuaciones. En total son $4n - 6$ ecuaciones para $4n - 4$ incógnitas: Faltan dos. Las dos ecuaciones que faltan son las **condiciones de borde**, y se imponen en los extremos del intervalo. Las más comunes son:
+
+- **Spline natural:** La curvatura se anula en los extremos, $s''(x_{1}) = s''(x_{n}) = 0$. Es la regla del dibujante, que en sus extremos libres queda recta.
+- **Spline sujeto:** Se fija la pendiente en los extremos, $s'(x_{1})$ y $s'(x_{n})$, cuando se conoce por otra vía.
+- **Condición *not-a-knot*:** Se pide que la tercera derivada también sea continua en el segundo y en el penúltimo nodo, es decir, que los dos primeros tramos sean un mismo polinomio cúbico, y lo mismo los dos últimos. Es la condición por defecto en <strong><font color='darkmagenta'>Scipy</font></strong>, porque no supone nada sobre la función en los extremos.
+- **Spline periódico:** La función, su pendiente y su curvatura coinciden en ambos extremos. Sirve para curvas cerradas y señales periódicas, y lo usaremos con el frente de hundimiento.
+
+Las condiciones de la ecuación (6.7) se pueden reescribir como un sistema tridiagonal en las segundas derivadas de los nodos, que se resuelve en un número de operaciones proporcional a $n$. Por eso un spline cúbico con un millón de nodos se calcula en una fracción de segundo, algo impensable para un polinomio interpolador.
+
+::: {.callout-note}
+## La propiedad de mínima curvatura
+
+El spline cúbico natural tiene una propiedad que justifica el nombre que heredó de los dibujantes. Entre todas las funciones con segunda derivada continua que pasan por los nodos, es la que minimiza la integral $\int_{x_{1}}^{x_{n}} \left[f''(x)\right]^{2}\,dx$, que es aproximadamente la energía de flexión de una regla elástica delgada. Dicho de otra forma, es la interpolación "menos curvada" posible. Esta misma integral volverá a aparecer en los splines de suavizado.
+:::
+
+<strong><font color='darkmagenta'>Scipy</font></strong> ofrece dos formas de construir un spline cúbico interpolador. La clase `CubicSpline` recibe los nodos y los valores, y su argumento `bc_type` fija las condiciones de borde: `"not-a-knot"`, `"natural"`, `"clamped"` (pendiente nula en ambos extremos), `"periodic"` o un par de tuplas que fija una derivada de orden cualquiera en cada extremo. La función `make_interp_spline()` construye el spline en la base de los **B-splines**, una base de funciones por tramos con soporte local, y permite elegir el grado con el argumento `k`. Ambas entregan objetos que se evalúan como funciones y que tienen los métodos `derivative()`, `antiderivative()` e `integrate()`.
+
+**Ejemplo 6.7 – La función de Runge con splines:** Volvamos a la función de Runge y a los nodos equiespaciados con que fracasó el polinomio. Interpolémosla con un spline cúbico para un número creciente de nodos y midamos el error máximo:
+
+```{python}
+# Interpolamos la función de Runge con splines cúbicos y nodos equiespaciados.
+spline_errors = {}
+for n_i in [11, 17, 33, 65, 129]:
+    nodes_i = np.linspace(-1, 1, n_i)
+    spline_i = interpolate.CubicSpline(nodes_i, runge(nodes_i))
+    spline_errors[n_i] = np.abs(spline_i(x_fine) - runge(x_fine)).max()
+
+pd.Series(spline_errors, name="Error máximo").rename_axis("Nodos").map(lambda value: f"{value:.1e}")
+```
+
+Con 11 nodos, el error del spline es del orden de 0.02, casi cien veces menor que el del polinomio con los mismos nodos, y con 17 nodos es de 0.004, cuando el polinomio llegaba a 14. Más importante que esos números es la tendencia: A partir de 33 nodos, cada vez que duplicamos el número de tramos, el error se divide aproximadamente por 16. Ese factor no es casual. Para una función con cuarta derivada continua, el error de un spline cúbico es proporcional a $h^{4}$, donde $h$ es el espaciamiento entre nodos, y al dividir $h$ por 2 el error se divide por $2^{4} = 16$. Los splines convergen con nodos equiespaciados, que son precisamente los que la práctica nos impone. ◼︎
+
+**Ejemplo 6.8 – El efecto de las condiciones de borde:** Las condiciones de borde sólo se notan cerca de los extremos, pero ahí pueden importar mucho. Interpolemos la función $f(x) = e^{x}$ en 6 nodos equiespaciados del intervalo $[0, 2]$ con cuatro condiciones de borde distintas, y midamos el error máximo en el primer tramo y en el tramo central:
+
+```{python}
+# Definimos los nodos y una grilla fina del intervalo.
+exp_nodes = np.linspace(0, 2, 6)
+exp_fine = np.linspace(0, 2, 1001)
+
+# Definimos las condiciones de borde, incluida una que fija la pendiente verdadera.
+boundary_conditions = {
+    "not-a-knot": "not-a-knot",
+    "natural": "natural",
+    "clamped": "clamped",
+    "pendiente exacta": ((1, 1.0), (1, np.exp(2))),
+}
+
+# Medimos el error del spline en el primer tramo y en el tramo central.
+first_span = exp_fine <= exp_nodes[1]
+middle_span = (exp_fine >= exp_nodes[2]) & (exp_fine <= exp_nodes[3])
+boundary_rows = []
+for name_i, bc_i in boundary_conditions.items():
+    spline_i = interpolate.CubicSpline(
+        exp_nodes,
+        np.exp(exp_nodes),
+        bc_type=bc_i,
+    )
+    error_i = np.abs(spline_i(exp_fine) - np.exp(exp_fine))
+    boundary_rows.append(
+        {
+            "Condición": name_i,
+            "Primer tramo": error_i[first_span].max(),
+            "Tramo central": error_i[middle_span].max(),
+        }
+    )
+
+pd.DataFrame(boundary_rows).set_index("Condición").map(lambda value: f"{value:.1e}")
+```
+
+Para $f(x) = e^{x}$ tenemos $f'(0) = f''(0) = 1$. Al especificar `bc_type="clamped"` hemos impuesto $f'(0)=0$ y al construir el spline natural hemos impuesto $f''(0)=0$. En ambos casos conocemos de antemano la discrepancia entre la condición de borde utilizada y la derivada correspondiente de la función que estamos interpolando.
+
+Con la condición *not-a-knot* exigimos que los dos primeros tramos formen parte de un mismo polinomio cúbico y que ocurra lo mismo con los dos últimos. Para los seis nodos del ejemplo podemos observar el efecto de estas condiciones incluso en el tramo central. Si dispusiésemos de mediciones de la pendiente en los extremos, podríamos incorporarlas tal como lo hemos hecho con las derivadas de la función exponencial. ◼︎
+
+### Monotonía y sobreoscilación
+
+Los splines cúbicos tienen un defecto que en ingeniería aparece con frecuencia. Como exigen que la segunda derivada sea continua, no pueden doblar bruscamente, y cuando los datos tienen un cambio abrupto, el spline lo "anticipa" y lo "prolonga": Se pasa por encima del dato más alto y por debajo del más bajo. Ese fenómeno se llama **sobreoscilación** (del inglés *overshoot*), y produce valores que nunca ocurrieron: Una ley negativa, un porcentaje pasante mayor que 100% o una apertura de válvula que la válvula no alcanzó.
+
+La solución es renunciar a la continuidad de la segunda derivada y quedarse con la de la primera. Un **interpolador de Hermite cúbico** usa en cada tramo el polinomio cúbico que pasa por los dos nodos con dos pendientes dadas, $d_{k}$ y $d_{k+1}$, y la libertad para elegir esas pendientes permite controlar la forma. El interpolador **PCHIP** (del inglés *piecewise cubic Hermite interpolating polynomial*) de Fritsch y Carlson (1980) las elige para **preservar la monotonía**: Si los datos crecen entre tres nodos consecutivos, el interpolador también crece, y si los datos tienen un máximo local, el interpolador lo tiene en el mismo nodo. Si $\delta_{k} = (y_{k+1} - y_{k})/h_{k}$ es la pendiente de la cuerda del tramo $k$, la pendiente en un nodo interior es
+
+::: {.eq-scroll}
+$$
+d_{k} =
+\begin{cases}
+0, & \delta_{k-1}\,\delta_{k} \le 0 \\[4pt]
+\dfrac{w_{1} + w_{2}}{\dfrac{w_{1}}{\delta_{k-1}} + \dfrac{w_{2}}{\delta_{k}}}, & \delta_{k-1}\,\delta_{k} > 0
+\end{cases}
+\quad ;\quad w_{1} = 2h_{k} + h_{k-1} \quad ;\quad w_{2} = h_{k} + 2h_{k-1}
+\tag{6.8}
+$$
+:::
+
+La primera línea dice que, si los datos cambian de dirección en el nodo, la pendiente es cero, de modo que el interpolador tiene ahí un extremo y no se pasa de largo. La segunda es una media armónica ponderada de las pendientes de las dos cuerdas vecinas, que siempre queda entre ambas y se acerca a la menor. Por eso, si un tramo es plano y el siguiente sube, la pendiente en el nodo que los separa queda cerca de cero, y el interpolador no se sale del tramo plano.
+
+El interpolador de **Akima** (1970) sigue la misma idea con otra fórmula para las pendientes, que pondera las cuerdas vecinas según qué tan distintas son entre sí. No preserva estrictamente la monotonía, pero evita la mayor parte de la sobreoscilación y produce curvas más naturales que PCHIP cuando los datos no son monótonos. En <strong><font color='darkmagenta'>Scipy</font></strong> están disponibles como las clases `PchipInterpolator` y `Akima1DInterpolator`, esta última con la variante modificada de Akima mediante el argumento `method="makima"`.
+
+**Ejemplo 6.9 – Un cambio de consigna:** La apertura de una válvula de agua de proceso se registra cada hora. Durante las primeras cinco horas permanece en 40%, y a partir de la sexta el operador la abre a 70% y la deja allí. Interpolemos los registros con un spline cúbico, con PCHIP y con Akima modificado:
+
+```{python}
+# Definimos los registros horarios de la apertura de la válvula.
+valve_hours = np.arange(0, 12, 1.0)
+valve_opening = np.where(valve_hours < 5, 40.0, 70.0)
+
+# Construimos los tres interpoladores y los evaluamos en una grilla fina.
+valve_fine = np.linspace(0, 11, 1101)
+valve_interpolators = {
+    "Spline cúbico": interpolate.CubicSpline(valve_hours, valve_opening),
+    "PCHIP": interpolate.PchipInterpolator(valve_hours, valve_opening),
+    "Akima modificado": interpolate.Akima1DInterpolator(
+        valve_hours,
+        valve_opening,
+        method="makima",
+    ),
+}
+valve_curves = {name_i: interp_i(valve_fine) for name_i, interp_i in valve_interpolators.items()}
+
+for name_i, curve_i in valve_curves.items():
+    print(f"{name_i:>17}: mínimo {curve_i.min():.1f}%, máximo {curve_i.max():.1f}%")
+```
+
+El spline cúbico baja hasta 36.8% y sube hasta 73.2%: Valores que la válvula nunca tuvo. PCHIP y Akima modificado se mantienen entre 40% y 70%. La @fig-sobreoscilacion-valvula muestra la forma de cada interpolador:
+
+```{python}
+#| label: fig-sobreoscilacion-valvula
+#| fig-cap: "Interpolación de un cambio de consigna en la apertura de una válvula, registrada cada hora (círculos). El spline cúbico se pasa por encima y por debajo de los datos alrededor del cambio, y además oscila en los tramos planos; PCHIP y Akima modificado respetan los tramos planos y no se salen del rango de los registros."
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+for (name_i, curve_i), style_i in zip(valve_curves.items(), ["-", "--", "-."]):
+    ax.plot(
+        valve_fine,
+        curve_i,
+        linestyle=style_i,
+        label=name_i,
+    )
+ax.plot(
+    valve_hours,
+    valve_opening,
+    "o",
+    color="black",
+    markersize=5,
+    label="Registros",
+)
+ax.set_xlabel("Tiempo [h]")
+ax.set_ylabel("Apertura [%]")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+En los intervalos en que se mantiene la consigna, la pendiente de la recta que une dos observaciones consecutivas es nula. En dichos intervalos PCHIP asigna también pendientes nulas a ambos extremos, de modo que el polinomio interpolador del tramo es constante. En la figura podemos observar las oscilaciones que introduce el spline cúbico aun a varias horas del cambio de consigna. Si conociésemos el instante exacto en que se modificó la consigna, podríamos representarla directamente mediante una función escalonada. ◼︎
+
+### El P80 de un análisis granulométrico
+
+Una de las interpolaciones más frecuentes en un laboratorio metalúrgico es el cálculo de un **tamaño característico** a partir de un análisis granulométrico. Recordemos cómo se obtiene uno. Una muestra seca de mineral se hace pasar por una pila de **tamices** con aberturas decrecientes, que se agita durante un tiempo normalizado. Cada tamiz retiene las partículas mayores que su abertura y deja pasar las menores, y al final se pesa lo retenido en cada uno. Con esos pesos se calcula el **porcentaje pasante acumulado** en cada abertura, $F(x)$, es decir, el porcentaje de la masa de la muestra formado por partículas menores que $x$. La @fig-pila-tamices muestra el esquema:
+
+```{python}
+#| echo: false
+# Definimos las aberturas de la pila de tamices, en micrones.
+sieve_openings = np.array([850, 600, 425, 300, 212, 150, 106, 75, 53, 38.0])
+example_passing = 100 * (1 - np.exp(-((sieve_openings / 140) ** 0.9)))
+```
+
+```{python}
+#| label: fig-pila-tamices
+#| fig-cap: "Esquema de un análisis granulométrico por tamizaje. (a) Pila de tamices con aberturas decrecientes de arriba hacia abajo, en micrones, y el fondo que recibe las partículas más finas que la última malla; la muestra se carga arriba y se agita. (b) La masa retenida en cada tamiz se acumula desde el fondo para obtener el porcentaje pasante, que se grafica contra la abertura en escala logarítmica. Los tamaños característicos, como el P80, caen casi siempre entre dos mallas."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.4),
+    width_ratios=[1, 1.6],
+    layout="constrained",
+)
+ax = axes[0]
+for level_i, opening_i in enumerate(sieve_openings[:5]):
+    y_i = 5 - level_i
+    ax.add_patch(
+        patches.Rectangle(
+            (0.15, y_i),
+            0.7,
+            0.8,
+            facecolor="#F2F2F2",
+            edgecolor="black",
+            linewidth=1,
+        )
+    )
+    ax.plot(
+        [0.15, 0.85],
+        [y_i + 0.12, y_i + 0.12],
+        color="black",
+        linestyle=":",
+        linewidth=1,
+    )
+    ax.text(
+        0.5,
+        y_i + 0.45,
+        f"{opening_i:.0f} µm",
+        ha="center",
+        va="center",
+    )
+ax.add_patch(
+    patches.Rectangle(
+        (0.15, -0.9),
+        0.7,
+        0.6,
+        facecolor="#D9D9D9",
+        edgecolor="black",
+        linewidth=1,
+    )
+)
+ax.text(
+    0.5,
+    -0.6,
+    "Fondo",
+    ha="center",
+    va="center",
+)
+ax.text(
+    0.5,
+    0.35,
+    "⋮",
+    ha="center",
+    va="center",
+)
+ax.annotate(
+    "Muestra",
+    xy=(0.5, 5.85),
+    xytext=(0.5, 6.7),
+    ha="center",
+    arrowprops={"arrowstyle": "->", "color": "black"},
+)
+ax.set_xlim(0, 1)
+ax.set_ylim(-1.2, 7.1)
+ax.axis("off")
+ax.set_title("(a) Pila de tamices", loc="left")
+ax = axes[1]
+ax.semilogx(
+    sieve_openings,
+    example_passing,
+    "o-",
+    color=okabe_ito[0],
+)
+ax.axhline(
+    80,
+    color="0.4",
+    linestyle="--",
+    linewidth=1,
+)
+ax.text(
+    40,
+    82,
+    "80% pasante",
+    color="0.3",
+)
+ax.set_xticks([50, 100, 200, 400, 800])
+ax.xaxis.set_major_formatter(mpl.ticker.ScalarFormatter())
+ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+ax.set_xlabel("Abertura [µm]")
+ax.set_ylabel("Pasante acumulado [%]")
+ax.set_title("(b) Curva granulométrica", loc="left")
+plt.show()
+```
+
+El **P80** es la abertura por la que pasa un 80% de la masa, y es el tamaño con que se especifica el producto de una etapa de conminución: Por ejemplo, el producto de un circuito de molienda que alimenta a flotación suele especificarse con un P80 de entre 150 y 250 µm. Del mismo modo se definen el P50 y cualquier otro percentil. El problema es que las mallas son pocas y están fijadas por una serie normalizada, en la que cada abertura es la anterior dividida por $\sqrt{2}$, de modo que el P80 cae casi siempre entre dos de ellas. Calcularlo es un problema de **interpolación inversa**: Conocemos $F$ en las aberturas y buscamos la abertura en que $F$ vale 80.
+
+La práctica habitual en los laboratorios es interpolar linealmente en el logaritmo de la abertura, pues las aberturas forman una progresión geométrica y la curva es mucho más regular en escala logarítmica. Si las mallas de aberturas $x_{a} < x_{b}$ tienen pasantes $F_{a} < 80 < F_{b}$, la fórmula es
+
+::: {.eq-scroll}
+$$
+\log P_{80} = \log x_{a} + \frac{80 - F_{a}}{F_{b} - F_{a}}\left(\log x_{b} - \log x_{a}\right)
+\tag{6.9}
+$$
+:::
+
+Una alternativa es interpolar toda la curva con un spline en escala logarítmica y resolver $F(x) = 80$. Como el porcentaje pasante es una función creciente por definición, el interpolador debería respetarlo, y ése es exactamente el caso para el que se diseñó PCHIP.
+
+**Ejemplo 6.10 – El P80 del producto de molienda:** Consideremos el análisis granulométrico de una muestra del rebalse de los hidrociclones, el producto del circuito de molienda que va a flotación. Los datos de este ejemplo son **sintéticos**: Los generamos a partir de una distribución de Rosin–Rammler, la ecuación (8.16) de la [clase de <strong><font color='darkmagenta'>Seaborn</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/seaborn-y-librerias-sobre-matplotlib/), con un tamaño característico de 140 µm y un módulo de uniformidad de 0.9, más un error de medición con una desviación estándar de 0.5 puntos porcentuales. Así conocemos el P80 verdadero y podemos medir el error de cada método. Primero definimos la distribución:
+
+```{python}
+# Definimos la distribución de Rosin-Rammler como porcentaje pasante acumulado.
+def rosin_rammler(size, characteristic_size, uniformity):
+    return 100 * (1 - np.exp(-((size / characteristic_size) ** uniformity)))
+```
+
+Generamos el análisis en la serie de tamices de la @fig-pila-tamices y calculamos los percentiles verdaderos despejándolos de la distribución:
+
+```{python}
+# Generamos el porcentaje pasante en cada tamiz, con un error de medición.
+true_x63 = 140.0
+true_uniformity = 0.9
+passing = rosin_rammler(sieve_openings, true_x63, true_uniformity) + rng.normal(
+    0,
+    0.5,
+    size=sieve_openings.size,
+)
+
+# Calculamos los percentiles verdaderos despejándolos de la distribución.
+true_p80 = true_x63 * (-np.log(1 - 0.80)) ** (1 / true_uniformity)
+true_p50 = true_x63 * (-np.log(1 - 0.50)) ** (1 / true_uniformity)
+
+# Ordenamos el análisis de la malla más fina a la más gruesa.
+sieve_analysis = pd.DataFrame(
+    {"Abertura [µm]": sieve_openings, "Pasante [%]": passing.round(2)}
+).sort_values("Abertura [µm]", ignore_index=True)
+
+print(f"P80 verdadero: {true_p80:.1f} µm, P50 verdadero: {true_p50:.1f} µm")
+sieve_analysis
+```
+
+El P80 verdadero, de 237.6 µm, cae entre las mallas de 212 y 300 µm, cuyos pasantes son 75.6% y 86.7%. Calculemos el P80 y el P50 con cuatro métodos: La interpolación lineal en la abertura, la interpolación lineal en el logaritmo de la abertura de la ecuación (6.9), y dos splines en escala logarítmica, uno cúbico y otro PCHIP. Para los splines, en lugar de interpolar la función inversa, usamos el método `solve()`, que tienen todos los polinomios por tramos de <strong><font color='darkmagenta'>Scipy</font></strong> y que calcula los puntos donde el interpolador toma un valor dado:
+
+```{python}
+# Extraemos las aberturas, sus logaritmos y los pasantes, de menor a mayor abertura.
+openings = sieve_analysis["Abertura [µm]"].to_numpy()
+log_openings = np.log(openings)
+passing_sorted = sieve_analysis["Pasante [%]"].to_numpy()
+
+# Construimos los dos splines en escala logarítmica.
+granulometry_splines = {
+    "Spline cúbico": interpolate.CubicSpline(log_openings, passing_sorted),
+    "PCHIP": interpolate.PchipInterpolator(log_openings, passing_sorted),
+}
+
+# Calculamos cada percentil con los cuatro métodos.
+percentile_rows = []
+for target_i, true_i in [(80, true_p80), (50, true_p50)]:
+    estimates_i = {
+        "Lineal en la abertura": np.interp(target_i, passing_sorted, openings),
+        "Lineal en el logaritmo": np.exp(np.interp(target_i, passing_sorted, log_openings)),
+    }
+    for name_j, spline_j in granulometry_splines.items():
+        roots_j = spline_j.solve(target_i, extrapolate=False)
+        estimates_i[name_j] = np.exp(roots_j[0])
+    for name_j, estimate_j in estimates_i.items():
+        percentile_rows.append(
+            {
+                "Percentil": f"P{target_i}",
+                "Método": name_j,
+                "Estimación [µm]": estimate_j,
+                "Error [%]": 100 * (estimate_j / true_i - 1),
+            }
+        )
+
+pd.DataFrame(percentile_rows).round(1)
+```
+
+Notemos un detalle de la primera interpolación: Para obtener la abertura a partir del pasante, le pasamos a `np.interp()` los pasantes como abscisas y las aberturas como ordenadas. Eso es posible porque el pasante es creciente, de modo que la función inversa existe y es también lineal por tramos.
+
+Retomemos la pregunta que nos planteamos al inicio de la clase. Para el $P_{80}$ obtenemos 246.6 µm al interpolar linealmente en la abertura y 243.0 µm al hacerlo en su logaritmo. La diferencia de 3.6 µm se debe exclusivamente al cambio de variable, puesto que hemos utilizado los mismos porcentajes pasantes. Con el spline cúbico y con PCHIP obtenemos 241.6 y 241.5 µm, respectivamente.
+
+Recordemos que los 237.6 µm de referencia se calcularon antes de agregar el error de medición. Por lo tanto, al comparar los cuatro resultados con este valor estamos evaluando conjuntamente el efecto de la interpolación y el de la realización del error que hemos agregado a los pasantes. Para el $P_{50}$, los errores relativos obtenidos en esta misma muestra son del orden del 1% o inferiores. ◼︎
+
+En este análisis el spline cúbico y PCHIP coinciden, porque los datos son suaves y bien espaciados. La diferencia aparece cuando la curva tiene tramos casi planos, como ocurre cerca del 100% pasante en las mallas gruesas. Un spline cúbico puede entonces superar el 100% o decrecer entre dos mallas, mientras que PCHIP nunca lo hace. Por eso es la opción segura para curvas acumuladas.
+
+**Ejemplo 6.11 – La distribución de frecuencias:** El porcentaje pasante acumulado es la función de distribución de los tamaños, y su derivada es la densidad. Con un spline podemos obtenerla directamente con el método `derivative()`, que entrega otro interpolador. Como trabajamos en escala logarítmica, la derivada $dF/d\ln x$ es la densidad por unidad de logaritmo de la abertura, la forma habitual de presentar una distribución granulométrica:
+
+```{python}
+# Derivamos el interpolador PCHIP respecto del logaritmo de la abertura.
+pchip_granulometry = granulometry_splines["PCHIP"]
+density_spline = pchip_granulometry.derivative()
+
+# Evaluamos la curva acumulada y la densidad en una grilla fina.
+log_fine = np.linspace(log_openings[0], log_openings[-1], 500)
+passing_fine = pchip_granulometry(log_fine)
+density_fine = density_spline(log_fine)
+
+# Calculamos la densidad verdadera derivando la distribución de Rosin-Rammler.
+size_fine = np.exp(log_fine)
+ratio_fine = (size_fine / true_x63) ** true_uniformity
+true_density = 100 * true_uniformity * ratio_fine * np.exp(-ratio_fine)
+
+# Resolvemos el P80 sobre el interpolador.
+p80_pchip = np.exp(pchip_granulometry.solve(80, extrapolate=False)[0])
+
+print(f"Moda estimada: {size_fine[np.argmax(density_fine)]:.0f} µm")
+print(f"Moda verdadera: {size_fine[np.argmax(true_density)]:.0f} µm")
+```
+
+La @fig-granulometria-pchip muestra la curva acumulada con el P80 y la densidad estimada, junto con la verdadera:
+
+```{python}
+#| label: fig-granulometria-pchip
+#| fig-cap: "Análisis granulométrico sintético del producto de molienda. (a) Porcentaje pasante en cada tamiz (círculos), interpolación PCHIP en escala logarítmica y P80 obtenido con el método solve(). (b) Densidad de la distribución por unidad de logaritmo de la abertura, obtenida derivando el interpolador, comparada con la densidad verdadera de la distribución de Rosin–Rammler que generó los datos."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    sharex=True,
+    layout="constrained",
+)
+axes[0].semilogx(
+    size_fine,
+    passing_fine,
+    color=okabe_ito[0],
+    label="PCHIP",
+)
+axes[0].semilogx(
+    openings,
+    passing_sorted,
+    "o",
+    color="black",
+    markersize=5,
+    label="Tamices",
+)
+axes[0].plot(
+    [size_fine[0], p80_pchip, p80_pchip],
+    [80, 80, 0],
+    color="0.4",
+    linestyle="--",
+)
+axes[0].annotate(
+    f"P80 = {p80_pchip:.0f} µm",
+    xy=(p80_pchip, 80),
+    xytext=(60, 88),
+    arrowprops={"arrowstyle": "->", "color": "0.3"},
+)
+axes[0].set_ylim(20, 102)
+axes[0].set_xlabel("Abertura [µm]")
+axes[0].set_ylabel("Pasante acumulado [%]")
+axes[0].legend(loc="lower right")
+axes[0].set_title("(a) Curva acumulada", loc="left")
+axes[1].semilogx(
+    size_fine,
+    density_fine,
+    color=okabe_ito[0],
+    label="Derivada de PCHIP",
+)
+axes[1].semilogx(
+    size_fine,
+    true_density,
+    color=okabe_ito[1],
+    linestyle="--",
+    label="Verdadera",
+)
+axes[1].set_xlabel("Abertura [µm]")
+axes[1].set_ylabel(r"$dF/d\ln x$ [%]")
+axes[1].legend(loc="upper left")
+axes[1].set_title("(b) Densidad", loc="left")
+for ax_i in axes:
+    ax_i.set_xticks([50, 100, 200, 400, 800])
+    ax_i.xaxis.set_major_formatter(mpl.ticker.ScalarFormatter())
+    ax_i.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+plt.show()
+```
+
+La densidad estimada sigue a la verdadera en su forma general, pero es mucho más quebrada, y su máximo cae en unos 240 µm, cuando la moda verdadera está en 140 µm. Ese peak es un artefacto: Entre las mallas de 212 y 300 µm, el error de medición hizo que el pasante subiera algo más de lo que debía, y la derivada convirtió ese pequeño escalón en un peak. Una derivada amplifica las irregularidades de la función que se deriva, y con diez tamices y un error de medio punto porcentual, la densidad tiene quiebres que la distribución verdadera no tiene. Si quisiéramos la moda de la distribución, sería mucho más sensato ajustar un modelo de Rosin–Rammler, como en la clase de <strong><font color='darkmagenta'>Seaborn</font></strong>, que derivar los datos interpolados. Es un anticipo de un tema que retomaremos con las señales de planta: **Derivar datos interpolados amplifica el ruido**, y si lo que interesa es la derivada, conviene suavizar antes. ◼︎
+
+## Señales con datos faltantes
+
+Pasemos de las mallas de un laboratorio a la sala de control. Los instrumentos de una planta concentradora envían sus lecturas a un **historizador**, un sistema que las guarda con su marca de tiempo y permite consultarlas después, típicamente como promedios en intervalos regulares. Un historizador tipo PI puede entregar, por ejemplo, el promedio de la potencia de un molino cada 15 minutos. Pero la cadena que va del sensor a la base de datos tiene muchos eslabones, y cualquiera puede fallar: Un instrumento en mantención, un corte de la red de comunicaciones o un reinicio del servidor dejan intervalos sin dato, que al exportar la señal aparecen como `NaN`. Muchos análisis posteriores, desde un balance de masa hasta una transformada de Fourier como las de la [clase de señales](/clases/data-analytics/computacion-cientifica-en-python/transformada-de-fourier-y-analisis-frecuencial/), necesitan una serie completa, y la tentación de rellenar las brechas interpolando es grande.
+
+En la [tercera parte de las clases de series de <strong><font color='darkmagenta'>Pandas</font></strong>](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-iii/) vimos que el método `interpolate()` de <strong><font color='darkmagenta'>Pandas</font></strong> rellena los `NaN` de una serie, y que algunos de sus métodos, como `"pchip"` o `"akima"`, llaman por dentro a los interpoladores de <strong><font color='darkmagenta'>Scipy</font></strong> que acabamos de estudiar. Ahora que conocemos esos interpoladores, podemos hacernos la pregunta de fondo: ¿Cuánto se equivoca cada uno al rellenar una brecha, y cuándo no deberíamos rellenarla?
+
+### El circuito y sus datos
+
+Usaremos las señales del molino SAG del archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, que ya conocemos de las clases de <strong><font color='darkmagenta'>Pandas</font></strong>. Un **molino SAG** (del inglés *semi-autogenous grinding*) es un cilindro rotatorio de gran diámetro que reduce el tamaño del mineral usando como medios de molienda las propias rocas y una carga de bolas de acero. La @fig-circuito-molino-sag muestra el circuito y la ubicación de los instrumentos cuyas señales contiene el archivo:
+
+```{mermaid}
+%%| label: fig-circuito-molino-sag
+%%| fig-cap: "Circuito de molienda SAG del caso de estudio y ubicación de sus instrumentos. La alimentación fresca se mide en la correa que llega desde el acopio; el agua de proceso se agrega en el chute de alimentación; los pebbles, fragmentos que el molino no logra moler, se separan en el harnero de descarga, se chancan y vuelven al molino. La potencia, la velocidad y la presión de los descansos se miden en el propio molino."
+flowchart TB
+    ST[("Acopio de<br/>mineral grueso")] --> CF["Correa de<br/>alimentación"]
+    CF -->|"Alimentación fresca<br/>fresh_feed_tph"| CH["Chute de<br/>alimentación"]
+    AG[("Agua de<br/>proceso")] -->|"process_water_m3h"| CH
+    CH -->|"Alimentación total<br/>total_feed_tph<br/>feed_solids_pct"| SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_speed_rpm<br/>bearing_pressure_psi<br/>liner_age_min")
+    SAG --> HD["Harnero de<br/>descarga"]
+    HD -->|"Sobretamaño<br/>(pebbles)"| PC["Chancador<br/>de pebbles"]
+    PC -->|"Recirculación"| CH
+    HD -->|"Bajo tamaño"| MB["Molienda secundaria<br/>y flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ST,CF ore
+    class AG water
+    class CH,HD,PC,MB equipment
+    class SAG mill
+```
+
+El archivo contiene datos simulados que emulan la descarga típica desde un historizador de planta, con un registro cada 15 minutos, el promedio de ese intervalo, entre agosto de 2023 y octubre de 2025:
+
+::: {.dataset-download}
+<a class="dataset-download-btn" href="datasets/pi_data.csv" download="pi_data.csv">Descargar pi_data.csv</a>
+:::
+
+Leemos el archivo con la marca de tiempo como índice:
+
+```{python}
+# Leemos las señales del molino con la marca de tiempo como índice.
+plant = pd.read_csv(
+    "datasets/pi_data.csv",
+    parse_dates=["timestamp"],
+    index_col="timestamp",
+)
+
+print(f"Registros: {len(plant)}, desde {plant.index[0]} hasta {plant.index[-1]}")
+plant.head()
+```
+
+Para el primer experimento usaremos la potencia del molino, `sag_power_kw`, durante la semana del 15 al 21 de abril de 2024, en la que el molino operó sin detenciones y el archivo no tiene ningún `NaN`. Esa semana completa nos sirve de verdad conocida: Abriremos brechas artificiales, las rellenaremos con cada método y compararemos con los valores que borramos. Partamos por extraer la semana y expresar su tiempo en horas:
+
+```{python}
+# Seleccionamos una semana de operación continua de la potencia del molino.
+week_power = plant.loc["2024-04-15":"2024-04-21 23:45", "sag_power_kw"]
+
+# Expresamos el tiempo en horas desde el inicio de la semana.
+week_hours = (week_power.index - week_power.index[0]) / pd.Timedelta(hours=1)
+week_hours = week_hours.to_numpy()
+week_values = week_power.to_numpy()
+
+print(f"Registros: {week_values.size}, NaN: {week_power.isna().sum()}")
+print(f"Media: {week_values.mean():.0f} kW, desviación estándar: {week_values.std():.0f} kW")
+print(f"Autocorrelación a 15 minutos: {week_power.autocorr(1):.2f}")
+```
+
+La potencia media de la semana es de unos 14.3 MW, con una desviación estándar de unos 400 kW. Notemos la autocorrelación a un paso, de 0.57: Dos registros consecutivos se parecen, pero no tanto. Una buena parte de la variación de 15 minutos a 15 minutos es ruido, en el sentido de variación que no se puede predecir a partir de los registros vecinos. Ese dato será clave para interpretar los resultados.
+
+### ¿Cuánto se equivoca cada método?
+
+Definamos el experimento. Para cada brecha borramos un bloque de registros consecutivos y lo estimamos con seis métodos. Cuatro son los interpoladores que ya conocemos: Lineal, spline cúbico, PCHIP y Akima modificado. Los otros dos son referencias que no interpolan, y que conviene incluir siempre, porque un método sofisticado sólo vale la pena si le gana a uno trivial:
+
+- **Último valor:** Repetir el último registro antes de la brecha, lo que en <strong><font color='darkmagenta'>Pandas</font></strong> hace `ffill()` y en control se llama **retención de orden cero** (del inglés *zero-order hold*).
+- **Media:** Usar el promedio de toda la semana disponible.
+
+La función `fill_gap()` recibe el tiempo, los valores, el índice del primer registro borrado y el largo de la brecha, y devuelve las seis estimaciones de los valores borrados:
+
+```{python}
+# Definimos los seis métodos para estimar los valores de una brecha.
+def fill_gap(times, values, start, length):
+    """
+    Estima los valores de una brecha con seis métodos.
+
+    Parámetros:
+    -----------
+    times : Instantes de todos los registros, en horas.
+    values : Valores de todos los registros.
+    start : Índice del primer registro de la brecha.
+    length : Número de registros de la brecha.
+
+    Retorna:
+    --------
+    Diccionario con las estimaciones de cada método para los registros de la brecha.
+    """
+    known = np.ones(values.size, dtype=bool)
+    known[start : start + length] = False
+    known_t, known_y = times[known], values[known]
+    query_t = times[~known]
+    return {
+        "Último valor": np.full(length, values[start - 1]),
+        "Media": np.full(length, known_y.mean()),
+        "Lineal": np.interp(query_t, known_t, known_y),
+        "Spline cúbico": interpolate.CubicSpline(known_t, known_y)(query_t),
+        "PCHIP": interpolate.PchipInterpolator(known_t, known_y)(query_t),
+        "Akima modificado": interpolate.Akima1DInterpolator(
+            known_t,
+            known_y,
+            method="makima",
+        )(query_t),
+    }
+```
+
+La función `gap_experiment()` repite el experimento con brechas ubicadas al azar y calcula la **raíz del error cuadrático medio** (RMSE, del inglés *root mean squared error*) de cada método, la raíz del promedio de los errores al cuadrado sobre todos los registros borrados:
+
+```{python}
+# Definimos el experimento con brechas ubicadas al azar.
+def gap_experiment(times, values, length, n_gaps, generator):
+    """
+    Calcula el RMSE de cada método sobre brechas de un largo dado ubicadas al azar.
+
+    Parámetros:
+    -----------
+    times : Instantes de todos los registros, en horas.
+    values : Valores de todos los registros.
+    length : Número de registros de cada brecha.
+    n_gaps : Número de brechas que se simulan.
+    generator : Generador de números aleatorios.
+
+    Retorna:
+    --------
+    Serie con el RMSE de cada método.
+    """
+    squared_errors = {}
+    for _ in range(n_gaps):
+        start = generator.integers(8, values.size - length - 8)
+        truth = values[start : start + length]
+        for method_i, estimate_i in fill_gap(
+            times,
+            values,
+            start,
+            length,
+        ).items():
+            squared_errors.setdefault(method_i, []).append((estimate_i - truth) ** 2)
+    return pd.Series(
+        {method_i: np.sqrt(np.mean(errors_i)) for method_i, errors_i in squared_errors.items()}
+    )
+```
+
+Las brechas empiezan al menos 8 registros después del inicio de la semana y terminan al menos 8 antes del final, para que todos los métodos tengan datos a ambos lados.
+
+**Ejemplo 6.12 – Brechas en la potencia del molino:** Simulemos 40 brechas de cada largo: 30 minutos, 2 horas y 6 horas, es decir, 2, 8 y 24 registros consecutivos:
+
+```{python}
+# Simulamos brechas de tres largos y reunimos el RMSE de cada método.
+gap_lengths = {"30 min": 2, "2 h": 8, "6 h": 24}
+gap_rmse = pd.DataFrame(
+    {
+        label_i: gap_experiment(
+            week_hours,
+            week_values,
+            length_i,
+            40,
+            rng,
+        )
+        for label_i, length_i in gap_lengths.items()
+    }
+)
+gap_rmse.round(0)
+```
+
+Para las brechas de 30 minutos, el menor RMSE corresponde a la interpolación lineal, con aproximadamente 260 kW. Si en cada repetición utilizásemos como estimación la media de los registros que conservamos, obtendríamos un error alrededor de un 25% mayor. Al aumentar el largo de la brecha a 2 horas, la diferencia entre ambos procedimientos disminuye y, para las brechas de 6 horas de esta semana, obtenemos el menor RMSE con la media.
+
+Fijémonos en los resultados del spline cúbico. Para las brechas de 6 horas su RMSE es varias veces la desviación estándar de la potencia. Aun cuando hemos reproducido exactamente las mediciones a ambos lados de la brecha, las pendientes en sus extremos pueden dar origen a valores muy alejados de los observados durante las horas que hemos excluido del cálculo.
+
+Ambos hechos tienen la misma explicación. Con una autocorrelación de 0.57 a 15 minutos, los registros vecinos a una brecha informan algo sobre los primeros valores borrados, pero esa información se pierde en una o dos horas. Después de eso, lo mejor que podemos decir de la potencia es su valor típico, y cualquier interpolador que pretenda decir más sólo agrega error. El spline cúbico lo hace de la peor manera: Toma la pendiente que tiene la señal ruidosa en los bordes de la brecha y la prolonga, como vimos con la válvula, en curvas que pueden alejarse cientos de kilowatts. ◼︎
+
+La @fig-brecha-potencia muestra una de esas brechas de 6 horas:
+
+```{python}
+#| echo: false
+# Elegimos una brecha de 6 horas para ilustrar el comportamiento de cada método.
+example_start = 300
+example_length = 24
+example_estimates = fill_gap(
+    week_hours,
+    week_values,
+    example_start,
+    example_length,
+)
+example_window = slice(example_start - 24, example_start + example_length + 24)
+example_gap_hours = week_hours[example_start : example_start + example_length]
+```
+
+```{python}
+#| label: fig-brecha-potencia
+#| fig-cap: "Una brecha de 6 horas en la potencia del molino SAG. La línea gris muestra los registros verdaderos que se borraron, y las curvas de colores, cuatro de las estimaciones. La interpolación lineal y PCHIP unen los bordes de la brecha casi en línea recta; el spline cúbico prolonga las pendientes de los bordes y se aleja de los datos. Ningún método recupera las fluctuaciones de la señal dentro de la brecha."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+ax.plot(
+    week_hours[example_window],
+    week_values[example_window] / 1000,
+    color="0.6",
+    linewidth=1.2,
+    label="Registros verdaderos",
+)
+ax.axvspan(
+    example_gap_hours[0],
+    example_gap_hours[-1],
+    color="0.9",
+    zorder=0,
+)
+for method_i in ["Lineal", "Spline cúbico", "PCHIP", "Media"]:
+    ax.plot(
+        example_gap_hours,
+        example_estimates[method_i] / 1000,
+        linewidth=2,
+        label=method_i,
+    )
+ax.set_xlabel("Tiempo desde el inicio de la semana [h]")
+ax.set_ylabel("Potencia [MW]")
+ax.legend(loc="lower left", ncols=3)
+plt.show()
+```
+
+En este ejercicio hemos podido calcular los errores porque eliminamos deliberadamente registros de una semana para la cual disponíamos de las mediciones. Al repetir el procedimiento en otras semanas podemos estudiar la relación entre el largo de la brecha y el error de estimación para distintos regímenes de operación. Si fijamos un error admisible para el uso que daremos a la serie, esta comparación nos permite proponer un **largo máximo de brecha** y conservar sin completar los intervalos que excedan dicho límite.
+
+::: {.callout-warning}
+## Efecto de la interpolación sobre la variabilidad
+
+Supongamos que la potencia registrada inmediatamente antes y después de una brecha es la misma. Al interpolar linealmente asignaremos un valor constante a todos los instantes intermedios. Si calculásemos la varianza sólo con estos valores obtendríamos cero, aun cuando la potencia hubiese fluctuado durante todo el intervalo. Por otra parte, las oscilaciones del spline cúbico que acabamos de observar pueden aumentar la variabilidad de la serie completada. Al estimar una varianza o una densidad espectral de potencia conviene identificar qué fracción de la serie hemos interpolado y mediante qué procedimiento.
+:::
+
+### No interpolar a través de un cambio de régimen
+
+El experimento anterior supone que, dentro de la brecha, el molino siguió operando como antes y después. Muchas veces no es así. Si el molino se detuvo durante la brecha, la interpolación unirá la operación normal con la detención mediante una rampa que nunca existió. Y si la brecha coincide con un arranque, la rampa anticipará la potencia de operación horas antes de que el molino girara.
+
+**Ejemplo 6.13 – Una brecha que esconde una detención:** El 1 de agosto de 2023 el molino operaba normalmente durante la mañana y se detuvo poco antes de las 11:00. En el archivo, la potencia queda fija en unos 2000 kW durante la detención, un valor que no es una medición sino un piso del registro, como vimos en las clases de <strong><font color='darkmagenta'>Pandas</font></strong>. Supongamos que el historizador hubiera perdido los datos entre las 09:00 y las 14:00 de ese día. Construyamos esa serie con una brecha artificial:
+
+```{python}
+# Seleccionamos el día de la detención.
+stop_day = plant.loc["2023-08-01 06:00":"2023-08-01 18:00", "sag_power_kw"]
+
+# Borramos los registros entre las 09:00 y las 14:00 para simular una brecha.
+stop_gapped = stop_day.mask(
+    (stop_day.index >= "2023-08-01 09:00") & (stop_day.index < "2023-08-01 14:00")
+)
+
+print(f"NaN en la serie con brecha: {stop_gapped.isna().sum()}")
+```
+
+La brecha tiene 20 registros, es decir, 5 horas. Rellenémosla con la interpolación lineal del método `interpolate()` de <strong><font color='darkmagenta'>Pandas</font></strong>, con su argumento `method="time"`, que interpola según la marca de tiempo en lugar de la posición, y calculemos la energía que el molino habría consumido durante la brecha según la serie rellenada y según la verdadera:
+
+```{python}
+# Rellenamos la brecha con una interpolación lineal en el tiempo.
+stop_filled = stop_gapped.interpolate(method="time")
+
+# Calculamos la energía consumida durante la brecha, en megawatts-hora.
+gap_mask = stop_gapped.isna()
+energy_filled = stop_filled[gap_mask].sum() * 0.25 / 1000
+energy_true = stop_day[gap_mask].sum() * 0.25 / 1000
+
+# Descontamos los registros en que la potencia está en el piso de la detención.
+energy_running = stop_day[gap_mask & (stop_day > 5000)].sum() * 0.25 / 1000
+
+print(f"Energía según la serie rellenada: {energy_filled:.1f} MWh")
+print(f"Energía según los registros originales: {energy_true:.1f} MWh")
+print(f"Energía en los intervalos con potencia sobre 5000 kW: {energy_running:.1f} MWh")
+```
+
+Al multiplicar cada potencia por 0.25 h y sumar, obtenemos cerca de 40 MWh para la serie interpolada y 34 MWh para la serie original. En el segundo cálculo hemos incluido los registros de 2000 kW correspondientes al piso de la señal. Si restringimos la suma a los intervalos en que la potencia supera los 5000 kW, obtenemos aproximadamente 28 MWh. Esta última cantidad corresponde a la energía que hemos atribuido a la operación del molino según el criterio escogido. Para conocer el consumo durante la detención requeriríamos una medición que permitiese distinguirlo del piso del instrumento. ◼︎
+
+A partir de los dos ejemplos anteriores, consideremos los siguientes criterios para completar la serie de potencia.
+
+1. **Interpolar sólo dentro de un mismo régimen:** Antes de interpolar, se construye una máscara de operación, por ejemplo potencia mayor que 5000 kW, como la que usamos en el control de calidad de datos de las clases de <strong><font color='darkmagenta'>Pandas</font></strong>, y se interpola sólo si ambos bordes de la brecha están en el mismo régimen.
+2. **Limitar el largo de las brechas:** Contaremos los registros de cada grupo de `NaN` consecutivos y completaremos la brecha íntegramente sólo si su largo es inferior o igual al máximo establecido.
+3. **Marcar lo interpolado:** Junto a la serie rellenada se guarda una columna que indica, para cada registro, si fue medido o interpolado, de modo que cualquier análisis posterior pueda excluirlo o ponderarlo.
+
+**Ejemplo 6.14 – Un relleno con reglas:** Apliquemos las tres reglas a la serie con la brecha. Definimos el régimen de operación como una potencia mayor que 5000 kW, fijamos un largo máximo de 4 registros, es decir, una hora, y construimos una marca de calidad:
+
+```{python}
+# Definimos el largo máximo de brecha que aceptamos rellenar.
+max_gap = 4
+
+# Comparemos primero el efecto de utilizar sólo el límite de Pandas.
+partial_fill = stop_gapped.interpolate(
+    method="time",
+    limit=max_gap,
+    limit_area="inside",
+)
+
+# Verificamos si los bordes de la brecha están en el mismo régimen de operación.
+running = stop_gapped > 5000
+before_gap = running[stop_gapped.index < "2023-08-01 09:00"].iloc[-1]
+after_gap = running[stop_gapped.index >= "2023-08-01 14:00"].iloc[0]
+
+# Identificamos las brechas completas y las mediciones que las delimitan.
+def fill_short_gaps(series, max_length, threshold=5000):
+    missing = series.isna()
+    groups = missing.ne(missing.shift()).cumsum()
+    lengths = missing.groupby(groups).transform("sum")
+    left = series.ffill()
+    right = series.bfill()
+    same_regime = (left > threshold) == (right > threshold)
+    bounded = left.notna() & right.notna()
+    eligible = missing & bounded & same_regime & (lengths <= max_length)
+    return series.where(~eligible, series.interpolate(method="time", limit_area="inside"))
+
+
+stop_ruled = fill_short_gaps(stop_gapped, max_gap)
+print(f"Registros completados sólo con limit: {partial_fill[gap_mask].notna().sum()}")
+assert stop_ruled[gap_mask].isna().all()
+
+# Construimos la marca de calidad de cada registro.
+quality = pd.Series("Medido", index=stop_gapped.index)
+quality[stop_gapped.isna() & stop_ruled.notna()] = "Interpolado"
+quality[stop_ruled.isna()] = "Sin dato"
+
+print(f"Operando antes de la brecha: {before_gap}, después de la brecha: {after_gap}")
+quality.value_counts()
+```
+
+Al especificar `limit=4` se completan los primeros cuatro registros de la brecha de 20 observaciones. Para aplicar el límite a la brecha completa hemos agrupado los valores consecutivos de la máscara `missing` y calculado su suma en cada grupo. Mediante `ffill()` y `bfill()` identificamos las mediciones anterior y posterior, respectivamente. En nuestro ejemplo, además de excederse el largo máximo, ambos extremos corresponden a regímenes distintos. Por lo tanto, los 20 registros conservan la marca “Sin dato”.
+
+Comprobemos por separado el efecto de cada condición utilizando una serie de 15 minutos con brechas en los extremos, una brecha corta en operación, otra que incluye un cambio de régimen y una de cinco registros consecutivos.
+
+```{python}
+# Sólo las posiciones 2 y 3 corresponden a una brecha interior admisible.
+test_power = pd.Series(
+    [np.nan, 8000, np.nan, np.nan, 8300, np.nan, 2000, *([np.nan] * 5), 2000, np.nan],
+    index=pd.date_range("2023-08-01", periods=14, freq="15min"),
+)
+expected_power = test_power.copy()
+expected_power.iloc[2:4] = [8100, 8200]
+pd.testing.assert_series_equal(fill_short_gaps(test_power, max_gap), expected_power)
+```
+
+La coincidencia del régimen en los extremos es una condición que podemos verificar con los registros disponibles. Una detención y un posterior arranque dentro de la misma brecha podrían pasar inadvertidos si sólo dispusiésemos de estas dos mediciones. ◼︎
+
+### Splines de suavizado
+
+Hasta ahora todos los interpoladores pasaban exactamente por los datos. Cuando los datos tienen ruido, como las señales de planta, esa exigencia es contraproducente: Obliga a la curva a seguir cada fluctuación aleatoria, y su derivada resulta inútil. Un **spline de suavizado** relaja la exigencia. En lugar de pasar por los datos, busca la función $s$ que equilibra la fidelidad a los datos con la suavidad, minimizando
+
+::: {.eq-scroll}
+$$
+\sum_{i=1}^{n}\left[y_{i} - s(t_{i})\right]^{2} + \lambda\int_{t_{1}}^{t_{n}}\left[s''(t)\right]^{2}\,dt
+\tag{6.10}
+$$
+:::
+
+El primer término es la suma de los errores al cuadrado, que mide qué tan lejos queda la curva de los datos. El segundo es la integral de la curvatura al cuadrado, la misma energía de flexión de la propiedad de mínima curvatura, que mide qué tan ondulada es la curva. El **parámetro de suavizado** $\lambda \ge 0$ fija el equilibrio entre ambos. Con $\lambda = 0$ sólo importa la fidelidad, y el resultado es el spline cúbico natural interpolador. Con $\lambda \to \infty$ sólo importa la suavidad, y el resultado es la recta de mínimos cuadrados, la única función con curvatura nula. Lo notable es que, para cualquier $\lambda$, la solución es un spline cúbico natural con nodos en todos los datos, un resultado de Reinsch (1967).
+
+¿Cómo elegir $\lambda$? Un valor demasiado pequeño deja pasar el ruido, y uno demasiado grande borra la señal. La **validación cruzada generalizada** (GCV, del inglés *generalized cross-validation*) de Craven y Wahba (1979) lo elige a partir de los propios datos. Su idea es estimar cuánto se equivocaría el spline al predecir un dato que no vio, sin tener que ajustarlo $n$ veces. Como la curva ajustada depende linealmente de los datos, existe una matriz $\mathbf{H}_{\lambda}$, llamada **matriz de influencia**, tal que los valores ajustados son $\hat{\mathbf{y}} = \mathbf{H}_{\lambda}\mathbf{y}$, y el criterio es
+
+::: {.eq-scroll}
+$$
+\mathrm{GCV}(\lambda) = \frac{\dfrac{1}{n}\left\lVert\mathbf{y} - \mathbf{H}_{\lambda}\mathbf{y}\right\rVert^{2}}{\left[1 - \dfrac{1}{n}\operatorname{tr}\left(\mathbf{H}_{\lambda}\right)\right]^{2}}
+\tag{6.11}
+$$
+:::
+
+El numerador es el error cuadrático medio del ajuste, que siempre baja al disminuir $\lambda$. El denominador lo corrige por la complejidad del ajuste: La traza de $\mathbf{H}_{\lambda}$ es el **número efectivo de parámetros** del spline, que crece al disminuir $\lambda$, y cuando se acerca a $n$ el denominador tiende a cero y el criterio se dispara. El $\lambda$ que minimiza la ecuación (6.11) es el que mejor equilibra ambos efectos.
+
+En <strong><font color='darkmagenta'>Scipy</font></strong>, la función `make_smoothing_spline()` construye el spline de la ecuación (6.10). Si no le damos el argumento `lam`, elige $\lambda$ por GCV.
+
+**Ejemplo 6.15 – La tendencia del porcentaje de sólidos:** El porcentaje de sólidos de la alimentación, `feed_solids_pct`, es una variable de control importante del molino: Si sube demasiado, la pulpa se espesa y el transporte de mineral dentro del molino empeora, y si baja demasiado, se pierde capacidad. Un operador o un sistema de control experto querría conocer no sólo su valor, sino su **tendencia**, la velocidad con que cambia, para anticiparse. Ajustemos un spline de suavizado a la señal de la misma semana de abril, con $\lambda$ elegido por GCV:
+
+```{python}
+# Seleccionamos el porcentaje de sólidos de la misma semana.
+week_solids = plant.loc["2024-04-15":"2024-04-21 23:45", "feed_solids_pct"].to_numpy()
+
+# Ajustamos un spline de suavizado con el parámetro elegido por validación cruzada.
+solids_spline = interpolate.make_smoothing_spline(week_hours, week_solids)
+solids_smooth = solids_spline(week_hours)
+solids_residuals = week_solids - solids_smooth
+
+# Calculamos la autocorrelación de los residuos a un paso.
+residual_lag1 = np.corrcoef(solids_residuals[:-1], solids_residuals[1:])[0, 1]
+
+print(f"Desviación estándar de la señal: {week_solids.std():.2f} puntos porcentuales")
+print(f"Desviación estándar de los residuos: {solids_residuals.std():.2f} puntos porcentuales")
+print(f"Autocorrelación de los residuos a un paso: {residual_lag1:.2f}")
+```
+
+El spline separa la señal en una tendencia y unos residuos con una desviación estándar de algo más de un punto porcentual, menos de la mitad de la de la señal. Los residuos tienen una autocorrelación cercana a cero, que es lo que esperaríamos si el spline hubiera capturado toda la estructura predecible y dejado sólo el ruido. Ahora calculemos la tendencia de dos maneras: Con diferencias finitas sobre los datos crudos, mediante `np.gradient()`, y derivando el spline de suavizado con su método `derivative()`:
+
+```{python}
+# Calculamos la tasa de cambio con diferencias finitas sobre los datos crudos.
+solids_rate_raw = np.gradient(week_solids, week_hours)
+
+# Calculamos la tasa de cambio derivando el spline de suavizado.
+solids_rate_smooth = solids_spline.derivative()(week_hours)
+
+# Mostramos el rango de ambas tasas de cambio, en puntos porcentuales por hora.
+for name_i, rate_i in [("cruda", solids_rate_raw), ("suavizada", solids_rate_smooth)]:
+    print(f"Tasa de cambio {name_i}: entre {rate_i.min():.1f} y {rate_i.max():.1f} puntos por hora")
+```
+
+La tasa de cambio calculada sobre los datos crudos llega a más de 20 puntos porcentuales por hora, en ambos sentidos: Según ella, el porcentaje de sólidos podría bajar de 66% a 42% en una hora, lo que nunca ocurre. La del spline se mantiene entre unos $-4$ y $4$ puntos por hora, valores físicamente plausibles. La @fig-spline-suavizado lo muestra para los dos primeros días de la semana:
+
+```{python}
+#| echo: false
+# Seleccionamos los dos primeros días de la semana para la figura.
+first_days = week_hours < 48
+```
+
+```{python}
+#| label: fig-spline-suavizado
+#| fig-cap: "Spline de suavizado del porcentaje de sólidos de la alimentación al molino SAG, con el parámetro de suavizado elegido por validación cruzada generalizada, durante los dos primeros días de la semana del 15 de abril de 2024. (a) Registros cada 15 minutos y tendencia suavizada. (b) Tasa de cambio calculada con diferencias finitas sobre los datos crudos y derivando el spline: La derivada de los datos crudos está dominada por el ruido."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 5.6),
+    sharex=True,
+    layout="constrained",
+)
+axes[0].plot(
+    week_hours[first_days],
+    week_solids[first_days],
+    color="0.6",
+    linewidth=1,
+    label="Registros",
+)
+axes[0].plot(
+    week_hours[first_days],
+    solids_smooth[first_days],
+    color=okabe_ito[0],
+    linewidth=2,
+    label="Spline de suavizado",
+)
+axes[0].set_ylabel("Sólidos [%]")
+axes[0].legend(loc="lower left", ncols=2)
+axes[0].set_title("(a) Señal y tendencia", loc="left")
+axes[1].plot(
+    week_hours[first_days],
+    solids_rate_raw[first_days],
+    color="0.6",
+    linewidth=1,
+    label="Diferencias finitas",
+)
+axes[1].plot(
+    week_hours[first_days],
+    solids_rate_smooth[first_days],
+    color=okabe_ito[1],
+    linewidth=2,
+    label="Derivada del spline",
+)
+axes[1].axhline(0, color="black", linewidth=0.8)
+axes[1].set_xlabel("Tiempo desde el inicio de la semana [h]")
+axes[1].set_ylabel("Tasa de cambio [%/h]")
+axes[1].legend(loc="lower left", ncols=2)
+axes[1].set_title("(b) Tasa de cambio", loc="left")
+plt.show()
+```
+
+Cerca de la hora 40, los sólidos suben de 65% a más de 72% en unas tres horas. En el panel (b), la derivada del spline marca esa excursión con claridad, con una tasa de unos 3.5 puntos por hora al comienzo de la subida, mientras que las diferencias finitas la esconden entre fluctuaciones de igual o mayor tamaño. Eso es lo que necesitaría un operador para anticiparse.
+
+Para estimar la tendencia en un instante interior de la semana hemos utilizado mediciones anteriores y posteriores a dicho instante. Esta distinción es importante si deseamos utilizar la derivada estimada en un sistema de control en línea, para el cual sólo disponemos de los datos registrados hasta el instante actual. En ese caso podemos estudiar los filtros causales de la clase de análisis de señales.
+
+Adicionalmente, si los errores de medición están autocorrelacionados, una fluctuación del error puede extenderse a varias observaciones consecutivas. La validación cruzada generalizada puede entonces favorecer valores pequeños de $\lambda$ e incorporar parte de esa fluctuación a la tendencia. ◼︎
+
+## Curvas paramétricas
+
+Todos los interpoladores que hemos visto hasta ahora representan una función, es decir, un valor $y$ para cada $x$. Pero muchas curvas de interés en minería no son gráficos de funciones: El contorno de un rajo en un plano, la traza de una falla, el límite de un cuerpo mineralizado o el frente de un hundimiento. Una curva cerrada, en particular, tiene dos valores de $y$ para casi todos los $x$. Para interpolarlas necesitamos describirlas de otra manera.
+
+### El frente de hundimiento
+
+En la **minería por hundimiento** de bloques o paneles, el mineral no se tronada desde la superficie, sino que se induce a colapsar bajo su propio peso. Para eso se excava, bajo el cuerpo mineralizado, un **nivel de hundimiento** (del inglés *undercut level*), en el que se perforan y tronan galerías hasta crear una losa sin apoyo. Al perder su soporte, la roca de arriba se fractura y cae, y el mineral quebrado se extrae desde un **nivel de producción**, ubicado unos metros más abajo, a través de puntos de extracción. El hundimiento avanza a medida que se socava más área, y el límite entre la zona ya socavada y la roca que todavía no lo está es el **frente de hundimiento**.
+
+El frente no es sólo una línea en un plano: En la roca que queda delante de él se concentran los esfuerzos que antes soportaba la roca socavada, en una franja conocida como **zona de abutment**. Esa concentración de esfuerzos puede dañar las galerías del nivel de producción que están bajo ella, y su intensidad depende de la forma del frente. Las esquinas agudas, sean salientes o entrantes, concentran los esfuerzos en la roca que las rodea, y por eso se procura que el frente avance con una forma regular, sin esquinas agudas ni entrantes pronunciados (Brown, 2007). La pregunta "¿qué tan regular es este frente?" tiene una respuesta cuantitativa: Su **curvatura**. La @fig-esquema-hundimiento muestra la situación:
+
+```{python}
+#| echo: false
+# Leemos el frente de hundimiento para el esquema en planta.
+front_preview = pd.read_csv("datasets/caving_front.csv")
+```
+
+```{python}
+#| label: fig-esquema-hundimiento
+#| fig-cap: "Esquema de un frente de hundimiento. (a) Sección vertical: El nivel de hundimiento se socava por sobre el nivel de producción, la roca socavada colapsa y el mineral quebrado se extrae por los puntos de extracción; delante del frente, la roca sin socavar recibe los esfuerzos de la zona de abutment. (b) Planta del nivel de hundimiento con los puntos digitalizados del frente de <strong><font color='forestgreen'>`caving_front.csv`</font></strong>, que encierran el área ya socavada."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.0),
+    width_ratios=[1, 1.35],
+    layout="constrained",
+)
+ax = axes[0]
+ax.add_patch(
+    patches.Polygon(
+        [(0, 1.4), (5.0, 1.4), (5.8, 6.2), (0, 6.2)],
+        facecolor="#E8D9B5",
+        edgecolor="#8C6D3F",
+        hatch="oo",
+        linewidth=0.8,
+    )
+)
+ax.add_patch(
+    patches.Polygon(
+        [(5.0, 1.4), (7.4, 1.4), (8.2, 6.2), (5.8, 6.2)],
+        facecolor="#D55E00",
+        alpha=0.18,
+        edgecolor="none",
+    )
+)
+ax.plot(
+    [5.0, 5.8],
+    [1.4, 6.2],
+    color="black",
+    linewidth=1.2,
+)
+ax.plot(
+    [0, 10],
+    [1.4, 1.4],
+    color="black",
+    linewidth=2,
+)
+ax.plot(
+    [0, 10],
+    [0.0, 0.0],
+    color="black",
+    linewidth=2,
+)
+for x_i in [0.8, 2.3, 3.8]:
+    ax.plot(
+        [x_i, x_i + 0.4],
+        [0.0, 1.4],
+        color="black",
+        linewidth=1,
+    )
+ax.annotate(
+    "",
+    xy=(6.8, 2.0),
+    xytext=(5.3, 2.0),
+    arrowprops={"arrowstyle": "->", "color": "black", "linewidth": 1.2},
+)
+ax.text(
+    2.5,
+    6.55,
+    "Roca quebrada",
+    ha="center",
+    fontsize=10,
+)
+ax.text(
+    7.0,
+    6.55,
+    "Abutment",
+    ha="center",
+    fontsize=10,
+    color="#A04000",
+)
+ax.text(
+    9.1,
+    3.6,
+    "Roca sin\nsocavar",
+    ha="center",
+    fontsize=10,
+)
+ax.text(
+    6.05,
+    2.25,
+    "Avance",
+    ha="center",
+    fontsize=10,
+)
+ax.text(
+    10,
+    1.25,
+    "Nivel de hundimiento",
+    ha="right",
+    va="top",
+    fontsize=10,
+)
+ax.text(
+    10,
+    -0.15,
+    "Nivel de producción",
+    ha="right",
+    va="top",
+    fontsize=10,
+)
+ax.set_xlim(0, 10)
+ax.set_ylim(-0.9, 7.1)
+ax.axis("off")
+ax.set_title("(a) Sección vertical", loc="left")
+ax = axes[1]
+ax.fill(
+    front_preview["X"],
+    front_preview["Y"],
+    facecolor="#E8D9B5",
+    edgecolor="none",
+)
+ax.plot(
+    front_preview["X"],
+    front_preview["Y"],
+    ".",
+    color="black",
+    markersize=3,
+)
+ax.text(
+    1415,
+    820,
+    "Área socavada",
+    ha="center",
+)
+ax.text(
+    1600,
+    655,
+    "Roca sin socavar",
+    ha="center",
+)
+ax.set_ylim(630, 1000)
+ax.set_aspect("equal")
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.set_title("(b) Planta del frente", loc="left")
+plt.show()
+```
+
+Los datos del archivo <strong><font color='forestgreen'>`caving_front.csv`</font></strong> son los puntos con que se digitalizó el frente en un momento dado, en coordenadas locales de la mina, sobre el nivel de hundimiento:
+
+::: {.dataset-download}
+<a class="dataset-download-btn" href="datasets/caving_front.csv" download="caving_front.csv">Descargar caving_front.csv</a>
+:::
+
+Leemos el archivo:
+
+```{python}
+# Leemos los puntos digitalizados del frente de hundimiento.
+caving_front = pd.read_csv("datasets/caving_front.csv")
+
+print(f"Puntos: {len(caving_front)}, cota del nivel: {caving_front['Z'].iloc[0]:.0f} m")
+caving_front.head()
+```
+
+Cada fila es un punto del frente, con su número de orden (`point_id`) y sus coordenadas este (`X`), norte (`Y`) y cota (`Z`), en metros. Los 154 puntos están sobre el mismo nivel, de modo que el problema es plano, y están ordenados a lo largo del frente, en sentido antihorario. Ese orden es imprescindible: Una curva paramétrica une los puntos en el orden en que se le entregan, y si el orden saltara de un lado a otro del frente, la curva lo atravesaría. En la @fig-esquema-hundimiento se aprecia que los puntos no forman una curva suave, sino una sucesión de escalones: El frente se digitaliza siguiendo la geometría de las galerías socavadas, con tramos rectos y quiebres a intervalos de unas decenas de metros, y en algunos lugares hay puntos muy cercanos entre sí.
+
+### Parametrización por longitud de cuerda
+
+La idea de una **curva paramétrica** es describir las dos coordenadas como funciones de un tercer número, el **parámetro** $t$, que recorre la curva:
+
+::: {.eq-scroll}
+$$
+\mathbf{c}(t) = \left(x(t),\; y(t)\right) \quad ;\quad t \in [t_{1}, t_{n}]
+\tag{6.12}
+$$
+:::
+
+Así, interpolar una curva en el plano se reduce a interpolar dos funciones de una variable, $x(t)$ e $y(t)$, con todo lo que ya sabemos. Lo que falta es asignar a cada punto un valor del parámetro. La elección más simple, $t_{k} = k$, trata igual a dos puntos separados por 1 m y a dos separados por 60 m, y produce curvas que se aceleran y frenan de manera artificial. La elección habitual es la **parametrización por longitud de cuerda**, en la que el parámetro avanza lo mismo que la distancia entre puntos consecutivos:
+
+::: {.eq-scroll}
+$$
+t_{1} = 0 \quad ;\quad t_{k} = t_{k-1} + \left\lVert\mathbf{p}_{k} - \mathbf{p}_{k-1}\right\rVert \quad ;\quad k = 2, \dots, n
+\tag{6.13}
+$$
+:::
+
+donde $\mathbf{p}_{k}$ es el punto $k$. Con esta elección, $t$ es aproximadamente la longitud recorrida sobre la curva, y la curva interpolada se recorre a velocidad casi constante.
+
+Para una curva cerrada hay un detalle más: El último punto debe unirse con el primero. Lo resolvemos agregando una copia del primer punto al final, de modo que la curva empiece y termine en el mismo lugar, y pidiendo un spline **periódico**, que además iguale la pendiente y la curvatura en ese punto de unión.
+
+**Ejemplo 6.16 – Un spline interpolador del frente:** Construyamos la parametrización por longitud de cuerda del frente cerrado:
+
+```{python}
+# Cerramos la curva agregando una copia del primer punto al final.
+front_points = caving_front[["X", "Y"]].to_numpy()
+closed_points = np.vstack([front_points, front_points[:1]])
+
+# Calculamos el parámetro de longitud de cuerda.
+chord_lengths = np.linalg.norm(np.diff(closed_points, axis=0), axis=1)
+chord_parameter = np.concatenate([[0.0], np.cumsum(chord_lengths)])
+
+print(f"Perímetro de la poligonal: {chord_parameter[-1]:.0f} m")
+print(f"Cuerdas: mínima {chord_lengths.min():.1f} m, máxima {chord_lengths.max():.1f} m")
+```
+
+El frente mide unos 2100 m, y las cuerdas entre puntos consecutivos van de unos 2 m a 64 m: Una parametrización $t_{k} = k$ sería una mala idea. Construimos un spline cúbico periódico con `CubicSpline`, que acepta valores vectoriales: Si le pasamos un arreglo de forma $(n, 2)$, interpola cada columna como una función del parámetro y devuelve puntos del plano:
+
+```{python}
+# Interpolamos las dos coordenadas con un spline cúbico periódico.
+front_interpolant = interpolate.CubicSpline(
+    chord_parameter,
+    closed_points,
+    bc_type="periodic",
+)
+
+# Evaluamos la curva en una grilla fina del parámetro.
+t_fine = np.linspace(
+    0,
+    chord_parameter[-1],
+    4000,
+    endpoint=False,
+)
+interpolant_curve = front_interpolant(t_fine)
+
+print(f"Forma de la curva evaluada: {interpolant_curve.shape}")
+```
+
+La curva evaluada es un arreglo de 4000 puntos del plano. Para medir qué tan regular es, necesitamos la curvatura, que definimos a continuación. ◼︎
+
+### La curvatura de una curva plana
+
+La **curvatura** mide qué tan rápido cambia la dirección de una curva al recorrerla. En el [apunte de introducción a los tensores](/apuntes/tensores-y-variedades/introducion-a-los-tensores/) la definimos para curvas en el espacio, parametrizadas por su longitud de arco, a través de las fórmulas de Frenet–Serret. Para una curva plana con una parametrización cualquiera, la curvatura con signo se calcula a partir de las dos primeras derivadas de las coordenadas:
+
+::: {.eq-scroll}
+$$
+\kappa(t) = \frac{x'(t)\,y''(t) - y'(t)\,x''(t)}{\left[x'(t)^{2} + y'(t)^{2}\right]^{3/2}}
+\tag{6.14}
+$$
+:::
+
+Sus unidades son el inverso de una longitud, en nuestro caso $\mathrm{m}^{-1}$. Su inverso, $R = 1/\lvert\kappa\rvert$, es el **radio de curvatura**: El radio de la circunferencia que mejor se ajusta a la curva en ese punto, llamada **circunferencia osculatriz**. Un tramo recto tiene curvatura nula y radio infinito, y una esquina aguda tiene una curvatura enorme y un radio pequeño. El signo indica hacia dónde gira la curva. Como recorremos el frente en sentido antihorario, con el área socavada a la izquierda, una curvatura positiva corresponde a un tramo **convexo**, que gira hacia el área socavada, y una negativa a un tramo **cóncavo**, un entrante en que la roca sin socavar penetra hacia el área socavada.
+
+Para evaluar la ecuación (6.14) en un punto requerimos que existan las derivadas de primer y segundo orden y que el vector tangente sea distinto de cero. En el interior de cada segmento de una poligonal la curvatura es nula. En un vértice en que cambia la dirección, la tangente presenta una discontinuidad y la curvatura clásica queda indefinida. Utilizaremos un spline cúbico con derivadas continuas hasta el segundo orden y calcularemos ambas derivadas mediante `derivative()`. El argumento `axis` identifica el eje de las coordenadas y mediante `np.moveaxis()` lo ubicaremos en la última posición.
+
+```{python}
+# Definimos el cálculo de la curvatura con signo de una curva plana.
+def signed_curvature(curve, parameter, axis=-1):
+    """
+    Calcula la curvatura con signo de una curva plana paramétrica.
+
+    Parámetros:
+    -----------
+    curve : Interpolador que devuelve puntos (x, y) y tiene el método derivative().
+    parameter : Valores del parámetro donde se evalúa la curvatura.
+    axis : Eje de la salida del interpolador que contiene las dos coordenadas.
+
+    Retorna:
+    --------
+    Curvatura con signo en cada valor del parámetro, en el inverso de las unidades de la curva.
+    """
+    first = np.moveaxis(curve.derivative(1)(parameter), axis, -1)
+    second = np.moveaxis(curve.derivative(2)(parameter), axis, -1)
+    numerator = first[..., 0] * second[..., 1] - first[..., 1] * second[..., 0]
+    speed = np.hypot(first[..., 0], first[..., 1])
+    return numerator / speed**3
+```
+
+**Ejemplo 6.17 – La curvatura del spline interpolador:** Calculemos la curvatura del spline interpolador del ejemplo (6.16):
+
+```{python}
+# Calculamos la curvatura del spline interpolador.
+interpolant_kappa = signed_curvature(front_interpolant, t_fine)
+
+print(f"Radio de curvatura mínimo: {1 / np.abs(interpolant_kappa).max():.1f} m")
+tight_fraction = np.mean(np.abs(interpolant_kappa) > 1 / 50)
+print(f"Fracción del frente con radio menor que 50 m: {tight_fraction:.0%}")
+```
+
+Según el spline interpolador, el frente tiene esquinas con radios de curvatura de poco más de 1 m, y más de la mitad de su longitud tiene radios menores que 50 m. Eso no describe el frente, sino los escalones de su digitalización. La @fig-frente-interpolante muestra lo que ocurre:
+
+```{python}
+#| echo: false
+# Seleccionamos una ventana del borde norte del frente para el detalle.
+zoom_box = (1290, 1430, 895, 975)
+zoom_points = (
+    (front_points[:, 0] > zoom_box[0])
+    & (front_points[:, 0] < zoom_box[1])
+    & (front_points[:, 1] > zoom_box[2])
+    & (front_points[:, 1] < zoom_box[3])
+)
+```
+
+```{python}
+#| label: fig-frente-interpolante
+#| fig-cap: "Spline cúbico periódico que interpola exactamente los puntos digitalizados del frente de hundimiento. (a) Frente completo, con el recuadro del detalle. (b) Detalle de un tramo del borde norte: Para pasar por todos los escalones de la digitalización, el spline forma ondulaciones y pequeños bucles que no corresponden a la forma del frente."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.6),
+    width_ratios=[1.9, 1],
+    layout="constrained",
+)
+for ax_i in axes:
+    ax_i.plot(
+        interpolant_curve[:, 0],
+        interpolant_curve[:, 1],
+        color=okabe_ito[0],
+        linewidth=1.2,
+    )
+    ax_i.plot(
+        front_points[:, 0],
+        front_points[:, 1],
+        ".",
+        color="black",
+        markersize=4,
+    )
+    ax_i.set_aspect("equal")
+    ax_i.set_xlabel("Este [m]")
+axes[0].add_patch(
+    patches.Rectangle(
+        (zoom_box[0], zoom_box[2]),
+        zoom_box[1] - zoom_box[0],
+        zoom_box[3] - zoom_box[2],
+        fill=False,
+        edgecolor=okabe_ito[1],
+        linewidth=1.2,
+    )
+)
+axes[0].set_ylabel("Norte [m]")
+axes[0].set_title("(a) Frente completo", loc="left")
+axes[1].set_xlim(zoom_box[0], zoom_box[1])
+axes[1].set_ylim(zoom_box[2], zoom_box[3])
+axes[1].set_title("(b) Detalle", loc="left")
+plt.show()
+```
+
+El problema es el mismo que tuvo el spline interpolador con la señal ruidosa: Exigir que la curva pase por cada punto la obliga a seguir detalles que no queremos representar. ◼︎
+
+### Splines paramétricos de suavizado
+
+Mediante `make_splprep()` de <strong><font color='darkmagenta'>Scipy</font></strong> podemos construir un B-spline paramétrico utilizando las longitudes acumuladas de las cuerdas, normalizadas al intervalo $[0,1]$. El argumento `s` establece una cota superior para la suma de los cuadrados de los residuos ponderados. Dentro de esta tolerancia se busca disminuir los saltos de la derivada de orden igual al grado del spline en los nodos interiores. Al fijar `s=0` recuperamos el caso interpolador.
+
+Para interpretar la cota, consideremos $n$ puntos con pesos unitarios y denotemos por $\mathbf{e}_{i}$ la diferencia entre la posición digitalizada y la posición de la curva para el parámetro correspondiente al punto $i$. Si fijamos $s=n\sigma^{2}$, la condición $\sum_{i}\lVert\mathbf{e}_{i}\rVert^{2}\leq s$ equivale a limitar a $\sigma$ la raíz del promedio de las distancias cuadráticas. Esta distancia combina ambas coordenadas y no corresponde necesariamente a la distancia mínima del punto a la curva. Compararemos valores de $\sigma$ de 3, 8 y 15 m. Como el frente es cerrado, utilizaremos `bc_type="periodic"`.
+
+
+**Ejemplo 6.18 – El efecto de la escala de suavizado:** Ajustemos splines paramétricos periódicos con $\sigma$ de 3, 8 y 15 m. La función `make_splprep()` espera las coordenadas en filas, así que le pasamos la transpuesta de los puntos, y devuelve el B-spline junto con el parámetro de cada punto:
+
+```{python}
+# Ajustamos un spline paramétrico periódico para cada escala de suavizado, en metros.
+front_splines = {}
+for sigma_i in [3, 8, 15]:
+    front_splines[sigma_i], front_parameter = interpolate.make_splprep(
+        closed_points.T,
+        s=len(front_points) * sigma_i**2,
+        bc_type="periodic",
+    )
+
+print(f"Parámetro de los primeros puntos: {np.round(front_parameter[:4], 4)}")
+```
+
+El parámetro va de 0 a 1 y avanza en proporción a la longitud de cada cuerda, como en la ecuación (6.13), pero normalizado por el perímetro. Los B-splines que devuelve `make_splprep()` entregan las coordenadas en el primer eje, con forma $(2, N)$, así que al calcular la curvatura usamos `axis=0`. Para cada escala calculamos el número de nodos del spline, la distancia cuadrática media de los puntos a la curva, el radio de curvatura mínimo y el radio mínimo de los tramos cóncavos:
+
+```{python}
+# Evaluamos cada spline en una grilla fina del parámetro y resumimos su forma.
+u_fine = np.linspace(
+    0,
+    1,
+    4000,
+    endpoint=False,
+)
+smoothing_rows = []
+for sigma_i, spline_i in front_splines.items():
+    kappa_i = signed_curvature(spline_i, u_fine, axis=0)
+    residuals_i = np.linalg.norm(spline_i(front_parameter) - closed_points.T, axis=0)
+    smoothing_rows.append(
+        {
+            "σ [m]": sigma_i,
+            "Nodos": spline_i.t.size,
+            "Distancia RMS [m]": np.sqrt(np.mean(residuals_i**2)),
+            "Radio mínimo [m]": 1 / np.abs(kappa_i).max(),
+            "Radio cóncavo mínimo [m]": -1 / kappa_i.min(),
+        }
+    )
+
+pd.DataFrame(smoothing_rows).set_index("σ [m]").round(1)
+```
+
+La distancia cuadrática media de los puntos a cada curva coincide con la escala $\sigma$ que elegimos, como esperábamos de la condición $s = n\sigma^{2}$. Al aumentar $\sigma$, el spline usa cada vez menos nodos y su radio de curvatura mínimo crece. El cambio más interesante está en la última columna: Con $\sigma = 3$ m, el frente tiene entrantes con radios de unos 2 m, que son los escalones de la digitalización; con $\sigma = 8$ m, el entrante más cerrado tiene un radio de unos 65 m; y con $\sigma = 15$ m, los tramos cóncavos casi desaparecen, con radios de cientos de metros. La @fig-frente-suavizado muestra las tres curvas:
+
+```{python}
+#| echo: false
+# Evaluamos las tres curvas suavizadas en la grilla fina del parámetro.
+smoothed_curves = {sigma_i: spline_i(u_fine) for sigma_i, spline_i in front_splines.items()}
+```
+
+```{python}
+#| label: fig-frente-suavizado
+#| fig-cap: "Splines paramétricos periódicos de suavizado del frente de hundimiento, con tres escalas de suavizado. Con σ = 3 m la curva todavía sigue los escalones de la digitalización; con σ = 8 m conserva la forma del frente y sus quiebres principales; con σ = 15 m redondea también las esquinas del área socavada."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 4.0), layout="constrained")
+ax.plot(
+    front_points[:, 0],
+    front_points[:, 1],
+    ".",
+    color="black",
+    markersize=4,
+    label="Puntos",
+)
+for (sigma_i, curve_i), style_i in zip(smoothed_curves.items(), [":", "-", "--"]):
+    ax.plot(
+        curve_i[0],
+        curve_i[1],
+        linestyle=style_i,
+        linewidth=1.6,
+        label=f"σ = {sigma_i} m",
+    )
+ax.set_aspect("equal")
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.legend(loc="center", ncols=2)
+plt.show()
+```
+
+Al fijar $\sigma = 3$ m permitimos que la curva siga parte de los escalones de la digitalización. Con $\sigma = 15$ m podemos perder quiebres que se extienden por varias decenas de metros. Para ilustrar el cálculo de la curvatura a una escala intermedia utilizaremos $\sigma = 8$ m. Si el objetivo fuese comparar el frente en dos fechas, mantendríamos el criterio de digitalización y estudiaríamos la sensibilidad de los resultados a esta elección. ◼︎
+
+### Un mapa de curvatura del frente
+
+Con la escala elegida, podemos recorrer el frente y medir su curvatura en cada punto. Antes de interpretarla conviene verificar que el cálculo es correcto, y para eso hay una comprobación elegante. Para una curva plana cerrada y simple, recorrida en sentido antihorario, la integral de la curvatura a lo largo de la curva es exactamente $2\pi$:
+
+::: {.eq-scroll}
+$$
+\oint \kappa\,d\ell = 2\pi
+\tag{6.15}
+$$
+:::
+
+donde $d\ell$ es el elemento de longitud de arco. La razón es geométrica: La curvatura es la tasa a la que gira la dirección de la curva por unidad de longitud, y al dar una vuelta completa a una curva cerrada sin cruces, la dirección gira exactamente una vuelta. Es el **teorema de rotación de las tangentes** de Hopf. Los tramos cóncavos aportan giros negativos que los convexos compensan con creces.
+
+**Ejemplo 6.19 – La curvatura del frente:** Usemos el spline con $\sigma = 8$ m. Calculamos la curvatura y la longitud de arco en la grilla del parámetro, y verificamos la ecuación (6.15) aproximando la integral con una suma:
+
+```{python}
+# Seleccionamos el spline con una escala de suavizado de 8 m.
+front_spline = front_splines[8]
+front_curve = front_spline(u_fine)
+front_kappa = signed_curvature(front_spline, u_fine, axis=0)
+
+# Calculamos la longitud de arco de cada tramo de la grilla, cerrando la curva.
+closed_curve = np.hstack([front_curve, front_curve[:, :1]])
+arc_steps = np.linalg.norm(np.diff(closed_curve, axis=1), axis=0)
+arc_length = np.concatenate([[0.0], np.cumsum(arc_steps[:-1])])
+
+# Verificamos el teorema de rotación de las tangentes.
+total_turning = np.sum(front_kappa * arc_steps)
+print(f"Perímetro del frente suavizado: {arc_steps.sum():.0f} m")
+print(f"Giro total de la tangente: {total_turning / (2 * np.pi):.4f} vueltas")
+```
+
+La integral de la curvatura con signo respecto de la longitud de arco corresponde al cambio acumulado de dirección de la tangente. Para el frente cerrado obtenemos una vuelta completa con cuatro decimales. Esta comprobación global permite revisar la orientación y la integración numérica, aunque podrían compensarse errores locales de signos opuestos. El perímetro del frente suavizado es de aproximadamente 1740 m, casi un 20% inferior al de la poligonal.
+
+Ubiquemos los puntos de mayor y menor curvatura con signo. En cada uno de ellos calcularemos el centro de la circunferencia osculatriz desplazándonos una distancia $R = 1/\lvert\kappa\rvert$ en la dirección de la normal hacia el lado al cual gira la tangente.
+
+```{python}
+# Calculamos la tangente unitaria y la normal hacia la izquierda en la grilla del parámetro.
+front_tangent = front_spline.derivative(1)(u_fine)
+front_tangent = front_tangent / np.linalg.norm(front_tangent, axis=0)
+front_normal = np.vstack([-front_tangent[1], front_tangent[0]])
+
+# Ubicamos los puntos de curvatura extrema y sus circunferencias osculatrices.
+osculating = {}
+for name_i, index_i in [("convexo", np.argmax(front_kappa)), ("cóncavo", np.argmin(front_kappa))]:
+    radius_i = 1 / front_kappa[index_i]
+    center_i = front_curve[:, index_i] + radius_i * front_normal[:, index_i]
+    osculating[name_i] = (front_curve[:, index_i], center_i, abs(radius_i))
+    x_i, y_i = front_curve[:, index_i]
+    print(f"Punto más {name_i}: ({x_i:.0f}, {y_i:.0f}), radio {abs(radius_i):.0f} m")
+
+# Calculamos la fracción del frente en tramos cóncavos.
+concave_fraction = arc_steps[front_kappa < 0].sum() / arc_steps.sum()
+print(f"Fracción del frente en tramos cóncavos: {concave_fraction:.0%}")
+```
+
+La normal hacia la izquierda se obtiene rotando la tangente en 90°, y como el frente se recorre en sentido antihorario, apunta hacia el área socavada. Al multiplicarla por $1/\kappa$, que es negativo en los tramos cóncavos, el centro de la circunferencia osculatriz queda del lado correcto en ambos casos. La @fig-curvatura-frente muestra el frente coloreado según su curvatura:
+
+```{python}
+#| echo: false
+# Preparamos los segmentos del frente coloreados según su curvatura.
+segments = np.stack([closed_curve[:, :-1].T, closed_curve[:, 1:].T], axis=1)
+kappa_limit = 1 / 40
+kappa_norm = mpl.colors.TwoSlopeNorm(
+    vmin=-kappa_limit,
+    vcenter=0,
+    vmax=kappa_limit,
+)
+label_positions = {"convexo": (1800, 640), "cóncavo": (1560, 790)}
+```
+
+```{python}
+#| label: fig-curvatura-frente
+#| fig-cap: "Curvatura del frente de hundimiento suavizado con σ = 8 m. (a) Planta del frente coloreado según su curvatura con signo: Los tramos rojos son convexos y los azules cóncavos, entrantes de la roca sin socavar hacia el área socavada; las circunferencias osculatrices marcan el punto más convexo y el más cóncavo. (b) Curvatura a lo largo del frente, en función de la longitud de arco medida desde el extremo oeste; la escala de colores está saturada en ±1/40 m⁻¹."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 6.6),
+    height_ratios=[1.35, 1],
+    layout="constrained",
+)
+ax = axes[0]
+collection = mpl.collections.LineCollection(
+    segments,
+    cmap="RdBu_r",
+    norm=kappa_norm,
+    linewidth=3,
+)
+collection.set_array(front_kappa)
+ax.add_collection(collection)
+ax.plot(
+    front_points[:, 0],
+    front_points[:, 1],
+    ".",
+    color="0.5",
+    markersize=3,
+)
+for name_i, (point_i, center_i, radius_i) in osculating.items():
+    ax.add_patch(
+        patches.Circle(
+            center_i,
+            radius_i,
+            fill=False,
+            edgecolor="black",
+            linestyle="--",
+            linewidth=1,
+        )
+    )
+    ax.plot(
+        *point_i,
+        "o",
+        color="black",
+        markersize=5,
+    )
+    ax.annotate(
+        f"Más {name_i}\nR = {radius_i:.0f} m",
+        xy=point_i,
+        xytext=label_positions[name_i],
+        arrowprops={"arrowstyle": "->", "color": "black"},
+        fontsize=10,
+    )
+ax.set_aspect("equal")
+ax.set_xlim(1020, 1900)
+ax.set_ylim(610, 990)
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.set_title("(a) Planta", loc="left")
+fig.colorbar(
+    collection,
+    ax=ax,
+    orientation="vertical",
+    shrink=0.8,
+    label=r"$\kappa$ [m$^{-1}$]",
+)
+ax = axes[1]
+ax.plot(
+    arc_length,
+    front_kappa,
+    color="black",
+    linewidth=1,
+)
+ax.fill_between(
+    arc_length,
+    front_kappa,
+    0,
+    where=front_kappa < 0,
+    color=okabe_ito[0],
+    alpha=0.4,
+)
+ax.fill_between(
+    arc_length,
+    front_kappa,
+    0,
+    where=front_kappa > 0,
+    color=okabe_ito[1],
+    alpha=0.4,
+)
+ax.axhline(0, color="black", linewidth=0.8)
+ax.set_ylim(-2 * kappa_limit, 2.5 * kappa_limit)
+ax.set_xlabel("Longitud de arco desde el extremo oeste [m]")
+ax.set_ylabel(r"$\kappa$ [m$^{-1}$]")
+ax.set_title("(b) Curvatura a lo largo del frente", loc="left")
+plt.show()
+```
+
+El mapa resume la geometría del frente en una sola figura. Las esquinas del área socavada aparecen como peaks de curvatura positiva, con radios de entre unos 17 y 70 m, y entre ellas los lados son casi rectos, con curvaturas cercanas a cero que alternan de signo. Los tramos cóncavos ocupan cerca de un tercio del perímetro, pero casi todos tienen radios de cientos de metros, es decir, son ondulaciones suaves. El entrante más cerrado, con un radio de unos 65 m, es el lugar del frente que un geomecánico miraría primero, junto con las esquinas convexas más agudas: Son los lugares donde la forma del frente se aleja más de la regularidad.
+
+Para comparar las concavidades del frente a medida que avanza el hundimiento requerimos especificar la escala de suavizado junto con la fecha del levantamiento. Un entrante que se distingue para $\sigma = 3$ m puede dejar de distinguirse para $\sigma = 15$ m. Para interpretar su importancia geomecánica requeriríamos considerar, además, el área socavada, la secuencia de avance, el estado tensional y la resistencia de la roca. La curvatura que hemos calculado caracteriza la geometría en planta del frente digitalizado. ◼︎
+
+## Interpolación en varias dimensiones
+
+Hasta aquí interpolamos funciones de una variable, o curvas descritas por un parámetro. En geología y planificación minera, la variable casi siempre depende de una posición en el plano o en el espacio: La ley de cobre, la densidad, la dureza o la cota de la topografía. Pasar a varias dimensiones cambia el problema de una manera fundamental. En una dimensión, los nodos tienen un orden natural, y "los vecinos de un punto" son los nodos inmediatamente a su izquierda y a su derecha. En el plano no hay orden, y hay que decidir qué datos se consideran vecinos y cómo se combinan.
+
+Conviene distinguir dos situaciones. Si los datos están en una **grilla regular**, como los bloques de un modelo de bloques o los píxeles de una imagen, los vecinos de cualquier punto son las esquinas de la celda que lo contiene, y la interpolación es una extensión directa del caso unidimensional. Si los datos están **dispersos**, como las muestras de un sondaje o las mediciones de una red de piezómetros, hay que construir antes una estructura de vecindad, y es aquí donde los métodos se diferencian de verdad.
+
+### Grillas regulares
+
+Volvamos al modelo de bloques de un pórfido de cobre que usamos en las clases anteriores. Cada fila del archivo es un bloque de 10 m $\times$ 10 m $\times$ 16 m, con sus coordenadas, su ley de cobre en porcentaje y algunas columnas económicas:
+
+::: {.dataset-download}
+<a class="dataset-download-btn" href="datasets/blocks_3d.csv" download="blocks_3d.csv">Descargar blocks_3d.csv</a>
+:::
+
+Leemos el archivo y, como en la clase de matrices dispersas, ubicamos la ley de cada bloque en una grilla tridimensional, con `NaN` en las posiciones que no forman parte del inventario. La función `np.unique()` con `return_inverse=True` entrega las coordenadas únicas de cada eje y, para cada bloque, la posición de su coordenada en esa lista:
+
+```{python}
+# Leemos el modelo de bloques.
+blocks = pd.read_csv("datasets/blocks_3d.csv")
+
+# Convertimos las coordenadas en índices enteros de columna, fila y banco.
+x_coords, x_index = np.unique(blocks["X"], return_inverse=True)
+y_coords, y_index = np.unique(blocks["Y"], return_inverse=True)
+z_coords, z_index = np.unique(blocks["Z"], return_inverse=True)
+
+# Ubicamos la ley de cada bloque en una grilla tridimensional, con NaN fuera del inventario.
+grade_grid = np.full((z_coords.size, y_coords.size, x_coords.size), np.nan)
+grade_grid[z_index, y_index, x_index] = blocks["Cu"]
+
+print(f"Bloques: {len(blocks)}, forma de la grilla: {grade_grid.shape}")
+```
+
+La grilla tiene 24 bancos, 162 filas y 111 columnas, y las coordenadas de cada eje son los centros de los bloques. La @fig-modelo-bloques muestra el yacimiento en una planta y en una sección vertical:
+
+```{python}
+#| echo: false
+# Seleccionamos un banco y una sección vertical central, y fijamos una escala logarítmica.
+bench_level = np.searchsorted(z_coords, 200)
+section_row = y_coords.size // 2
+grade_norm = mpl.colors.LogNorm(vmin=0.05, vmax=3)
+```
+
+```{python}
+#| label: fig-modelo-bloques
+#| fig-cap: "El modelo de bloques de <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>. (a) Planta del banco de cota 200 m. (b) Sección vertical este–oeste por el centro del modelo, indicada con la línea discontinua en (a). Los colores muestran la ley de cobre de cada bloque en escala logarítmica; los bloques en blanco no forman parte del inventario."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.2),
+    width_ratios=[1, 1.25],
+    layout="constrained",
+)
+image = axes[0].imshow(
+    grade_grid[bench_level],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, y_coords[0] - 5, y_coords[-1] + 5],
+    cmap="viridis",
+    norm=grade_norm,
+)
+axes[0].axhline(
+    y_coords[section_row],
+    color="white",
+    linestyle="--",
+    linewidth=1,
+)
+axes[0].set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+axes[0].set_title("(a) Planta, cota 200 m", loc="left")
+axes[1].imshow(
+    grade_grid[:, section_row, :],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, z_coords[0] - 8, z_coords[-1] + 8],
+    cmap="viridis",
+    norm=grade_norm,
+    aspect="auto",
+)
+axes[1].set_xlabel("Este [m]")
+axes[1].set_ylabel("Cota [m]")
+axes[1].set_title("(b) Sección este–oeste", loc="left")
+for ax_i in axes:
+    ax_i.tick_params(axis="x", rotation=30)
+fig.colorbar(
+    image,
+    ax=axes,
+    orientation="horizontal",
+    location="bottom",
+    shrink=0.6,
+    label="Ley de cobre [%]",
+)
+plt.show()
+```
+
+La interpolación más natural en una grilla regular es la **interpolación multilineal**: Bilineal en dos dimensiones y trilineal en tres. En dos dimensiones, si un punto $(x, y)$ cae en la celda de esquinas $(x_{0}, y_{0})$ y $(x_{1}, y_{1})$, y llamamos $\xi = (x - x_{0})/(x_{1} - x_{0})$ y $\eta = (y - y_{0})/(y_{1} - y_{0})$ a sus coordenadas relativas dentro de la celda, ambas entre 0 y 1, el valor interpolado es
+
+::: {.eq-scroll}
+$$
+f(x, y) = (1 - \xi)(1 - \eta)\,f_{00} + \xi(1 - \eta)\,f_{10} + (1 - \xi)\,\eta\,f_{01} + \xi\,\eta\,f_{11}
+\tag{6.16}
+$$
+:::
+
+donde $f_{ab}$ es el valor en la esquina $(x_{a}, y_{b})$. Es un promedio ponderado de las cuatro esquinas, en que cada peso es el área del rectángulo opuesto a esa esquina, y equivale a interpolar linealmente primero en una dirección y luego en la otra. En tres dimensiones, la interpolación trilineal promedia las ocho esquinas de un cubo con la misma lógica.
+
+La clase `RegularGridInterpolator` de <strong><font color='darkmagenta'>Scipy</font></strong> implementa la interpolación en grillas regulares de cualquier dimensión. Recibe una tupla con las coordenadas de cada eje y el arreglo de valores, y su argumento `method` permite elegir entre `"nearest"`, que asigna el valor del nodo más cercano, `"linear"`, la multilineal, y métodos de splines como `"cubic"`. Por defecto, devuelve un error si se le pide un punto fuera de la grilla; con `bounds_error=False` y `fill_value=np.nan` devuelve `NaN` en su lugar.
+
+**Ejemplo 6.20 – La ley a lo largo de un sondaje planificado:** Un geólogo planifica un sondaje de relleno para confirmar la continuidad de las leyes altas en el centro del yacimiento, y quiere saber qué leyes predice el modelo de bloques a lo largo de su trayectoria. El sondaje parte en el banco superior, con un azimut de 45° medido desde el norte en sentido horario y una inclinación de 60° bajo la horizontal, y mide 300 m. Calculamos las coordenadas de un punto cada 2 m:
+
+```{python}
+# Definimos el collar, la orientación y el largo del sondaje.
+collar = np.array([72_880.0, 56_380.0, 330.0])
+azimuth = np.radians(45)
+dip = np.radians(60)
+hole_length = 300
+
+# Calculamos el vector unitario de la dirección del sondaje, con la cota hacia arriba.
+direction = np.array(
+    [
+        np.sin(azimuth) * np.cos(dip),
+        np.cos(azimuth) * np.cos(dip),
+        -np.sin(dip),
+    ]
+)
+
+# Calculamos las coordenadas de un punto cada 2 m a lo largo del sondaje.
+hole_depth = np.arange(0, hole_length + 1, 2.0)
+hole_points = collar + hole_depth[:, None] * direction
+
+print(f"Fondo del sondaje: {np.round(hole_points[-1])}")
+```
+
+El vector de dirección tiene una componente horizontal de longitud $\cos 60° = 0.5$, repartida entre el este y el norte según el azimut, y una componente vertical de $-\sin 60°$, negativa porque el sondaje baja. Ahora interpolamos la grilla de leyes en esos puntos con los métodos del vecino más cercano y multilineal. `RegularGridInterpolator` espera los puntos con las coordenadas en el mismo orden que los ejes de la grilla, que en nuestro caso es (cota, norte, este), así que invertimos el orden de las columnas:
+
+```{python}
+# Construimos los interpoladores sobre la grilla de leyes, en el orden (cota, norte, este).
+grid_axes = (z_coords, y_coords, x_coords)
+hole_grades = {}
+for method_i in ["nearest", "linear"]:
+    interpolator_i = interpolate.RegularGridInterpolator(
+        grid_axes,
+        grade_grid,
+        method=method_i,
+        bounds_error=False,
+        fill_value=np.nan,
+    )
+    hole_grades[method_i] = interpolator_i(hole_points[:, ::-1])
+
+for method_i, grades_i in hole_grades.items():
+    print(f"{method_i:>8}: ley media {np.nanmean(grades_i):.3f}%, NaN {np.isnan(grades_i).sum()}")
+```
+
+Ambos métodos predicen una ley media parecida, pero con perfiles muy distintos, como muestra la @fig-sondaje-planificado:
+
+```{python}
+#| label: fig-sondaje-planificado
+#| fig-cap: "Ley de cobre predicha por el modelo de bloques a lo largo de un sondaje planificado de 300 m, con azimut de 45° e inclinación de 60°. El método del vecino más cercano produce un perfil escalonado, con un escalón cada vez que el sondaje entra en un bloque nuevo; la interpolación trilineal produce un perfil continuo, que en cada punto promedia los ocho bloques vecinos."
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.step(
+    hole_depth,
+    hole_grades["nearest"],
+    where="mid",
+    color="0.5",
+    linewidth=1.2,
+    label="Vecino más cercano",
+)
+ax.plot(
+    hole_depth,
+    hole_grades["linear"],
+    color=okabe_ito[0],
+    linewidth=1.8,
+    label="Trilineal",
+)
+ax.set_xlabel("Profundidad a lo largo del sondaje [m]")
+ax.set_ylabel("Ley de cobre [%]")
+ax.legend(loc="upper right")
+plt.show()
+```
+
+El perfil del vecino más cercano es fiel a la representación del modelo, en que la ley es constante dentro de cada bloque, mientras que el trilineal supone que la ley varía de manera continua entre los centros de los bloques. Ninguno es "la ley del sondaje": Ambos son lecturas de un modelo que ya es una estimación. Lo que el geólogo puede sacar de la figura es dónde espera cruzar las leyes más altas, para decidir hasta dónde perforar y dónde concentrar el muestreo. Notemos también el tramo sin ley entre unos 50 y 80 m de profundidad: Ahí el sondaje cruza posiciones que no forman parte del inventario, donde la grilla tiene `NaN`. La interpolación trilineal devuelve `NaN` si alguna de las ocho esquinas de la celda está fuera del inventario, así que su tramo sin ley es algo más largo que el del vecino más cercano. ◼︎
+
+### Datos dispersos
+
+En una grilla regular, encontrar la celda que contiene un punto es una simple división. Con datos dispersos no hay celdas, y la primera tarea es construirlas. Para estudiar los métodos con una verdad conocida, haremos lo mismo que con las brechas de la potencia: Tomaremos el banco de cota 200 m del modelo de bloques como si fuera la realidad, extraeremos una muestra de 250 de sus bloques, como si fueran las muestras de un sondaje que cruzó el banco, y estimaremos la ley de los demás bloques. Así podremos comparar cada estimación con la ley que pretende estimar. Seleccionemos el banco y extraigamos la muestra:
+
+```{python}
+# Seleccionamos los bloques del banco de cota 200 m.
+bench = blocks[blocks["Z"] == 200].reset_index(drop=True)
+bench_xy = bench[["X", "Y"]].to_numpy()
+bench_cu = bench["Cu"].to_numpy()
+
+# Extraemos una muestra de 250 bloques y separamos los demás para evaluar.
+sample_index = rng.choice(len(bench), size=250, replace=False)
+is_sample = np.zeros(len(bench), dtype=bool)
+is_sample[sample_index] = True
+sample_xy, sample_cu = bench_xy[is_sample], bench_cu[is_sample]
+target_xy, target_cu = bench_xy[~is_sample], bench_cu[~is_sample]
+
+# Calculamos el espaciamiento medio entre muestras como la raíz del área por muestra.
+mean_spacing = np.sqrt(len(bench) * 10 * 10 / len(sample_cu))
+
+print(f"Bloques del banco: {len(bench)}, muestras: {len(sample_cu)}, a evaluar: {len(target_cu)}")
+print(f"Espaciamiento medio entre muestras: {mean_spacing:.0f} m")
+print(f"Ley media: muestras {sample_cu.mean():.3f}%, banco completo {bench_cu.mean():.3f}%")
+```
+
+El banco tiene unos 5900 bloques, y la muestra cubre cerca de un 4% de ellos, con un espaciamiento medio de unos 49 m, del orden de una malla de sondajes de relleno. La ley media de la muestra es cercana a la del banco, como corresponde a una muestra aleatoria.
+
+### Triangulaciones
+
+La manera más natural de definir vecinos en un conjunto de puntos dispersos es una **triangulación**: Una partición de la región que cubren los puntos en triángulos cuyos vértices son los propios puntos. Entre todas las triangulaciones posibles, la **triangulación de Delaunay** es la que evita los triángulos muy alargados. Su definición es geométrica: Ningún punto queda dentro de la circunferencia circunscrita a ningún triángulo. Equivalentemente, maximiza el menor de los ángulos de todos los triángulos. La clase `Delaunay` de `scipy.spatial` la construye:
+
+```{python}
+# Construimos la triangulación de Delaunay de las muestras.
+triangulation = spatial.Delaunay(sample_xy)
+
+print(f"Triángulos: {len(triangulation.simplices)}")
+print(f"Vértices del primer triángulo: {triangulation.simplices[0]}")
+```
+
+El atributo `simplices` contiene, para cada triángulo, los índices de sus tres vértices en el arreglo de muestras. Con 250 puntos hay 485 triángulos, algo menos del doble del número de puntos, como ocurre en toda triangulación plana.
+
+Con la triangulación, la interpolación lineal en dos dimensiones es inmediata: Un punto dentro de un triángulo se escribe como un promedio ponderado de sus tres vértices, con pesos llamados **coordenadas baricéntricas**, que son positivos, suman 1 y crecen a medida que el punto se acerca al vértice respectivo. El método `find_simplex()` de la triangulación encuentra el triángulo que contiene a cada punto, y el atributo `transform` guarda, para cada triángulo, la matriz que convierte coordenadas del plano en coordenadas baricéntricas. Calculemos las coordenadas baricéntricas de un bloque no muestreado:
+
+```{python}
+# Elegimos un bloque no muestreado y encontramos el triángulo que lo contiene.
+example_point = target_xy[1000]
+example_simplex = triangulation.find_simplex(example_point)
+example_vertices = triangulation.simplices[example_simplex]
+
+# Calculamos sus coordenadas baricéntricas con la transformación del triángulo.
+transform = triangulation.transform[example_simplex]
+partial_weights = transform[:2] @ (example_point - transform[2])
+barycentric_weights = np.append(partial_weights, 1 - partial_weights.sum())
+
+# Interpolamos linealmente la ley del bloque.
+linear_estimate = barycentric_weights @ sample_cu[example_vertices]
+
+print(f"Leyes de los vértices: {np.round(sample_cu[example_vertices], 3)}")
+print(f"Coordenadas baricéntricas: {np.round(barycentric_weights, 3)}")
+print(f"Ley interpolada: {linear_estimate:.3f}%, ley verdadera: {target_cu[1000]:.3f}%")
+```
+
+En este caso los tres pesos son positivos y suman 1. Cada coordenada baricéntrica corresponde al cociente entre el área del subtriángulo opuesto al vértice respectivo y el área del triángulo original. Por lo tanto, el orden de los pesos depende de la geometría del triángulo. Como la ley de referencia del bloque es de 0.42% y excede las leyes de los tres vértices, cualquier combinación convexa de estas tres leyes subestimará la del bloque. En @fig-triangulacion-muestras podemos observar el triángulo utilizado en el cálculo y su ubicación en el banco.
+
+```{python}
+#| echo: false
+# Fijamos los límites de la planta del banco y extraemos el triángulo del ejemplo.
+bench_xlim = (bench_xy[:, 0].min() - 30, bench_xy[:, 0].max() + 30)
+bench_ylim = (bench_xy[:, 1].min() - 30, bench_xy[:, 1].max() + 30)
+triangle_xy = sample_xy[example_vertices]
+triangle_cu = sample_cu[example_vertices]
+```
+
+```{python}
+#| label: fig-triangulacion-muestras
+#| fig-cap: "Triangulación de Delaunay de las 250 muestras del banco de cota 200 m. (a) Triangulación sobre la planta de las leyes verdaderas: Cada triángulo une tres muestras vecinas, y la triangulación sólo cubre la envolvente convexa de las muestras, de modo que algunos bloques del borde del banco quedan fuera de ella. (b) Detalle del triángulo que contiene al bloque del ejemplo, en rojo, con la coordenada baricéntrica de cada vértice."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 5.4),
+    width_ratios=[1, 1.15],
+    layout="constrained",
+)
+ax = axes[0]
+image = ax.imshow(
+    grade_grid[bench_level],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, y_coords[0] - 5, y_coords[-1] + 5],
+    cmap="viridis",
+    norm=grade_norm,
+    alpha=0.8,
+)
+ax.triplot(
+    sample_xy[:, 0],
+    sample_xy[:, 1],
+    triangulation.simplices,
+    color="white",
+    linewidth=0.6,
+)
+ax.plot(
+    sample_xy[:, 0],
+    sample_xy[:, 1],
+    "o",
+    color="black",
+    markersize=2.5,
+)
+ax.plot(
+    *example_point,
+    "o",
+    color=okabe_ito[1],
+    markersize=6,
+)
+ax.set_xlim(*bench_xlim)
+ax.set_ylim(*bench_ylim)
+ax.tick_params(axis="x", rotation=30)
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.set_title("(a) Triangulación", loc="left")
+fig.colorbar(
+    image,
+    ax=ax,
+    orientation="horizontal",
+    location="bottom",
+    shrink=0.9,
+    label="Ley de cobre [%]",
+)
+ax = axes[1]
+triangle_closed = np.vstack([triangle_xy, triangle_xy[:1]])
+ax.fill(triangle_xy[:, 0], triangle_xy[:, 1], color="0.92")
+ax.plot(
+    triangle_closed[:, 0],
+    triangle_closed[:, 1],
+    color="black",
+    linewidth=1.2,
+)
+for vertex_i, weight_i, grade_i in zip(
+    triangle_xy,
+    barycentric_weights,
+    triangle_cu,
+):
+    ax.plot(
+        [example_point[0], vertex_i[0]],
+        [example_point[1], vertex_i[1]],
+        color="0.5",
+        linestyle=":",
+    )
+    ax.plot(
+        *vertex_i,
+        "o",
+        color="black",
+        markersize=6,
+    )
+    ax.annotate(
+        f"Peso {weight_i:.2f}\nLey {grade_i:.2f}%",
+        xy=vertex_i,
+        xytext=(8, 8),
+        textcoords="offset points",
+        fontsize=10,
+    )
+ax.plot(
+    *example_point,
+    "o",
+    color=okabe_ito[1],
+    markersize=8,
+)
+ax.annotate(
+    f"Estimación {linear_estimate:.2f}%",
+    xy=example_point,
+    xytext=(8, -16),
+    textcoords="offset points",
+    color=okabe_ito[1],
+    fontsize=10,
+)
+ax.set_aspect("equal")
+ax.margins(0.35)
+ax.set_xlabel("Este [m]")
+ax.set_title("(b) Coordenadas baricéntricas", loc="left")
+plt.show()
+```
+
+Al recorrer todos los puntos del banco, la interpolación lineal en la triangulación produce una superficie formada por triángulos planos, continua, pero con quiebres en las aristas. La función `griddata()` de `scipy.interpolate` reúne tres interpoladores para datos dispersos basados en esta idea: `method="nearest"` asigna el valor de la muestra más cercana, `method="linear"` interpola linealmente en cada triángulo de Delaunay, y `method="cubic"` usa en cada triángulo un polinomio cúbico construido para que la superficie tenga pendiente continua entre triángulos, el interpolador de **Clough–Tocher**. Los dos últimos devuelven `NaN` fuera de la envolvente convexa de las muestras, donde no hay triángulos.
+
+### El inverso de la distancia
+
+Un enfoque completamente distinto prescinde de la triangulación: Estimar el valor en un punto como un promedio ponderado de las muestras cercanas, con pesos que disminuyen con la distancia. El método más conocido es el **inverso de la distancia** (IDW, del inglés *inverse distance weighting*) de Shepard (1968), muy usado en la estimación de recursos por su simplicidad. Si $d_{i}$ es la distancia del punto a estimar a la muestra $i$, y consideramos las $k$ muestras más cercanas, la estimación es
+
+::: {.eq-scroll}
+$$
+z^{\ast}(\mathbf{x}) = \frac{\displaystyle\sum_{i=1}^{k} d_{i}^{-p}\,z_{i}}{\displaystyle\sum_{i=1}^{k} d_{i}^{-p}}
+\tag{6.17}
+$$
+:::
+
+donde el exponente $p > 0$ controla qué tan rápido decae la influencia de una muestra con la distancia. Con $p = 2$, el valor más común, una muestra al doble de distancia pesa la cuarta parte. Con $p$ grande, la estimación se acerca al vecino más cercano, y con $p$ pequeño, al promedio de las $k$ muestras. Como los pesos son positivos y suman 1, la estimación nunca sale del rango de las muestras usadas.
+
+Para aplicar la ecuación (6.17) a miles de bloques necesitamos encontrar rápidamente las $k$ muestras más cercanas a cada uno. Un **árbol k-d** es una estructura de datos que divide recursivamente el espacio en mitades, alternando los ejes, de modo que una búsqueda de vecinos sólo recorre las ramas cercanas al punto consultado, en lugar de medir la distancia a todas las muestras. La clase `KDTree` de `scipy.spatial` lo construye, y su método `query()` devuelve, para cada punto consultado, las distancias a sus $k$ vecinos más cercanos y sus índices. Definamos la estimación por el inverso de la distancia:
+
+```{python}
+# Definimos la estimación por el inverso de la distancia con los k vecinos más cercanos.
+def inverse_distance(sample_points, sample_values, query_points, k=12, power=2):
+    """
+    Estima valores en puntos de consulta con el inverso de la distancia.
+
+    Parámetros:
+    -----------
+    sample_points : Coordenadas de las muestras, una fila por muestra.
+    sample_values : Valores de las muestras.
+    query_points : Coordenadas de los puntos donde se estima, una fila por punto.
+    k : Número de muestras vecinas que se usan en cada estimación.
+    power : Exponente de la distancia en los pesos.
+
+    Retorna:
+    --------
+    Estimación en cada punto de consulta.
+    """
+    tree = spatial.KDTree(sample_points)
+    distances, neighbors = tree.query(query_points, k=k)
+    weights = 1 / np.maximum(distances, 1e-9) ** power
+    return np.sum(weights * sample_values[neighbors], axis=1) / np.sum(weights, axis=1)
+```
+
+La protección `np.maximum(distances, 1e-9)` evita dividir por cero si un punto de consulta coincide con una muestra; en ese caso, su peso es tan grande que la estimación reproduce el valor de la muestra, como debe hacer un interpolador.
+
+### Funciones de base radial
+
+El último método vuelve a la formulación general de la ecuación (6.2), ahora en varias dimensiones. Elegimos como funciones base unas **funciones de base radial** (RBF, del inglés *radial basis functions*), centradas en cada muestra y que dependen sólo de la distancia a ella:
+
+::: {.eq-scroll}
+$$
+f(\mathbf{x}) = \sum_{j=1}^{n} c_{j}\,\varphi\left(\left\lVert\mathbf{x} - \mathbf{x}_{j}\right\rVert\right) + p(\mathbf{x})
+\tag{6.18}
+$$
+:::
+
+donde $\varphi$ es una función de una variable llamada **núcleo** y $p$ es un polinomio de grado bajo que se agrega para que el problema tenga solución única con ciertos núcleos. Imponer las condiciones de interpolación $f(\mathbf{x}_{i}) = z_{i}$ da un sistema lineal de $n$ ecuaciones, con una matriz cuyo elemento $(i, j)$ es $\varphi(\lVert\mathbf{x}_{i} - \mathbf{x}_{j}\rVert)$, más las condiciones del polinomio. Los núcleos más usados son el **lineal**, $\varphi(r) = -r$; el **spline de placa delgada**, $\varphi(r) = r^{2}\log r$, que en dos dimensiones minimiza la energía de flexión de una placa elástica que pasa por los datos, la generalización directa de la propiedad de mínima curvatura de los splines cúbicos; y el **Gaussiano**, $\varphi(r) = e^{-(\varepsilon r)^{2}}$, cuyo parámetro de forma $\varepsilon$ fija el alcance de cada función.
+
+La clase `RBFInterpolator` de `scipy.interpolate` construye y resuelve ese sistema. Su argumento `kernel` elige el núcleo, `neighbors` permite usar sólo las muestras más cercanas a cada punto, lo que es indispensable con muchos datos, y `smoothing` relaja las condiciones de interpolación de la misma manera que el $\lambda$ de los splines de suavizado.
+
+**Ejemplo 6.21 – Seis estimaciones de un banco:** Estimemos la ley de los bloques del banco que no fueron muestreados con los tres métodos de `griddata()`, el inverso de la distancia con 12 vecinos y $p = 2$, y dos funciones de base radial, con los núcleos lineal y de placa delgada:
+
+```{python}
+# Estimamos la ley de los bloques no muestreados con seis métodos.
+bench_estimates = {
+    "Vecino más cercano": interpolate.griddata(
+        sample_xy,
+        sample_cu,
+        target_xy,
+        method="nearest",
+    ),
+    "Lineal (Delaunay)": interpolate.griddata(sample_xy, sample_cu, target_xy, method="linear"),
+    "Cúbica (Clough–Tocher)": interpolate.griddata(
+        sample_xy,
+        sample_cu,
+        target_xy,
+        method="cubic",
+    ),
+    "Inverso de la distancia": inverse_distance(sample_xy, sample_cu, target_xy),
+    "RBF lineal": interpolate.RBFInterpolator(sample_xy, sample_cu, kernel="linear")(target_xy),
+    "RBF placa delgada": interpolate.RBFInterpolator(
+        sample_xy,
+        sample_cu,
+        kernel="thin_plate_spline",
+    )(target_xy),
+}
+```
+
+Para comparar los métodos definimos una función que resume cada estimación con cinco indicadores, calculados sobre los bloques en que la estimación existe:
+
+```{python}
+# Definimos los indicadores de calidad de una estimación.
+def estimation_summary(estimate, truth):
+    """
+    Resume la calidad de una estimación comparándola con los valores verdaderos.
+
+    Parámetros:
+    -----------
+    estimate : Valores estimados, con NaN donde no hay estimación.
+    truth : Valores verdaderos en los mismos puntos.
+
+    Retorna:
+    --------
+    Diccionario con la cobertura, el RMSE, la correlación, la desviación estándar
+    de la estimación, la pendiente de la regresión de la verdad sobre la estimación
+    y el número de estimaciones negativas.
+    """
+    valid = np.isfinite(estimate)
+    error = estimate[valid] - truth[valid]
+    return {
+        "Cobertura [%]": 100 * valid.mean(),
+        "RMSE [%Cu]": np.sqrt(np.mean(error**2)),
+        "Correlación": np.corrcoef(estimate[valid], truth[valid])[0, 1],
+        "Desv. estándar [%Cu]": estimate[valid].std(),
+        "Pendiente": np.polyfit(estimate[valid], truth[valid], 1)[0],
+        "Negativas": np.sum(estimate[valid] < 0),
+    }
+```
+
+Además de la cobertura, el RMSE y la correlación, compararemos las desviaciones estándar de las leyes estimadas y de referencia. Para estudiar el **sesgo condicional** ajustaremos una recta de la forma $Z = a + b\widehat{Z} + \varepsilon$, donde $Z$ es la ley de referencia y $\widehat{Z}$ la estimada. Si la media condicional de $Z$ coincide con $\widehat{Z}$, esperamos obtener $a = 0$ y $b = 1$ en la población. Una pendiente próxima a 1, por sí sola, es insuficiente para establecer esta igualdad. Podríamos tener un intercepto distinto de cero o desviaciones de la recta en determinados intervalos de ley.
+
+```{python}
+# Resumimos cada estimación y agregamos la desviación estándar de las leyes verdaderas.
+bench_summary = pd.DataFrame(
+    {
+        name_i: estimation_summary(estimate_i, target_cu)
+        for name_i, estimate_i in bench_estimates.items()
+    }
+).T
+
+print(f"Desviación estándar de las leyes verdaderas: {target_cu.std():.3f}%")
+bench_summary.round(3)
+```
+
+El vecino más cercano asigna a cada bloque la ley de una de las muestras. La desviación estándar de las estimaciones es de 0.343 puntos porcentuales de cobre y la pendiente de la regresión es de 0.675. Para el inverso de la distancia obtenemos una desviación estándar cercana a 0.24 y una pendiente próxima a 1. Al interpretar los errores observemos que la interpolación lineal sobre la triangulación y la de Clough–Tocher cubren sólo el 92.3% de los bloques.
+
+A fin de comparar los seis procedimientos en las mismas posiciones, seleccionemos los bloques para los cuales todos entregaron una estimación finita.
+
+```{python}
+# Calculamos los errores sobre la intersección de las coberturas.
+common = np.logical_and.reduce([np.isfinite(z) for z in bench_estimates.values()])
+print(f"Bloques comunes: {common.sum()} de {common.size}")
+pd.Series({
+    name: np.sqrt(np.mean((estimate[common] - target_cu[common]) ** 2))
+    for name, estimate in bench_estimates.items()
+}, name="RMSE en bloques comunes [%Cu]").sort_values()
+```
+
+Los dos métodos más suaves en el sentido matemático, Clough–Tocher y la placa delgada, no son los mejores. Como exigen pendientes continuas, oscilan entre muestras con leyes muy distintas, igual que el spline cúbico en la señal de potencia, y su pendiente se aleja de 1. Su desviación estándar iguala o supera la de la verdad, pero no porque reproduzcan la variabilidad real, sino porque agregan oscilaciones que no existen. Algunas de esas oscilaciones bajan de cero: La última columna cuenta los bloques con una ley estimada negativa, algo físicamente imposible que ningún método basado en promedios con pesos positivos puede producir.
+
+Hay un patrón que conviene destacar, porque atraviesa toda la estimación de recursos: **Ningún método logra a la vez un error bajo, un sesgo condicional nulo y la variabilidad real de las leyes.** Reducir el error y el sesgo condicional exige promediar, y promediar suaviza. La @fig-estimaciones-banco muestra las estimaciones en planta:
+
+```{python}
+#| echo: false
+# Ubicamos cada estimación en la grilla del banco, con las muestras en su posición.
+bench_rows = np.searchsorted(y_coords, bench_xy[:, 1])
+bench_cols = np.searchsorted(x_coords, bench_xy[:, 0])
+map_order = [
+    "Vecino más cercano",
+    "Lineal (Delaunay)",
+    "Inverso de la distancia",
+    "RBF placa delgada",
+]
+bench_maps = {}
+for name_i in map_order:
+    values_i = np.empty(len(bench))
+    values_i[is_sample] = sample_cu
+    values_i[~is_sample] = bench_estimates[name_i]
+    map_i = np.full(grade_grid.shape[1:], np.nan)
+    map_i[bench_rows, bench_cols] = values_i
+    bench_maps[name_i] = map_i
+bench_extent = [x_coords[0] - 5, x_coords[-1] + 5, y_coords[0] - 5, y_coords[-1] + 5]
+```
+
+```{python}
+#| label: fig-estimaciones-banco
+#| fig-cap: "Estimaciones de la ley de cobre del banco de cota 200 m a partir de 250 muestras, comparadas con las leyes verdaderas del modelo. El vecino más cercano produce los polígonos de influencia de cada muestra; la interpolación lineal en la triangulación de Delaunay deja sin estimar el borde exterior a la envolvente convexa; el inverso de la distancia y la placa delgada producen superficies continuas, más suaves que la verdad. Las manchas blancas en (e) son leyes estimadas negativas, que la escala logarítmica no puede representar."
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=3,
+    figsize=(9, 7.6),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+panel_maps = [("Leyes verdaderas", grade_grid[bench_level])] + list(bench_maps.items())
+for ax_i, (name_i, map_i), letter_i in zip(axes.flat, panel_maps, "abcde"):
+    image = ax_i.imshow(
+        map_i,
+        origin="lower",
+        extent=bench_extent,
+        cmap="viridis",
+        norm=grade_norm,
+    )
+    ax_i.set_title(f"({letter_i}) {name_i}", loc="left")
+axes[0, 0].plot(
+    sample_xy[:, 0],
+    sample_xy[:, 1],
+    "o",
+    color="white",
+    markersize=1.5,
+)
+axes[0, 0].set_xlim(*bench_xlim)
+axes[0, 0].set_ylim(*bench_ylim)
+axes.flat[-1].axis("off")
+for ax_i in axes.flat[:-1]:
+    ax_i.tick_params(axis="x", rotation=30)
+fig.supxlabel("Este [m]")
+fig.supylabel("Norte [m]")
+colorbar_axis = axes.flat[-1].inset_axes([0.05, 0.5, 0.9, 0.08])
+fig.colorbar(
+    image,
+    cax=colorbar_axis,
+    orientation="horizontal",
+    label="Ley de cobre [%]",
+)
+plt.show()
+```
+
+Todos los métodos reproducen el patrón general del banco, con las leyes altas en la zona central, pero ninguno reproduce la textura fina de las leyes verdaderas. Ésa es la limitación de cualquier estimación a partir de muestras espaciadas a unos 50 m: Lo que ocurre a escalas menores no está en los datos. ◼︎
+
+Los métodos de esta sección tienen algo en común: Ninguno usa información sobre **cómo varían las leyes con la distancia** en este yacimiento en particular. El inverso de la distancia usa un exponente que elegimos por costumbre, y las funciones de base radial, un núcleo que elegimos por sus propiedades matemáticas. Pero las leyes de un pórfido y las de una veta tienen continuidades espaciales muy distintas, y un buen estimador debería aprenderlas de los datos. Ésa es la idea del kriging.
+
+## Kriging ordinario
+
+En la década de 1950, el ingeniero sudafricano Danie Krige estudiaba las leyes de oro de las minas del Witwatersrand y notó un problema que hoy reconocemos de inmediato: Los bloques que se seleccionaban como ricos, a partir de las muestras de sus bordes, resultaban sistemáticamente más pobres de lo estimado, y los descartados como pobres, más ricos. Era el sesgo condicional de la sección anterior. Krige propuso corregirlo ponderando las muestras según su correlación con el bloque, y a comienzos de la década de 1960 Georges Matheron formalizó esa idea en la teoría que llamó **geoestadística** y bautizó el estimador como **kriging**, en honor a Krige (Matheron, 1963).
+
+El kriging parte de una pregunta distinta de la de los interpoladores anteriores. No pregunta cuál es la función más suave o la que mejor respeta la monotonía, sino: **Entre todos los promedios ponderados de las muestras que no tienen sesgo, ¿cuál tiene el menor error esperado?** Para responderla necesita un modelo de cómo se parecen las leyes según la distancia que las separa, y ese modelo es el variograma.
+
+### El variograma de las muestras
+
+En la [clase de <strong><font color='darkmagenta'>Seaborn</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/seaborn-y-librerias-sobre-matplotlib/) presentamos el **variograma experimental** de la ecuación (8.9), la mitad de la diferencia cuadrática media entre las leyes de dos puntos separados por una distancia dada, y el **modelo esférico** de la ecuación (8.10), con su efecto pepita, su meseta y su alcance. Allí calculamos el variograma sobre la grilla completa del modelo de bloques. Ahora sólo conocemos las 250 muestras, dispersas, así que no podemos comparar el arreglo de leyes con una copia desplazada de sí mismo. En su lugar, formamos todos los pares de muestras, calculamos la distancia y la diferencia cuadrática de cada par, y agrupamos los pares por intervalos de distancia.
+
+Para usar el variograma en la estimación conviene también una función relacionada, la **covarianza** entre las leyes de dos puntos separados por $h$. Si la ley tiene una media y una varianza constantes en la zona de estudio, el variograma y la covarianza son dos caras de la misma información:
+
+::: {.eq-scroll}
+$$
+C(h) = C(0) - \gamma(h)
+\tag{6.19}
+$$
+:::
+
+donde $C(0)$ es la varianza de la ley, que coincide con la meseta del variograma, incluido el efecto pepita. Dicho de otra forma, la covarianza mide cuánto se parecen dos leyes, y el variograma cuánto difieren: A distancia cero se parecen todo lo posible, y más allá del alcance la covarianza es nula y el variograma alcanza la meseta.
+
+**Ejemplo 6.22 – El variograma de las muestras del banco:** La función `spatial.distance.pdist()` calcula las distancias entre todos los pares de filas de un arreglo, sin repetir pares, y con la métrica `"sqeuclidean"` aplicada a las leyes, sus diferencias al cuadrado. Agrupamos los pares en intervalos de 20 m hasta 300 m y calculamos el variograma experimental de cada intervalo:
+
+```{python}
+# Calculamos la distancia y la diferencia cuadrática de cada par de muestras.
+pair_distance = spatial.distance.pdist(sample_xy)
+pair_semivariance = 0.5 * spatial.distance.pdist(sample_cu[:, None], metric="sqeuclidean")
+
+# Agrupamos los pares por intervalos de distancia de 20 m.
+lag_edges = np.arange(0, 320, 20)
+lag_bins = pd.cut(pair_distance, lag_edges)
+experimental_variogram = (
+    pd.DataFrame({"distance": pair_distance, "gamma": pair_semivariance, "bin": lag_bins})
+    .groupby("bin", observed=True)
+    .agg(distance=("distance", "mean"), gamma=("gamma", "mean"), pairs=("gamma", "size"))
+)
+
+print(f"Pares de muestras: {pair_distance.size}, varianza de las muestras: {sample_cu.var():.4f}")
+experimental_variogram.round(4).head(8)
+```
+
+Hay más de 31 mil pares de muestras, y los primeros intervalos tienen menos pares que los siguientes, porque hay pocas muestras muy cercanas entre sí. El variograma crece desde unos 0.01 (%Cu)² en el primer intervalo hasta valores cercanos a la varianza de las muestras, de unos 0.11 (%Cu)², hacia los 100 m, y sigue creciendo lentamente más allá.
+
+Ajustemos un modelo esférico con efecto pepita con `curve_fit()`, ponderando cada intervalo por su número de pares a través del argumento `sigma`, que recibe la incertidumbre relativa de cada punto: Un intervalo con más pares tiene un variograma experimental más confiable. Primero definimos el modelo:
+
+```{python}
+# Definimos el modelo esférico con efecto pepita.
+def spherical_variogram(h, nugget, partial_sill, variogram_range):
+    """
+    Evalúa un variograma esférico con efecto pepita.
+
+    Parámetros:
+    -----------
+    h : Distancias donde se evalúa el variograma.
+    nugget : Efecto pepita.
+    partial_sill : Meseta del componente esférico, sin el efecto pepita.
+    variogram_range : Alcance del componente esférico.
+
+    Retorna:
+    --------
+    Valor del variograma en cada distancia, nulo en la distancia cero.
+    """
+    ratio = np.minimum(np.asarray(h, dtype=float) / variogram_range, 1)
+    gamma = nugget + partial_sill * (1.5 * ratio - 0.5 * ratio**3)
+    return np.where(np.asarray(h) > 0, gamma, 0.0)
+```
+
+La última línea fija el variograma en cero a distancia nula, como exige su definición: El efecto pepita es el límite cuando la distancia tiende a cero, no el valor en cero.
+
+¿Qué intervalos usamos en el ajuste? La respuesta depende del uso que le daremos al modelo. El kriging estimará cada bloque con sus 16 muestras más cercanas, que están a menos de unos 100 m, de modo que lo que importa es el comportamiento del variograma a corta distancia, en particular cerca del origen. Ajustemos el modelo de dos maneras, con todos los intervalos y sólo con los de hasta 200 m, y comparemos:
+
+```{python}
+# Definimos los dos conjuntos de intervalos que usaremos en el ajuste.
+fit_masks = {
+    "Todos los intervalos": experimental_variogram["distance"] > 0,
+    "Intervalos hasta 200 m": experimental_variogram["distance"] <= 200,
+}
+
+# Ajustamos el modelo esférico ponderando cada intervalo por su número de pares.
+variogram_fits = {}
+for name_i, mask_i in fit_masks.items():
+    lags_i = experimental_variogram[mask_i]
+    variogram_fits[name_i], _ = curve_fit(
+        spherical_variogram,
+        lags_i["distance"],
+        lags_i["gamma"],
+        p0=[0.02, 0.08, 100],
+        sigma=1 / np.sqrt(lags_i["pairs"]),
+        bounds=([0, 0, 10], [0.2, 0.5, 600]),
+    )
+
+pd.DataFrame(
+    variogram_fits,
+    index=["Efecto pepita [(%Cu)²]", "Meseta parcial [(%Cu)²]", "Alcance [m]"],
+).T.round(4)
+```
+
+Los dos ajustes son muy distintos. Con todos los intervalos, los de mayor distancia, que tienen más pares, dominan el ajuste: El modelo sigue el crecimiento lento de los intervalos lejanos, con un alcance de unos 245 m, y para lograrlo sacrifica el origen, con un efecto pepita de 0.049 (%Cu)², cinco veces el variograma experimental del primer intervalo. Con los intervalos hasta 200 m, el modelo reproduce el origen, con un efecto pepita casi nulo y un alcance de unos 125 m. Usaremos este segundo modelo, y más adelante veremos qué habría ocurrido con el primero:
+
+```{python}
+# Elegimos el modelo ajustado con los intervalos hasta 200 m.
+variogram_params = variogram_fits["Intervalos hasta 200 m"]
+nugget, partial_sill, variogram_range = variogram_params
+
+print(f"Meseta total: {nugget + partial_sill:.4f} (%Cu)², alcance: {variogram_range:.0f} m")
+```
+
+La @fig-variograma-muestras muestra el ajuste:
+
+```{python}
+#| echo: false
+# Evaluamos el modelo ajustado en una grilla de distancias.
+h_fine = np.linspace(0.1, 300, 300)
+gamma_fits = {
+    name_i: spherical_variogram(h_fine, *params_i)
+    for name_i, params_i in variogram_fits.items()
+}
+```
+
+```{python}
+#| label: fig-variograma-muestras
+#| fig-cap: "Variograma experimental omnidireccional de las 250 muestras del banco de cota 200 m, con el tamaño de cada círculo proporcional al número de pares del intervalo, y los modelos esféricos con efecto pepita ajustados con todos los intervalos y con los intervalos hasta 200 m. La línea gris discontinua marca la varianza de las muestras, y la vertical, el alcance del modelo elegido, la distancia a partir de la cual dos leyes dejan de estar correlacionadas."
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+ax.scatter(
+    experimental_variogram["distance"],
+    experimental_variogram["gamma"],
+    s=experimental_variogram["pairs"] / 15,
+    color=okabe_ito[0],
+    edgecolor="black",
+    linewidth=0.6,
+    label="Variograma experimental",
+    zorder=3,
+)
+for (name_i, gamma_i), style_i in zip(gamma_fits.items(), ["--", "-"]):
+    ax.plot(
+        h_fine,
+        gamma_i,
+        linestyle=style_i,
+        label=f"Modelo, {name_i.lower()}",
+    )
+ax.axhline(
+    sample_cu.var(),
+    color="0.4",
+    linestyle="--",
+    linewidth=1,
+    label="Varianza de las muestras",
+)
+ax.axvline(
+    variogram_range,
+    color="0.6",
+    linestyle=":",
+    linewidth=1,
+)
+ax.text(
+    variogram_range + 4,
+    0.01,
+    f"Alcance {variogram_range:.0f} m",
+    color="0.3",
+)
+ax.set_xlim(0, 300)
+ax.set_ylim(0, None)
+ax.set_xlabel("Distancia [m]")
+ax.set_ylabel(r"$\gamma(h)$ [(%Cu)$^{2}$]")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+El alcance del modelo esférico ajustado con intervalos de hasta 200 m es de aproximadamente 126 m. De acuerdo con este modelo, a partir de dicha distancia la covarianza es nula. Si incorporamos los intervalos de mayor distancia obtenemos un alcance de aproximadamente 245 m y aumenta también el efecto pepita estimado. Por lo tanto, al informar el alcance requerimos especificar los intervalos considerados y la ponderación de cada uno.
+
+El crecimiento del variograma experimental a distancias mayores podría estudiarse mediante una segunda estructura de continuidad, tal como vimos en la ecuación (8.11) de la clase de <strong><font color='darkmagenta'>Seaborn</font></strong>. Adicionalmente, podríamos agrupar los pares por dirección a fin de evaluar la hipótesis de isotropía que hemos utilizado al calcular el variograma omnidireccional. ◼︎
+
+### El sistema de kriging
+
+Queremos estimar la ley $z(\mathbf{x}_{0})$ en un punto $\mathbf{x}_{0}$ como un promedio ponderado de las leyes de $k$ muestras vecinas:
+
+::: {.eq-scroll}
+$$
+z^{\ast}(\mathbf{x}_{0}) = \sum_{i=1}^{k} \lambda_{i}\,z(\mathbf{x}_{i}) \quad ;\quad \sum_{i=1}^{k} \lambda_{i} = 1
+\tag{6.20}
+$$
+:::
+
+La condición de que los pesos sumen 1 garantiza que el estimador no tenga sesgo, $\mathrm{E}\left[z^{\ast}(\mathbf{x}_{0}) - z(\mathbf{x}_{0})\right] = 0$, si la media de la ley es constante en la vecindad, aunque no la conozcamos. Ésa es la diferencia entre el kriging **ordinario** y el **simple**, que supone una media conocida. Entre todos los pesos que cumplen esa condición, buscamos los que minimizan la varianza del error de estimación. Desarrollando el cuadrado del error y usando la covarianza, esa varianza resulta ser una función cuadrática de los pesos:
+
+::: {.eq-scroll}
+$$
+\mathrm{Var}\left[z^{\ast}(\mathbf{x}_{0}) - z(\mathbf{x}_{0})\right] = C(0) - 2\sum_{i=1}^{k}\lambda_{i}\,C_{i0} + \sum_{i=1}^{k}\sum_{j=1}^{k}\lambda_{i}\,\lambda_{j}\,C_{ij}
+\tag{6.21}
+$$
+:::
+
+donde $C_{ij} = C(\lVert\mathbf{x}_{i} - \mathbf{x}_{j}\rVert)$ es la covarianza entre dos muestras y $C_{i0}$ la covarianza entre la muestra $i$ y el punto a estimar. Cada término tiene una lectura clara. El primero es la varianza de la ley, la incertidumbre que tendríamos sin muestras. El segundo la reduce en proporción a la correlación de cada muestra con el punto a estimar: Conviene dar peso a las muestras cercanas. El tercero la aumenta en proporción a la correlación de las muestras entre sí: Dos muestras muy cercanas entre sí aportan casi la misma información, y darles mucho peso a ambas es redundante.
+
+Minimizar la ecuación (6.21) con la restricción de la ecuación (6.20) es un problema de optimización con una restricción de igualdad, que se resuelve con el método de los multiplicadores de Lagrange del [apunte de introducción a la teoría de optimización](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/). Al anular las derivadas del Lagrangiano respecto de los pesos y del multiplicador $\mu$, se obtiene un sistema lineal de $k + 1$ ecuaciones, el **sistema de kriging ordinario**:
+
+::: {.eq-scroll}
+$$
+\begin{pmatrix}
+C_{11} & \cdots & C_{1k} & 1 \\
+\vdots & \ddots & \vdots & \vdots \\
+C_{k1} & \cdots & C_{kk} & 1 \\
+1 & \cdots & 1 & 0
+\end{pmatrix}
+\begin{pmatrix} \lambda_{1} \\ \vdots \\ \lambda_{k} \\ \mu \end{pmatrix}
+=
+\begin{pmatrix} C_{10} \\ \vdots \\ C_{k0} \\ 1 \end{pmatrix}
+\tag{6.22}
+$$
+:::
+
+Las primeras $k$ filas son las condiciones de mínimo, y la última es la restricción de que los pesos sumen 1. Al reemplazar la solución en la ecuación (6.21) se obtiene la **varianza de kriging**, el valor mínimo de la varianza del error:
+
+::: {.eq-scroll}
+$$
+\sigma_{K}^{2}(\mathbf{x}_{0}) = C(0) - \sum_{i=1}^{k}\lambda_{i}\,C_{i0} - \mu
+\tag{6.23}
+$$
+:::
+
+Vale la pena comparar la ecuación (6.22) con la formulación general de la ecuación (6.2). El kriging es, de nuevo, un problema de interpolación con funciones base: Las funciones base son las covarianzas centradas en cada muestra, y el sistema es muy parecido al de las funciones de base radial, con la columna de unos en el papel del polinomio. La diferencia decisiva es que **el núcleo ya no se elige por sus propiedades matemáticas, sino que se ajusta a los datos a través del variograma**. Además, la solución entrega no sólo una estimación, sino también su varianza.
+
+::: {.callout-note}
+## Pesos que no dependen de las leyes
+
+Una vez fijados los parámetros del variograma y las posiciones de las muestras, podemos resolver el sistema de la ecuación (6.22) sin utilizar las leyes y obtener tanto los pesos como la varianza de la ecuación (6.23). Observemos, sin embargo, que hemos utilizado las leyes para ajustar el variograma experimental. Si retirásemos una muestra y volviésemos a efectuar el ajuste, podrían cambiar los parámetros del modelo y, por lo tanto, los pesos de las muestras restantes.
+:::
+
+**Ejemplo 6.23 – Kriging del banco:** Definamos el kriging ordinario con una vecindad de las $k$ muestras más cercanas a cada punto. La función construye la covarianza a partir del variograma con la ecuación (6.19) y resuelve un sistema de $k + 1$ ecuaciones por cada punto con `np.linalg.solve()`:
+
+```{python}
+# Definimos el kriging ordinario con una vecindad de vecinos más cercanos.
+def ordinary_kriging(sample_points, sample_values, query_points, params, k=16):
+    """
+    Estima valores con kriging ordinario y un variograma esférico con efecto pepita.
+
+    Parámetros:
+    -----------
+    sample_points : Coordenadas de las muestras, una fila por muestra.
+    sample_values : Valores de las muestras.
+    query_points : Coordenadas de los puntos donde se estima, una fila por punto.
+    params : Efecto pepita, meseta parcial y alcance del variograma.
+    k : Número de muestras vecinas que se usan en cada estimación.
+
+    Retorna:
+    --------
+    Estimación y varianza de kriging en cada punto de consulta.
+    """
+    total_sill = params[0] + params[1]
+    tree = spatial.KDTree(sample_points)
+    distances, neighbors = tree.query(query_points, k=k)
+    estimates = np.empty(len(query_points))
+    variances = np.empty(len(query_points))
+    for i in range(len(query_points)):
+        local_points_i = sample_points[neighbors[i]]
+        local_distances_i = spatial.distance.cdist(local_points_i, local_points_i)
+        system_i = np.ones((k + 1, k + 1))
+        system_i[:k, :k] = total_sill - spherical_variogram(local_distances_i, *params)
+        system_i[k, k] = 0
+        right_side_i = np.ones(k + 1)
+        right_side_i[:k] = total_sill - spherical_variogram(distances[i], *params)
+        solution_i = np.linalg.solve(system_i, right_side_i)
+        np.testing.assert_allclose(solution_i[:k].sum(), 1.0, atol=1e-10, rtol=0)
+        estimates[i] = solution_i[:k] @ sample_values[neighbors[i]]
+        variances[i] = total_sill - solution_i[:k] @ right_side_i[:k] - solution_i[k]
+    return estimates, variances
+```
+
+Cada iteración arma la matriz de la ecuación (6.22) con las covarianzas entre las $k$ muestras vecinas, la fila y la columna de unos y el cero de la esquina, y el lado derecho con las covarianzas entre cada muestra y el punto a estimar. Aplicamos el kriging a los bloques no muestreados del banco, con el variograma elegido y, para comparar, con el ajustado a todos los intervalos, y agregamos ambos a la tabla de la sección anterior:
+
+```{python}
+# Estimamos los bloques no muestreados con kriging ordinario.
+kriging_estimate, kriging_variance = ordinary_kriging(
+    sample_xy,
+    sample_cu,
+    target_xy,
+    variogram_params,
+)
+kriging_std = np.sqrt(np.maximum(kriging_variance, 0))
+
+# Repetimos el kriging con el variograma ajustado a todos los intervalos.
+kriging_all_lags, _ = ordinary_kriging(
+    sample_xy,
+    sample_cu,
+    target_xy,
+    variogram_fits["Todos los intervalos"],
+)
+
+# Agregamos ambos krigings a la comparación de los métodos.
+bench_estimates["Kriging ordinario"] = kriging_estimate
+bench_summary.loc["Kriging ordinario"] = estimation_summary(kriging_estimate, target_cu)
+bench_summary.loc["Kriging, todos los intervalos"] = estimation_summary(kriging_all_lags, target_cu)
+bench_summary.round(3)
+```
+
+El kriging ordinario queda empatado con el inverso de la distancia en el error, de 0.21%, y con la RBF lineal en casi todo lo demás: Su correlación, su pendiente de 0.90 y su desviación estándar son prácticamente las mismas. Comparado con el inverso de la distancia, suaviza menos, con una desviación estándar de 0.28% frente a 0.24%, a cambio de algo de sesgo condicional. En este banco, con muestras abundantes y bien repartidas, el kriging no aplasta a los métodos más simples, y es bueno saberlo: Su ventaja crece cuando las muestras están agrupadas o mal repartidas, porque el término de redundancia de la ecuación (6.21) reduce el peso de las muestras que se repiten, algo que el inverso de la distancia no hace.
+
+La última fila muestra cuánto depende el kriging de su variograma. Con el modelo ajustado a todos los intervalos, su efecto pepita alto le dice al kriging que las muestras cercanas no se parecen tanto al bloque, y el kriging responde repartiendo los pesos entre más muestras: El error sube a 0.22%, la estimación se suaviza bastante más y la pendiente pasa a 1.13. **El kriging es tan bueno como el variograma que lo alimenta**, y en particular como su comportamiento cerca del origen. La @fig-kriging-banco muestra la estimación y su desviación estándar de kriging:
+
+```{python}
+#| echo: false
+# Ubicamos la estimación y la desviación estándar de kriging en la grilla del banco.
+kriging_map = np.full(grade_grid.shape[1:], np.nan)
+kriging_map[bench_rows[~is_sample], bench_cols[~is_sample]] = kriging_estimate
+kriging_map[bench_rows[is_sample], bench_cols[is_sample]] = sample_cu
+kriging_std_map = np.full(grade_grid.shape[1:], np.nan)
+kriging_std_map[bench_rows[~is_sample], bench_cols[~is_sample]] = kriging_std
+kriging_std_map[bench_rows[is_sample], bench_cols[is_sample]] = 0
+```
+
+```{python}
+#| label: fig-kriging-banco
+#| fig-cap: "Kriging ordinario del banco de cota 200 m a partir de 250 muestras. (a) Ley estimada. (b) Desviación estándar de kriging, la raíz de la varianza de la ecuación (6.23), con las muestras en negro: Es nula en las muestras, crece con la distancia a ellas y alcanza sus mayores valores en el borde del banco, donde las muestras sólo informan desde un lado."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 5.4),
+    sharey=True,
+    layout="constrained",
+)
+image = axes[0].imshow(
+    kriging_map,
+    origin="lower",
+    extent=bench_extent,
+    cmap="viridis",
+    norm=grade_norm,
+)
+fig.colorbar(
+    image,
+    ax=axes[0],
+    orientation="horizontal",
+    location="bottom",
+    label="Ley de cobre [%]",
+)
+axes[0].set_title("(a) Ley estimada", loc="left")
+image = axes[1].imshow(
+    kriging_std_map,
+    origin="lower",
+    extent=bench_extent,
+    cmap="magma",
+)
+axes[1].plot(
+    sample_xy[:, 0],
+    sample_xy[:, 1],
+    "o",
+    color="black",
+    markersize=1.5,
+)
+fig.colorbar(
+    image,
+    ax=axes[1],
+    orientation="horizontal",
+    location="bottom",
+    label="Desviación estándar de kriging [%Cu]",
+)
+axes[1].set_title("(b) Desviación estándar", loc="left")
+for ax_i in axes:
+    ax_i.set_xlim(*bench_xlim)
+    ax_i.set_ylim(*bench_ylim)
+    ax_i.tick_params(axis="x", rotation=30)
+    ax_i.set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+plt.show()
+```
+
+El mapa de la desviación estándar es casi un mapa de la densidad de muestras: Baja cerca de ellas y sube en los huecos y en el borde del banco. Es una herramienta valiosa para planificar campañas de sondajes, porque indica dónde una muestra nueva reduciría más la incertidumbre. ◼︎
+
+### ¿Qué tan honesta es la varianza de kriging?
+
+Que el kriging entregue una varianza es una de sus mayores ventajas, pero conviene comprobar qué mide. Si el modelo fuera correcto, el **error estandarizado** $(z^{\ast} - z)/\sigma_{K}$ debería tener media cercana a 0 y desviación estándar cercana a 1, y cerca de un 95% de los bloques debería tener su ley verdadera dentro del intervalo $z^{\ast} \pm 1.96\,\sigma_{K}$, si los errores fueran aproximadamente normales.
+
+**Ejemplo 6.24 – La calibración de la varianza de kriging:** Calculemos esos indicadores con las leyes verdaderas del banco. Además, agrupemos los bloques en cinco grupos de igual tamaño de dos maneras, según su desviación estándar de kriging y según su ley estimada, y calculemos el error absoluto medio de cada grupo:
+
+```{python}
+# Calculamos el error y el error estandarizado de cada bloque.
+kriging_error = kriging_estimate - target_cu
+standardized_error = kriging_error / kriging_std
+coverage_95 = np.mean(np.abs(standardized_error) <= 1.96)
+
+print(f"Media del error estandarizado: {standardized_error.mean():.2f}")
+print(f"Desviación estándar del error estandarizado: {standardized_error.std():.2f}")
+print(f"Bloques dentro del intervalo de 95%: {coverage_95:.1%}")
+
+# Calculamos el error absoluto medio por quintiles de la desviación estándar y de la ley estimada.
+pd.DataFrame(
+    {
+        "Según la desviación estándar": pd.Series(np.abs(kriging_error))
+        .groupby(pd.qcut(kriging_std, 5, labels=False))
+        .mean(),
+        "Según la ley estimada": pd.Series(np.abs(kriging_error))
+        .groupby(pd.qcut(kriging_estimate, 5, labels=False))
+        .mean(),
+    }
+).rename_axis("Quintil").round(3)
+```
+
+Para el conjunto de bloques evaluados, la media del error estandarizado es de aproximadamente $-0.02$, su desviación estándar es de 0.99 y el 94.9% de las leyes de referencia se encuentra dentro del intervalo nominal del 95%. Examinemos ahora los resultados por quintil. Al agrupar por la desviación estándar de kriging, el error absoluto medio aumenta de 0.11 a aproximadamente 0.15 puntos porcentuales de cobre. Al agrupar por la ley estimada, el error del quintil superior es de aproximadamente 0.25 puntos porcentuales, casi cuatro veces el del quintil inferior.
+
+Este resultado es compatible con un **efecto proporcional**, esto es, con una mayor variabilidad local en los sectores de mayor ley. La cobertura global que hemos obtenido puede coexistir con coberturas bastante distintas en estos sectores. Para estudiar esta dependencia podemos considerar transformaciones de las leyes o simulaciones condicionales (Chilès y Delfiner, 2012). ◼︎
+
+### Validación cruzada
+
+Hasta ahora hemos reservado las leyes de los bloques que no seleccionamos como muestras para comparar nuestras estimaciones. Si sólo dispusiésemos de las 250 muestras, podríamos retirar una de ellas, estimar su ley a partir de las 249 restantes y repetir el procedimiento para cada muestra. A este procedimiento lo denominamos **validación cruzada dejando uno fuera** (del inglés *leave-one-out*).
+
+Para el kriging debemos considerar una operación adicional. Cada muestra interviene en 249 pares del variograma experimental. A fin de excluir su ley de todo el procedimiento de estimación, volveremos a calcular el variograma y a ajustar sus parámetros dentro de cada iteración, manteniendo fijos el modelo esférico, los intervalos de 20 m hasta 200 m y el número de vecinos.
+
+**Ejemplo 6.25 – Validación cruzada del kriging y del inverso de la distancia:** Estimemos cada una de las 250 muestras a partir de las otras 249, con kriging ordinario y con el inverso de la distancia:
+
+```{python}
+# Ajustamos el variograma utilizando exclusivamente las muestras de cada iteración.
+def fit_local_variogram(points, grades):
+    distances = spatial.distance.pdist(points)
+    gamma = 0.5 * spatial.distance.pdist(grades[:, None], metric="sqeuclidean")
+    bins = pd.cut(distances, lag_edges)
+    grouped = (
+        pd.DataFrame({"distance": distances, "gamma": gamma, "bin": bins})
+        .groupby("bin", observed=True)
+        .agg(distance=("distance", "mean"), gamma=("gamma", "mean"), pairs=("gamma", "size"))
+    )
+    short = grouped.loc[grouped["distance"] <= 200]
+    params, _ = curve_fit(
+        spherical_variogram, short["distance"], short["gamma"],
+        p0=[0.02, 0.08, 100], sigma=1 / np.sqrt(short["pairs"]),
+        bounds=([0, 0, 10], [0.2, 0.5, 600]),
+    )
+    return params
+
+
+np.testing.assert_allclose(fit_local_variogram(sample_xy, sample_cu), variogram_params)
+# Estimamos cada muestra a partir de las restantes.
+loo_estimates = {"Kriging ordinario": [], "Inverso de la distancia": []}
+for i in range(len(sample_cu)):
+    others_i = np.arange(len(sample_cu)) != i
+    params_i = fit_local_variogram(sample_xy[others_i], sample_cu[others_i])
+    kriging_i, _ = ordinary_kriging(
+        sample_xy[others_i],
+        sample_cu[others_i],
+        sample_xy[i : i + 1],
+        params_i,
+    )
+    idw_i = inverse_distance(
+        sample_xy[others_i],
+        sample_cu[others_i],
+        sample_xy[i : i + 1],
+    )
+    loo_estimates["Kriging ordinario"].append(kriging_i[0])
+    loo_estimates["Inverso de la distancia"].append(idw_i[0])
+
+# Comparamos los indicadores de la validación cruzada con los medidos contra la verdad.
+pd.DataFrame(
+    {
+        name_i: {
+            "RMSE validación cruzada": estimation_summary(np.array(estimates_i), sample_cu)[
+                "RMSE [%Cu]"
+            ],
+            "Pendiente validación cruzada": estimation_summary(np.array(estimates_i), sample_cu)[
+                "Pendiente"
+            ],
+            "RMSE en bloques reservados": bench_summary.loc[name_i, "RMSE [%Cu]"],
+        }
+        for name_i, estimates_i in loo_estimates.items()
+    }
+).T.round(3)
+```
+
+En la primera columna hemos promediado los errores cuadráticos de 250 estimaciones efectuadas en las posiciones de las muestras y luego hemos extraído la raíz cuadrada. En la última hemos utilizado las posiciones de los bloques reservados y las 250 muestras disponibles simultáneamente. La distancia a la muestra más próxima puede diferir entre ambos conjuntos, al igual que la proporción de bloques de alta ley.
+
+Si nuestro objetivo fuese estimar las leyes en un sector del banco aún sin muestrear, podríamos retirar conjuntamente las muestras de sectores contiguos. Al dejar fuera una sola muestra podemos conservar otras muy próximas a ella, situación que difícilmente se reproduciría en el interior de un sector sin información. ◼︎
+
+### Las consecuencias del suavizado
+
+Terminemos con la pregunta que importa en una mina: ¿Qué decisiones cambian según el método? Cada bloque se envía a la planta si su ley estimada supera una **ley de corte**, y al botadero si no. Volvamos a la tabla de contingencia de la [clase de matrices dispersas](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/), ahora con estimaciones construidas a partir de muestras.
+
+**Ejemplo 6.26 – Clasificación y tonelaje sobre la ley de corte:** Para cada estimación y para dos leyes de corte, 0.5% y 1.0%, calculemos la fracción de bloques bien clasificados y la fracción de bloques que la estimación envía a la planta, comparada con la verdadera:
+
+```{python}
+# Comparamos la clasificación de los bloques con dos leyes de corte.
+classification_rows = []
+for cutoff_i in [0.5, 1.0]:
+    true_ore_i = target_cu >= cutoff_i
+    for name_j in ["Vecino más cercano", "Inverso de la distancia", "Kriging ordinario"]:
+        estimated_ore_j = bench_estimates[name_j] >= cutoff_i
+        classification_rows.append(
+            {
+                "Ley de corte [%]": cutoff_i,
+                "Método": name_j,
+                "Mineral omitido [bloques]": np.count_nonzero(true_ore_i & ~estimated_ore_j),
+                "Estéril incluido [bloques]": np.count_nonzero(~true_ore_i & estimated_ore_j),
+                "Bien clasificados [%]": 100 * np.mean(estimated_ore_j == true_ore_i),
+                "Mineral estimado [%]": 100 * estimated_ore_j.mean(),
+                "Mineral verdadero [%]": 100 * true_ore_i.mean(),
+            }
+        )
+
+pd.DataFrame(classification_rows).round(1)
+```
+
+Con una ley de corte de 0.5%, el kriging clasifica correctamente el 86.3% de los bloques. Al aumentar la ley de corte a 1.0%, el 5.0% de los bloques de referencia cumple con la nueva condición. Con el inverso de la distancia clasificaríamos como mineral un 2.9% del total, con kriging un 4.5% y con el vecino más cercano un 5.6%. Para traducir estas proporciones a fracciones del tonelaje hemos supuesto que todos los bloques tienen el mismo tonelaje.
+
+La diferencia entre los porcentajes estimado y de referencia corresponde al efecto neto de dos errores. Por cada bloque de mineral omitido disminuye en una unidad el conteo estimado y por cada bloque de estéril incluido aumenta en una unidad. Un tonelaje próximo al de referencia puede, por lo tanto, corresponder a una selección de bloques bastante distinta de la que efectuaríamos conociendo sus leyes.
+
+En este ejemplo hemos utilizado leyes de bloque tanto para las muestras como para las estimaciones. En un estudio de recursos a partir de sondajes interviene, además, el **cambio de soporte** asociado a las diferencias entre el volumen representado por las muestras y el de los bloques que seleccionaremos (Emery, 2000). ◼︎
+
+## Comentarios finales
+
+Al interpolar el porcentaje pasante acumulado entre dos mallas obtuvimos aberturas distintas para el $P_{80}$ según la variable que utilizamos en la interpolación. En este caso conocíamos una propiedad de la función que deseábamos conservar. Al aumentar la abertura, el porcentaje pasante acumulado debe mantenerse o aumentar. PCHIP nos permitió incorporar esta condición al interpolar los datos monótonos del ensayo.
+
+Para calcular la curvatura del frente de hundimiento nos interesaban las derivadas de las coordenadas respecto del parámetro de la curva. Al exigir que la curva pasase por cada uno de los puntos digitalizados, incorporamos a estas derivadas las variaciones de dirección asociadas a los escalones. En el caso del banco, la elección del intervalo de ajuste del variograma también modificó el resultado de una operación posterior, el cálculo de los pesos del kriging.
+
+En estas dos últimas aplicaciones hemos tenido que resolver problemas de optimización. En una de ellas limitamos la suma de los cuadrados de los residuos y en la otra minimizamos la varianza del error de estimación sujeta a la condición de que los pesos sumen 1. En la [próxima clase](/clases/data-analytics/computacion-cientifica-en-python/optimizacion-con-scipy/) estudiaremos cómo plantear y resolver estos problemas mediante las funciones de `scipy.optimize`.

@@ -1,37 +1,2394 @@
 ---
-title: "Procesamiento y manipulación de imágenes"
-toc: false
+title: "Procesamiento de imágenes con <strong><font color='darkmagenta'>Scipy</font></strong>"
+subtitle: "Imágenes como arreglos, filtros lineales y genéricos con `scipy.ndimage`, y grafos de regiones con <strong><font color='darkmagenta'>NetworkX</font></strong> y <strong><font color='darkmagenta'>Scikit-Image</font></strong>, aplicados al análisis de fragmentación de una tronadura"
+section_href: "/clases/data-analytics/computacion-cientifica-en-python/"
+toc: true
+toc-depth: 3
 page-layout: article
+jupyter: nerdyminer
+number-offset: 4
+resources:
+  - datasets/blasted_muckpile_synthetic.png
+  - datasets/blasted_muckpile_labels.png
+  - datasets/blasted_muckpile_fragments.csv
 ---
 
-::: {.construction-page}
+::: {.callout-important}
+## Idea central
 
-[← Volver a Computación científica en Python](/clases/data-analytics/computacion-cientifica-en-python/){.construction-back}
-
-::: {.construction-panel}
-
-::: {.construction-kicker}
-En construcción
+Una cámara ubicada sobre una correa transportadora nos entrega una sucesión de imágenes del mineral que alimentamos a la planta. ¿Cómo podríamos estimar, a partir de una de estas imágenes, el tamaño de los fragmentos de mineral? Consideremos dos fragmentos en contacto. Si los identificásemos como uno solo, le asignaríamos a éste el área proyectada de ambos. Estudiaremos el efecto de este error sobre la estimación de la curva granulométrica, utilizando una imagen sintética de la superficie de una pila de material tronado. Para ello trabajaremos con arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, filtros de `scipy.ndimage` y **grafos de adyacencia de regiones**.
 :::
 
-## Esta clase está en preparación
-
-::: {.construction-lead}
-Estoy preparando una entrada introductoria al procesamiento de imágenes en Python, tratándolas como arreglos numéricos sobre los que se pueden aplicar transformaciones, filtros y operaciones estadísticas.
+::: {.class-keywords}
+[Scipy]{.class-keyword}
+[`scipy.ndimage`]{.class-keyword}
+[Scikit-Image]{.class-keyword}
+[NetworkX]{.class-keyword}
+[Imágenes como arreglos]{.class-keyword}
+[Espacios de color]{.class-keyword}
+[Convolución 2D]{.class-keyword}
+[Filtros de Sobel]{.class-keyword}
+[Filtros genéricos]{.class-keyword}
+[Juego de la vida]{.class-keyword}
+[Superpíxeles]{.class-keyword}
+[Grafos de adyacencia de regiones]{.class-keyword}
+[Segmentación]{.class-keyword}
+[Fragmentación]{.class-keyword}
 :::
 
-::: {.construction-list}
-- Imágenes como arreglos
-- Canales y espacios de color
-- Filtros básicos
-- Umbralización y máscaras
-- Medidas simples sobre regiones
+## Introducción
+
+En la clase anterior estudiamos las fluctuaciones del valor global de vibración de la excitatriz de un molino de bolas. Para calcular una diferencia central, por ejemplo, utilizamos las mediciones efectuadas inmediatamente antes y después del instante de interés. Apliquemos ahora el mismo procedimiento a los elementos de una fila de una imagen en escala de grises.
+
+En este caso, dos elementos consecutivos corresponden a dos posiciones contiguas de la imagen. Por lo tanto, al dividir la diferencia de sus intensidades por la distancia que los separa, obtenemos una estimación de la variación de la intensidad por unidad de longitud. Podemos repetir el procedimiento a lo largo de una columna y estudiar, de este modo, cómo varía la intensidad en dos direcciones perpendiculares entre sí.
+
+Supongamos que disponemos de una imagen de la superficie de una pila de material tronado y que conocemos la longitud representada por cada píxel. A fin de determinar el área visible de un fragmento nos bastaría contar los píxeles que le corresponden y multiplicar dicho número por el área que representa cada uno de ellos. La dificultad radica, precisamente, en determinar cuáles de los píxeles de la imagen corresponden a un mismo fragmento.
+
+A lo largo de esta clase estudiaremos distintas formas de abordar este problema mediante el subpaquete `scipy.ndimage` de <strong><font color='darkmagenta'>Scipy</font></strong>, cuyas funciones nos permiten procesar arreglos de $n$ dimensiones (*n-dimensional image processing*).
+
+Recorreremos el tema en el siguiente orden:
+
+1. **Las imágenes son arreglos:** Cómo se representa una imagen en escala de grises y en color, qué significan su forma y su tipo de dato, y cómo se pasa de un espacio de color a otro. Aquí presentaremos la fotografía que nos acompañará en toda la clase.
+2. **Filtros:** Cómo los filtros de la clase anterior se trasladan a las imágenes, primero sobre un perfil de intensidades y luego en dos dimensiones, con suavizados, filtros de mediana y detectores de bordes.
+3. **Filtros genéricos:** Cómo aplicar una función arbitraria sobre la vecindad de cada píxel, con dos ejemplos clásicos: El juego de la vida de Conway y la magnitud del gradiente de Sobel.
+4. **Grafos y regiones:** Cómo describir una imagen como un grafo con <strong><font color='darkmagenta'>NetworkX</font></strong>, primero a nivel de píxeles y luego a nivel de regiones, y cómo construir ese grafo con un filtro genérico.
+5. **Segmentación por color medio:** Cómo cortar el grafo de regiones para separar los fragmentos de la pila tronada, y qué tan bien se recupera su curva granulométrica.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+La estructura de la clase sigue de cerca el capítulo 3 de *Elegant SciPy* (Nunez-Iglesias, van der Walt y Dashnow, 2017), dedicado a las redes de regiones de una imagen con `scipy.ndimage`, que recomendamos leer completo. Nuestra versión cambia sus ejemplos por un caso de fragmentación de una tronadura y agrega una validación cuantitativa de la segmentación. La teoría de los filtros de imagen se basa en Gonzalez y Woods (2018); la de los superpíxeles, en Achanta y otros (2012), y la de los grafos de adyacencia de regiones, en Trémeau y Colantoni (2000). Las referencias de las librerías son la [documentación de `scipy.ndimage`](https://docs.scipy.org/doc/scipy/reference/ndimage.html), la de <strong><font color='darkmagenta'>Scikit-Image</font></strong> (van der Walt y otros, 2014) y la de <strong><font color='darkmagenta'>NetworkX</font></strong> (Hagberg, Schult y Swart, 2008).
 :::
 
-::: {.construction-note}
-La idea será conectar el mundo visual con Numpy y Scipy, manteniendo ejemplos pequeños que permitan ver cada transformación con claridad.
+## Preparación del entorno
+
+Además de las librerías habituales, usaremos tres herramientas nuevas en esta sección del blog. El subpaquete `scipy.ndimage` de <strong><font color='darkmagenta'>Scipy</font></strong>, que suele importarse con el alias `ndi`, contiene los filtros, las operaciones morfológicas y las mediciones sobre regiones. <strong><font color='darkmagenta'>Scikit-Image</font></strong>, que se importa como `skimage`, es una librería de procesamiento de imágenes construida sobre <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Scipy</font></strong>: Trabaja con los mismos arreglos y agrega funciones de más alto nivel, como la lectura de archivos de imagen, las conversiones entre espacios de color y los algoritmos de segmentación. Y <strong><font color='darkmagenta'>NetworkX</font></strong>, que ya usamos intensamente en el apunte de [optimización de redes computacionales](/apuntes/grafos-e-informacion/optimizacion-de-grafos/), representa grafos en Python con el alias `nx`. Si alguna de ellas falta en el entorno, se instala desde la terminal con `pip install scikit-image networkx`.
+
+Importamos todas las dependencias de la clase:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+from time import perf_counter
+
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
+import pandas as pd
+from cycler import cycler
+from matplotlib import patches
+from scipy import ndimage as ndi
+from skimage import color, filters, graph, io, morphology, segmentation, util
+from skimage.metrics import adapted_rand_error
+```
+
+De <strong><font color='darkmagenta'>Scikit-Image</font></strong> importamos sólo los módulos que usaremos: `io` para leer imágenes, `color` para convertir entre espacios de color, `filters` para algunos filtros y umbrales, `morphology` para limpiar máscaras, `segmentation` para los superpíxeles, `graph` para los grafos de regiones y `metrics` para evaluar la segmentación.
+
+Como en todo el módulo de computación científica, las figuras seguirán el esquema de publicación científica de la [clase de estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) de <strong><font color='darkmagenta'>Matplotlib</font></strong>, con la paleta de Okabe e Ito y la jerarquía de tamaños de texto del blog:
+
+```{python}
+# Definimos la paleta de Okabe e Ito, que distingue bien los colores con daltonismo.
+okabe_ito = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#000000",
+]
+
+# Reunimos las convenciones de una figura para publicación en un diccionario de parámetros.
+paper_style = {
+    "figure.dpi": 90,
+    "figure.facecolor": "white",
+    "font.family": "serif",
+    "font.serif": ["STIXGeneral", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+    "font.size": 12,
+    "figure.titlesize": 14,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "figure.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "legend.title_fontsize": 10,
+    "axes.linewidth": 0.9,
+    "axes.grid": False,
+    "axes.prop_cycle": cycler(color=okabe_ito),
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 6),
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "ytick.minor.visible": True,
+    "xtick.major.size": 6,
+    "ytick.major.size": 6,
+    "xtick.minor.size": 3,
+    "ytick.minor.size": 3,
+    "xtick.major.width": 0.9,
+    "ytick.major.width": 0.9,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "lines.linewidth": 1.6,
+}
+
+# Aplicamos la hoja de estilo sobre el estilo de fábrica.
+plt.style.use(["default", paper_style])
+```
+
+Algunos ejemplos usan números aleatorios, así que fijamos un generador con una semilla para que los resultados de la página sean reproducibles:
+
+```{python}
+# Creamos un generador de números aleatorios con una semilla fija.
+rng = np.random.default_rng(42)
+```
+
+## Las imágenes son arreglos
+
+Una cámara digital tiene un sensor formado por una grilla de celdas fotosensibles. Cada celda acumula la luz que recibe durante la exposición y la convierte en un número. Una **imagen digital en escala de grises** es, entonces, una función que asigna una intensidad a cada posición de una grilla de $H$ filas y $W$ columnas:
+
+::: {.eq-scroll}
+$$
+f : \{0, \ldots, H-1\} \times \{0, \ldots, W-1\} \longrightarrow \mathbb{R} \quad ;\quad (i, j) \longmapsto f(i, j)
+\tag{4.1}
+$$
 :::
 
+donde $i$ es la fila y $j$ la columna. Cada posición de la grilla se llama **píxel**, del inglés *picture element*. En el computador, esa función no es más que un arreglo bidimensional de <strong><font color='darkmagenta'>Numpy</font></strong> de forma `(H, W)`, y todo lo que sabemos hacer con arreglos, como indexar, rebanar, enmascarar o aplicar operaciones vectorizadas, se aplica directamente a las imágenes.
+
+Recordemos la forma en que hemos indexado los arreglos bidimensionales de <strong><font color='darkmagenta'>Numpy</font></strong>. Al escribir `image[2, 5]` seleccionamos el elemento de la tercera fila y sexta columna. Al utilizar `imshow()` de <strong><font color='darkmagenta'>Matplotlib</font></strong> con `origin="upper"` y sin especificar `extent`, el centro de dicho píxel se ubica en $x = 5$ e $y = 2$, con la fila de índice 0 en la parte superior de la figura. Por lo tanto, al incrementar el primer índice nos desplazamos hacia abajo y al incrementar el segundo nos desplazamos hacia la derecha.
+
+**Ejemplo 4.1 – Una imagen escrita a mano:** Construyamos una imagen pequeña de 6 $\times$ 8 píxeles escribiendo directamente sus intensidades, entre 0 (negro) y 9 (blanco). Dibujaremos una letra T sobre un fondo con un degradado:
+
+```{python}
+# Escribimos a mano las intensidades de una imagen de 6 filas y 8 columnas.
+tiny_image = np.array(
+    [
+        [1, 9, 9, 9, 9, 9, 9, 2],
+        [1, 1, 1, 9, 9, 1, 2, 2],
+        [2, 2, 2, 9, 9, 2, 3, 3],
+        [3, 3, 3, 9, 9, 3, 4, 4],
+        [4, 4, 4, 9, 9, 4, 5, 5],
+        [5, 5, 5, 9, 9, 5, 6, 6],
+    ]
+)
+
+print(f"Forma: {tiny_image.shape}, tipo de dato: {tiny_image.dtype}")
+```
+
+Graficamos el arreglo con `imshow()`, escribiendo el valor de cada píxel sobre su celda:
+
+```{python}
+#| label: fig-imagen-escrita-a-mano
+#| fig-cap: "Una imagen de 6 $\\times$ 8 píxeles escrita a mano. (a) El arreglo dibujado con `imshow()` en escala de grises, con el valor de cada píxel sobre su celda: La fila 0 queda arriba y la columna 0 a la izquierda. (b) El mismo arreglo con un mapa de colores secuencial: Los números son los mismos, y sólo cambia la forma de pintarlos."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.4),
+    layout="constrained",
+)
+
+# Dibujamos el arreglo en escala de grises y con un mapa de colores.
+for ax_i, cmap_i, title_i in zip(
+    axes,
+    ["gray", "viridis"],
+    ["(a) Escala de grises", "(b) Mapa viridis"],
+):
+    ax_i.imshow(
+        tiny_image,
+        cmap=cmap_i,
+        vmin=0,
+        vmax=9,
+    )
+    ax_i.set_title(title_i, loc="left")
+    ax_i.set_xlabel("Columna $j$")
+    ax_i.minorticks_off()
+axes[0].set_ylabel("Fila $i$")
+
+# Escribimos el valor de cada píxel en el primer panel.
+for (i, j), value_ij in np.ndenumerate(tiny_image):
+    axes[0].text(
+        j,
+        i,
+        value_ij,
+        ha="center",
+        va="center",
+        color="black" if value_ij > 4 else "white",
+    )
+
+plt.show()
+```
+
+Hemos graficado los mismos elementos del arreglo utilizando distintos **mapas de colores**. Supongamos ahora que recortamos una sección de la imagen y graficamos el arreglo resultante en otra figura. Si dejamos que `imshow()` utilice el mínimo y el máximo de cada arreglo para normalizar las intensidades, un mismo valor podría quedar representado por colores distintos en ambas figuras. A fin de efectuar la comparación podemos fijar los mismos valores de `vmin` y `vmax` y utilizar el mismo mapa de colores. ◼︎
+
+### Tipos de dato y rangos
+
+En una imagen de 8 bits por canal podemos representar $2^{8} = 256$ intensidades distintas por canal. Si utilizamos el tipo `uint8` de <strong><font color='darkmagenta'>Numpy</font></strong>, dichas intensidades corresponden a los enteros comprendidos entre 0 y 255. Con 12 bits dispondríamos de 4096 niveles y con 16 bits, de 65536. En ambos casos podríamos almacenar los valores en un arreglo de tipo `uint16`.
+
+Al efectuar operaciones aritméticas con estos arreglos debemos tener presente tanto el intervalo de valores que podemos representar como la escala en que hemos expresado las intensidades. Estudiemos por separado ambos aspectos.
+
+**Ejemplo 4.2 – El desborde de los enteros de 8 bits:** Sumemos 100 a dos píxeles de una imagen `uint8`, uno de valor 50 y otro de valor 200, primero con el tipo original y luego convirtiendo a punto flotante:
+
+```{python}
+# Sumamos 100 a dos píxeles de 8 bits, con el tipo original y en punto flotante.
+pixels_uint8 = np.array([50, 200], dtype=np.uint8)
+
+print(f"Con uint8: {pixels_uint8 + np.uint8(100)}")
+print(f"En punto flotante: {pixels_uint8.astype(float) + 100}")
+print(f"Con saturación: {np.clip(pixels_uint8.astype(float) + 100, 0, 255)}")
+print(f"Intensidades normalizadas: {util.img_as_float(pixels_uint8)}")
+```
+
+Para el segundo elemento del arreglo obtenemos $200 + 100 = 300 = 1 \times 256 + 44$. Al almacenar el resultado de la suma en 8 bits conservamos el resto de la división por 256, es decir, 44. El cálculo se efectúa sin generar una excepción. Si nos interesa saturar en blanco los píxeles cuya intensidad exceda de 255, debemos efectuar la suma en un tipo de dato que permita representar el resultado y aplicar posteriormente `np.clip()`.
+
+Observemos, además, que mediante `astype(float)` hemos convertido 200 en 200.0. Si utilizásemos `util.img_as_float()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong> sobre el arreglo original de tipo `uint8`, obtendríamos $200/255 \approx 0.7843$. En esta última escala, incrementar la intensidad en 100 niveles equivale a sumarle $100/255$. ◼︎
+
+### Imágenes en color
+
+Una **imagen en color** asigna tres intensidades a cada píxel, una por cada **canal**: Rojo, verde y azul, en el modelo **RGB** (del inglés *red, green, blue*). Su representación natural es un arreglo tridimensional de forma `(H, W, 3)`, en que el último eje recorre los canales. Un píxel de valor `(255, 0, 0)` es rojo puro; `(255, 255, 0)`, amarillo; `(128, 128, 128)`, gris medio, y `(0, 0, 0)`, negro. Algunas imágenes tienen un cuarto canal, llamado **alfa**, que indica la opacidad de cada píxel.
+
+**Ejemplo 4.3 – Una imagen en color escrita a mano:** Construyamos una imagen de 2 $\times$ 3 píxeles con seis colores conocidos, escribiendo sus tres canales:
+
+```{python}
+# Escribimos una imagen de 2 x 3 píxeles con sus tres canales de color.
+tiny_color = np.array(
+    [
+        [[255, 0, 0], [0, 255, 0], [0, 0, 255]],
+        [[255, 255, 0], [128, 128, 128], [40, 30, 20]],
+    ],
+    dtype=np.uint8,
+)
+
+print(f"Forma: {tiny_color.shape}")
+print(f"Canal rojo:\n{tiny_color[:, :, 0]}")
+```
+
+Graficamos la imagen completa y cada uno de sus canales por separado:
+
+```{python}
+#| label: fig-imagen-color-a-mano
+#| fig-cap: "Una imagen en color de 2 $\\times$ 3 píxeles. (a) La imagen completa: Rojo, verde y azul en la fila superior, y amarillo, gris y un café oscuro en la inferior. (b) a (d) Cada canal como una imagen en escala de grises: El amarillo es brillante en los canales rojo y verde, y el gris tiene la misma intensidad en los tres."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=4,
+    figsize=(9, 2.4),
+    layout="constrained",
+)
+
+# Dibujamos la imagen en color y cada canal en escala de grises.
+axes[0].imshow(tiny_color)
+axes[0].set_title("(a) Imagen", loc="left")
+channel_names = ["(b) Rojo", "(c) Verde", "(d) Azul"]
+for k_i, (ax_i, name_i) in enumerate(zip(axes[1:], channel_names)):
+    ax_i.imshow(
+        tiny_color[:, :, k_i],
+        cmap="gray",
+        vmin=0,
+        vmax=255,
+    )
+    ax_i.set_title(name_i, loc="left")
+for ax_i in axes:
+    ax_i.set_xticks([])
+    ax_i.set_yticks([])
+
+plt.show()
+```
+
+Cuando `imshow()` recibe un arreglo de forma `(H, W, 3)`, lo interpreta como una imagen RGB y no usa ningún mapa de colores. Si el arreglo es `uint8`, espera valores entre 0 y 255; si es de punto flotante, entre 0 y 1. Cada canal, en cambio, es una imagen en escala de grises como la del ejemplo anterior. ◼︎
+
+### La fotografía de una pila tronada
+
+Una vez efectuada una tronadura, el material fragmentado queda dispuesto en una **pila** desde la cual se carga, por ejemplo, mediante una pala. Entre las variables que nos interesa estudiar se encuentra la distribución de tamaños de los fragmentos, dada su relación con el rendimiento de los equipos de carguío y las condiciones de alimentación al chancador primario.
+
+Para comparar la fragmentación obtenida en dos sectores de la pila podemos fotografiar la superficie en ambos sectores, incluyendo una referencia de dimensiones conocidas a fin de establecer la escala de cada fotografía. Este procedimiento constituye el punto de partida de la **granulometría por análisis de imágenes** (Maerz, Palangio y Franklin, 1996).
+
+Para evaluar los resultados de la segmentación utilizaremos una **imagen sintética**. En la simulación se asignaron tamaños nominales a los fragmentos de acuerdo con una distribución de Rosin–Rammler (Rosin y Rammler, 1933), se generaron polígonos de formas y colores variables y se incorporaron variaciones de iluminación y material fino entre los fragmentos. Disponemos, además, de un arreglo que identifica el fragmento al cual pertenece cada píxel. Esto nos permitirá comparar el área que estimemos para un fragmento con el área que efectivamente ocupa su parte visible en la imagen.
+
+```{python}
+#| label: fig-esquema-fotografia-pila
+#| fig-cap: "Situación física de la fotografía. Una cámara montada en un trípode fotografía la superficie de una pila de material tronado (tramo azul grueso). El campo de visión cubre 4.8 m $\\times$ 3.2 m, y la imagen tiene 960 $\\times$ 640 píxeles, de modo que cada píxel representa 0.5 cm del terreno. Dos barras de escala en el campo de visión permiten verificar esa relación."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+
+# Dibujamos el perfil de la pila tronada como un polígono irregular.
+pile_x = np.array([3.0, 4.0, 5.5, 7.0, 8.5, 10.0, 11.5, 12.5])
+pile_y = np.array([0.0, 1.6, 2.9, 3.6, 3.4, 2.6, 1.2, 0.0])
+ax.fill(
+    pile_x,
+    pile_y,
+    color="#C8B9A6",
+    edgecolor="black",
+    linewidth=1.0,
+)
+for k_i in range(40):
+    x_i = rng.uniform(4.0, 11.5)
+    y_max_i = np.interp(x_i, pile_x, pile_y)
+    y_i = rng.uniform(0.2, max(y_max_i - 0.25, 0.3))
+    ax.add_patch(
+        patches.RegularPolygon(
+            (x_i, y_i),
+            numVertices=int(rng.integers(5, 8)),
+            radius=rng.uniform(0.08, 0.22),
+            orientation=rng.uniform(0, np.pi),
+            facecolor="#8C7B6B",
+            edgecolor="black",
+            linewidth=0.5,
+        )
+    )
+
+# Dibujamos el trípode, la cámara y el campo de visión.
+ax.plot(
+    [0.6, 0.9, 1.2],
+    [0.0, 2.4, 0.0],
+    color="black",
+    linewidth=1.4,
+)
+ax.add_patch(patches.Rectangle(
+    (0.65, 2.4),
+    0.5,
+    0.35,
+    facecolor="0.3",
+    edgecolor="black",
+))
+face_low = (4.3, np.interp(4.3, pile_x, pile_y))
+face_high = (6.4, np.interp(6.4, pile_x, pile_y))
+for point_i in [face_low, face_high]:
+    ax.plot(
+        [1.15, point_i[0]],
+        [2.57, point_i[1]],
+        color=okabe_ito[0],
+        linestyle="--",
+        linewidth=1.0,
+    )
+ax.plot(
+    [face_low[0], 5.5, face_high[0]],
+    [face_low[1], 2.9, face_high[1]],
+    color=okabe_ito[0],
+    linewidth=4,
+    solid_capstyle="butt",
+)
+ax.text(
+    2.3,
+    3.6,
+    "Campo de visión:\n3.2 m sobre la superficie",
+    color=okabe_ito[0],
+    va="center",
+)
+
+# Rotulamos los elementos del esquema.
+ax.text(
+    0.9,
+    3.0,
+    "Cámara",
+    ha="center",
+)
+ax.text(
+    10.3,
+    3.4,
+    "Pila de material tronado",
+    ha="left",
+)
+ax.plot(
+    [0, 13.5],
+    [0, 0],
+    color="black",
+    linewidth=1.0,
+)
+ax.set_xlim(0, 13.5)
+ax.set_ylim(-0.2, 4.8)
+ax.set_aspect("equal")
+ax.set_axis_off()
+
+plt.show()
+```
+
+Los tres archivos están disponibles para descarga:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/blasted_muckpile_synthetic.png" download="blasted_muckpile_synthetic.png">Descargar blasted_muckpile_synthetic.png</a>
+  <a class="dataset-download-btn" href="datasets/blasted_muckpile_labels.png" download="blasted_muckpile_labels.png">Descargar blasted_muckpile_labels.png</a>
+  <a class="dataset-download-btn" href="datasets/blasted_muckpile_fragments.csv" download="blasted_muckpile_fragments.csv">Descargar blasted_muckpile_fragments.csv</a>
+</div>
+
+El archivo <strong><font color="forestgreen">`blasted_muckpile_synthetic.png`</font></strong> es la fotografía; <strong><font color="forestgreen">`blasted_muckpile_labels.png`</font></strong> es el mapa de etiquetas, una imagen de 16 bits en que cada píxel vale el número del fragmento al que pertenece, o 0 si es material fino; y <strong><font color="forestgreen">`blasted_muckpile_fragments.csv`</font></strong> tiene una fila por fragmento, con su tamaño nominal en la simulación y el diámetro equivalente de su parte visible.
+
+**Ejemplo 4.4 – Leer y explorar la fotografía:** Leamos la imagen con la función `io.imread()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong>, que devuelve un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong>, y revisemos su forma, su tipo de dato y su rango:
+
+```{python}
+# Leemos la fotografía de la pila tronada.
+muckpile = io.imread("datasets/blasted_muckpile_synthetic.png")
+
+# Fijamos la escala física de la imagen.
+cm_per_pixel = 0.5
+
+print(f"Forma: {muckpile.shape}, tipo de dato: {muckpile.dtype}")
+print(f"Rango de valores: de {muckpile.min()} a {muckpile.max()}")
+width_m = muckpile.shape[1] * cm_per_pixel / 100
+height_m = muckpile.shape[0] * cm_per_pixel / 100
+print(f"Tamaño en terreno: {width_m:.1f} m x {height_m:.1f} m")
+```
+
+La imagen tiene 640 filas, 960 columnas y 3 canales, es decir, casi dos millones de números entre 0 y 255. Rebanar el arreglo es recortar la imagen, y elegir un índice del último eje es extraer un canal. Seleccionemos una ventana de 200 $\times$ 200 píxeles, 1 m $\times$ 1 m de terreno, y sus tres canales:
+
+```{python}
+# Recortamos una ventana de 200 x 200 píxeles, equivalente a 1 m x 1 m de terreno.
+window = muckpile[220:420, 380:580]
+
+# Calculamos la media de cada canal en la ventana.
+pd.Series(
+    window.reshape(-1, 3).mean(axis=0),
+    index=["Rojo", "Verde", "Azul"],
+    name="Media en la ventana",
+).round(1)
+```
+
+Graficamos la fotografía completa, con la ventana marcada, y la ventana ampliada:
+
+```{python}
+#| label: fig-fotografia-pila
+#| fig-cap: "La fotografía sintética de la pila tronada. (a) La imagen completa de 960 $\\times$ 640 píxeles, con la ventana de 1 m $\\times$ 1 m marcada en azul: Fragmentos angulosos de distintos tamaños, colores y sombreados, separados por material fino oscuro. (b) La ventana ampliada, en que se distinguen la textura de las rocas, las sombras entre ellas y algunos píxeles aislados blancos y negros, que simulan polvo y defectos del sensor."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.6),
+    width_ratios=[1.5, 1],
+    layout="constrained",
+)
+
+# Dibujamos la imagen completa y marcamos la ventana.
+axes[0].imshow(muckpile)
+axes[0].add_patch(
+    patches.Rectangle(
+        (380, 220),
+        200,
+        200,
+        fill=False,
+        edgecolor=okabe_ito[0],
+        linewidth=2,
+    )
+)
+axes[0].set_title("(a) Imagen completa", loc="left")
+
+# Dibujamos la ventana ampliada.
+axes[1].imshow(window)
+axes[1].set_title("(b) Ventana de 1 m $\\times$ 1 m", loc="left")
+for ax_i in axes:
+    ax_i.set_axis_off()
+
+plt.show()
+```
+
+La media de los canales en la ventana es mayor en el rojo que en el azul: Las rocas y los finos tienen tonos cafés y grises cálidos. Ese tipo de resumen es exactamente una agregación de <strong><font color='darkmagenta'>Numpy</font></strong> sobre un eje del arreglo, y no requiere ninguna herramienta especial. ◼︎
+
+### De color a escala de grises
+
+Consideremos un píxel con intensidades $R$, $G$ y $B$. Si calculásemos la media aritmética de estas tres cantidades, obtendríamos el mismo valor para un píxel rojo puro y uno verde puro. Al convertir una imagen RGB a escala de grises mediante `color.rgb2gray()` utilizaremos la siguiente combinación lineal de las intensidades de los tres canales.
+
+::: {.eq-scroll}
+$$
+Y = 0.2125\, R + 0.7154\, G + 0.0721\, B
+\tag{4.2}
+$$
 :::
 
+donde hemos expresado $R$, $G$ y $B$ en el intervalo $[0, 1]$. Para un píxel rojo puro obtenemos 0.2125 y para uno verde puro, 0.7154. Si los tres canales tienen el mismo valor, la intensidad obtenida coincide con dicho valor, puesto que los tres coeficientes suman 1. En lo que sigue utilizaremos esta intensidad como nivel de gris. Para obtener una luminancia física a partir de valores RGB codificados se requeriría, además, conocer la respuesta radiométrica del sistema de adquisición.
+
+**Ejemplo 4.5 – Conversión a escala de grises mediante un producto matricial:** Apliquemos la ecuación (4.2) mediante el operador `@` de <strong><font color='darkmagenta'>Numpy</font></strong> y comparemos el resultado con el obtenido mediante `color.rgb2gray()`.
+
+```{python}
+# Convertimos la fotografía a punto flotante entre 0 y 1.
+muckpile_float = muckpile / 255
+
+# Calculamos el nivel de gris con la ecuación (4.2) y con Scikit-Image.
+luminance_weights = np.array([0.2125, 0.7154, 0.0721])
+gray_manual = muckpile_float @ luminance_weights
+gray = color.rgb2gray(muckpile)
+
+print(f"Forma de la imagen en grises: {gray.shape}")
+print(f"Mayor diferencia entre ambos cálculos: {np.abs(gray_manual - gray).max():.1e}")
+```
+
+Los dos cálculos coinciden hasta el error de redondeo. El producto `@` contrae el último eje del arreglo con el vector de pesos y deja un arreglo de forma `(640, 960)`. Veamos cómo se distribuyen las intensidades de la imagen en grises con un histograma:
+
+```{python}
+#| label: fig-histograma-grises
+#| fig-cap: "Histograma de los niveles de gris de la fotografía. La distribución es bimodal: El modo de la izquierda, cerca de 0.2, corresponde al material fino de los espacios entre rocas, y el modo ancho de la derecha, a las rocas, con sus distintos colores y sombreados. Las barras en los extremos son los píxeles que simulan polvo y defectos del sensor."
+fig, ax = plt.subplots(figsize=(9, 3.4), layout="constrained")
+
+# Dibujamos el histograma de los niveles de gris.
+ax.hist(
+    gray.ravel(),
+    bins=128,
+    range=(0, 1),
+    color=okabe_ito[0],
+)
+ax.set_xlabel("Nivel de gris [-]")
+ax.set_ylabel("Píxeles")
+
+plt.show()
+```
+
+Podemos distinguir dos máximos en el histograma, razón por la cual lo denominamos **bimodal**. En la simulación hemos representado el material fino entre los fragmentos mediante intensidades bajas. Una primera alternativa para identificar estos píxeles consiste en seleccionar aquellos cuyo nivel de gris sea inferior al correspondiente al mínimo ubicado entre ambos máximos. Más adelante aplicaremos este criterio a la luminosidad de la imagen filtrada y compararemos el resultado con el mapa de etiquetas. ◼︎
+
+### Espacios de color
+
+El espacio RGB describe cómo se forma un color en una pantalla, pero no cómo lo percibimos. Dos colores separados por la misma distancia Euclidiana en RGB pueden verse muy parecidos o muy distintos, según dónde estén en el cubo de colores. Para comparar colores, como haremos al segmentar la fotografía, conviene un espacio en que las distancias se parezcan a las diferencias percibidas. El más usado es **CIELAB**, definido por la Comisión Internacional de la Iluminación, que describe cada color con tres coordenadas: $L^{\ast}$, la luminosidad, entre 0 (negro) y 100 (blanco); $a^{\ast}$, el eje del verde al rojo, y $b^{\ast}$, el eje del azul al amarillo. En ese espacio, la diferencia entre dos colores se mide con la distancia Euclidiana:
+
+::: {.eq-scroll}
+$$
+\triangle E = \sqrt{\left(\triangle L^{\ast}\right)^{2} + \left(\triangle a^{\ast}\right)^{2} + \left(\triangle b^{\ast}\right)^{2}}
+\tag{4.3}
+$$
 :::
+
+donde $\triangle E$ corresponde a la distancia Euclidiana entre las coordenadas de ambos colores en CIELAB. La transformación de RGB a CIELAB es no lineal y depende del espacio RGB de origen y del blanco de referencia. Utilizaremos la función `color.rgb2lab()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong> para efectuar la conversión desde sRGB.
+
+**Ejemplo 4.6 – Distancias en RGB y en CIELAB:** Comparemos dos pares de colores que están a la misma distancia en RGB, 40 unidades en un solo canal. El primer par es un amarillo intenso y el mismo amarillo con 40 unidades de azul; el segundo, el negro y un verde muy oscuro:
+
+```{python}
+# Definimos dos pares de colores separados por 40 unidades en un solo canal RGB.
+color_pairs = {
+    "Amarillos": np.array([[[220, 220, 0], [220, 220, 40]]], dtype=np.uint8),
+    "Negro y verde oscuro": np.array([[[0, 0, 0], [0, 40, 0]]], dtype=np.uint8),
+}
+
+# Calculamos la distancia de cada par en RGB y en CIELAB.
+pd.DataFrame(
+    {
+        name_i: {
+            "Distancia RGB": np.linalg.norm(pair_i[0, 0].astype(float) - pair_i[0, 1]),
+            "Distancia CIELAB": np.linalg.norm(
+                color.rgb2lab(pair_i)[0, 0] - color.rgb2lab(pair_i)[0, 1]
+            ),
+        }
+        for name_i, pair_i in color_pairs.items()
+    }
+).round(1)
+```
+
+En ambos casos hemos modificado en 40 unidades la intensidad de un solo canal. Si utilizásemos como criterio de agrupamiento una distancia RGB inferior a 45, agruparíamos los colores de ambos pares. En CIELAB obtenemos distancias de 5.6 y 32.6, respectivamente. Por lo tanto, con un umbral de 10 en este último espacio agruparíamos los dos amarillos y mantendríamos separados el negro y el verde oscuro. Utilizaremos este mismo procedimiento para comparar los colores medios de regiones vecinas de la imagen. ◼︎
+
+## Filtros
+
+En la [clase de análisis de señales](/clases/data-analytics/computacion-cientifica-en-python/transformada-de-fourier-y-analisis-frecuencial/) modificamos las vibraciones del molino con la convolución discreta de la ecuación (3.40): Cada muestra de salida era una suma ponderada de las muestras vecinas de la entrada, con pesos dados por un núcleo $h$. Con ella suavizamos la señal, aislamos una banda de frecuencias y calculamos su envolvente. Una imagen se presta exactamente a lo mismo. Una fila de la fotografía es una señal cuyo eje no es el tiempo sino la posición, y en lugar de hertz su frecuencia se mide en ciclos por píxel. Las frecuencias bajas corresponden a los cambios lentos de iluminación a lo largo de la pila, y las altas, a los bordes de las rocas, a su textura y al ruido del sensor. Un **filtro** de imágenes es, entonces, una operación que reemplaza cada píxel por una función de los píxeles de su vecindad, y cuando esa función es una suma ponderada, el filtro es una convolución.
+
+En esta sección partiremos por una sola fila, para conectar con lo que ya sabemos de señales, y luego pasaremos a los filtros en dos dimensiones del subpaquete `scipy.ndimage`.
+
+### Un perfil de intensidad
+
+**Ejemplo 4.7 – El perfil de una fila:** Extraigamos la fila 320 de la imagen en grises, que atraviesa la pila a 1.6 m del borde superior de la fotografía, y expresemos la posición de cada píxel en metros:
+
+```{python}
+# Extraemos una fila de la imagen en grises como señal unidimensional.
+profile_row = 320
+profile = gray[profile_row]
+
+# Expresamos la posición de cada píxel en metros.
+position_m = np.arange(profile.size) * cm_per_pixel / 100
+
+print(f"Muestras del perfil: {profile.size}")
+print(f"Paso espacial: {cm_per_pixel} cm por píxel")
+```
+
+El perfil es un arreglo unidimensional de 960 valores, igual que un tramo de las vibraciones, sólo que muestreado cada medio centímetro en vez de cada fracción de segundo. Graficamos la fila sobre la fotografía y su perfil de intensidad:
+
+```{python}
+#| label: fig-perfil-intensidad
+#| fig-cap: "Un perfil de intensidad de la fotografía. (a) La fotografía, con la fila 320 marcada en naranjo. (b) El nivel de gris a lo largo de esa fila. Las mesetas corresponden a las caras de las rocas, los valles profundos al material fino entre ellas, y los saltos bruscos a sus bordes. Las pequeñas oscilaciones dentro de cada meseta son la textura de la roca y el ruido del sensor."
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 6.4),
+    height_ratios=[1.35, 1],
+    layout="constrained",
+)
+
+# Dibujamos la fotografía y marcamos la fila del perfil.
+axes[0].imshow(muckpile, extent=(0, position_m[-1], muckpile.shape[0] * cm_per_pixel / 100, 0))
+axes[0].axhline(
+    profile_row * cm_per_pixel / 100,
+    color=okabe_ito[1],
+    linewidth=1.6,
+)
+axes[0].set_ylabel("Posición vertical [m]")
+axes[0].set_title("(a) Fila 320 de la fotografía", loc="left")
+
+# Dibujamos el perfil de intensidad.
+axes[1].plot(
+    position_m,
+    profile,
+    color=okabe_ito[0],
+    linewidth=1.0,
+)
+axes[1].set_xlim(0, position_m[-1])
+axes[1].set_ylim(0, 1)
+axes[1].set_xlabel("Posición horizontal [m]")
+axes[1].set_ylabel("Nivel de gris [-]")
+axes[1].set_title("(b) Perfil de intensidad", loc="left")
+
+plt.show()
+```
+
+Relacionemos el perfil de intensidades con la fila que hemos destacado en la imagen. Cada vez que pasamos de una cara iluminada de un fragmento al material fino ubicado entre dos fragmentos podemos observar una disminución de la intensidad. Al ingresar al fragmento siguiente, ésta vuelve a aumentar. Si la fila atraviesa dos fragmentos en contacto cuyas caras tienen intensidades similares, la variación en el perfil puede ser del mismo orden que la debida a la textura de cada cara. ◼︎
+
+A fin de localizar los cambios bruscos de intensidad, estimemos la derivada del perfil en la dirección de las columnas. Como la distancia entre dos muestras consecutivas es de un píxel, obtenemos la siguiente expresión al aproximar la derivada mediante una **diferencia central**.
+
+::: {.eq-scroll}
+$$
+f'[n] \approx \frac{f[n+1] - f[n-1]}{2}
+\tag{4.4}
+$$
+:::
+
+donde el resultado queda en unidades de intensidad por píxel. La ecuación (4.4) es una suma ponderada de las muestras vecinas con pesos $1/2$, $0$ y $-1/2$, es decir, una convolución. Si escribimos el núcleo como $h[-1] = 1/2$, $h[0] = 0$ y $h[1] = -1/2$, la ecuación (3.40) da $(h * f)[n] = h[-1]\,f[n+1] + h[1]\,f[n-1]$, que es exactamente la diferencia central.
+
+Ahora bien, hay una sutileza que conviene aclarar antes de usar `scipy.ndimage`. La convolución recorre el núcleo al revés: El peso $h[k]$ multiplica a la muestra $f[n-k]$. Muchas operaciones de imágenes se expresan, en cambio, con la **correlación**, que recorre el núcleo en el mismo sentido que la señal:
+
+::: {.eq-scroll}
+$$
+(h \star f)[n] = \sum_{k} h[k]\, f[n+k]
+\tag{4.5}
+$$
+:::
+
+Para un núcleo simétrico, como el del promedio móvil, ambas operaciones coinciden. Para uno antisimétrico, como el de la derivada, difieren en el signo. `scipy.ndimage` ofrece las dos: `ndi.convolve1d()` y `ndi.convolve()` calculan convoluciones, y `ndi.correlate1d()` y `ndi.correlate()`, correlaciones.
+
+**Ejemplo 4.8 – La derivada del perfil:** Calculemos la diferencia central del perfil de tres maneras, con la ecuación (4.4) escrita como rebanadas, con `np.convolve()` y con `ndi.convolve1d()`, y comparémoslas con la correlación:
+
+```{python}
+# Definimos el núcleo de la diferencia central, ordenado de h[-1] a h[1].
+difference_kernel = np.array([0.5, 0.0, -0.5])
+
+# Calculamos la diferencia central con rebanadas, en las muestras interiores.
+derivative_slices = (profile[2:] - profile[:-2]) / 2
+
+# Calculamos la misma diferencia como convolución y como correlación.
+derivative_numpy = np.convolve(profile, difference_kernel, mode="same")
+derivative_ndimage = ndi.convolve1d(profile, difference_kernel)
+derivative_correlation = ndi.correlate1d(profile, difference_kernel)
+
+# Comparamos los resultados en las muestras interiores.
+gap_numpy = np.abs(derivative_slices - derivative_numpy[1:-1]).max()
+gap_ndimage = np.abs(derivative_slices - derivative_ndimage[1:-1]).max()
+gap_correlation = np.abs(derivative_ndimage + derivative_correlation).max()
+
+print(f"Rebanadas versus np.convolve(): {gap_numpy:.1e}")
+print(f"Rebanadas versus ndi.convolve1d(): {gap_ndimage:.1e}")
+print(f"Convolución más correlación: {gap_correlation:.1e}")
+```
+
+Las tres formas de calcular la convolución coinciden en las muestras interiores, y la correlación da exactamente el resultado opuesto, porque recorre el núcleo antisimétrico al revés. En la práctica, basta recordar que el signo de una derivada depende de esa convención, mientras que su valor absoluto, que es lo que marca un borde, no.
+
+Apliquemos la ecuación (4.4) a un perfil sinusoidal $f[n] = \cos(\omega n)$. Al reemplazar en la diferencia central obtenemos $-\sin(\omega n)\sin(\omega)$. Para frecuencias angulares pequeñas, expresadas en radianes por píxel, $\sin(\omega) \approx \omega$ y recuperamos aproximadamente la derivada del coseno. Sin embargo, para $\omega = \pi$ el perfil alterna entre 1 y $-1$ y la diferencia central es idénticamente nula, puesto que los dos vecinos de cada píxel tienen el mismo valor.
+
+En el perfil de la imagen, tanto la textura de la roca como un píxel aislado de intensidad elevada pueden producir diferencias apreciables entre muestras separadas por dos posiciones. A fin de disminuir el efecto de estas fluctuaciones, consideremos el suavizado de una función $f$ mediante un núcleo Gaussiano $g$. Al derivar la convolución obtenemos $(g * f)' = g' * f$. Mediante `ndi.gaussian_filter1d()` con `order=1` aplicaremos un núcleo discreto obtenido a partir de la primera derivada de la función Gaussiana.
+
+```{python}
+# Derivamos el perfil suavizado con un núcleo Gaussiano de 2 píxeles de desviación estándar.
+derivative_gaussian = ndi.gaussian_filter1d(profile, sigma=2, order=1)
+
+# Comparamos la dispersión de ambas derivadas.
+pd.Series(
+    {
+        "Diferencia central": derivative_ndimage.std(),
+        "Derivada Gaussiana": derivative_gaussian.std(),
+    },
+    name="Desviación estándar [1/píxel]",
+).round(4)
+```
+
+La dispersión de la derivada Gaussiana es casi la mitad. Veamos si esa reducción se lleva sólo el ruido o también los bordes:
+
+```{python}
+#| label: fig-derivada-perfil
+#| fig-cap: "La derivada del perfil de intensidad. (a) Con la diferencia central de la ecuación (4.4), los saltos en los bordes de las rocas quedan mezclados con las oscilaciones de la textura y con los peaks de los píxeles defectuosos. (b) Con la derivada de un núcleo Gaussiano de 2 píxeles, la textura casi desaparece y los bordes destacan como peaks positivos, donde la intensidad sube, o negativos, donde baja."
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 5.2),
+    sharex=True,
+    layout="constrained",
+)
+
+# Dibujamos la diferencia central.
+axes[0].plot(
+    position_m,
+    derivative_ndimage,
+    color=okabe_ito[0],
+    linewidth=0.8,
+)
+axes[0].set_title("(a) Diferencia central", loc="left")
+
+# Dibujamos la derivada Gaussiana.
+axes[1].plot(
+    position_m,
+    derivative_gaussian,
+    color=okabe_ito[1],
+    linewidth=1.0,
+)
+axes[1].set_title("(b) Derivada Gaussiana con $\\sigma = 2$ píxeles", loc="left")
+axes[1].set_xlim(0, position_m[-1])
+axes[1].set_xlabel("Posición horizontal [m]")
+for ax_i in axes:
+    ax_i.axhline(0, color="0.6", linewidth=0.8)
+fig.supylabel("Derivada [1/píxel]")
+
+plt.show()
+```
+
+Consideremos un píxel aislado de intensidad elevada. Al calcular la diferencia central, su intensidad interviene con signo positivo en la derivada estimada una posición antes y con signo negativo en la estimada una posición después. De allí provienen varios de los pares de máximos y mínimos que podemos observar en la figura. Al utilizar la derivada Gaussiana disminuye la contribución de estos píxeles. Sin embargo, al incrementar $\sigma$ también aumenta el ancho de la respuesta a un cambio de intensidad, lo que dificulta la identificación de dos bordes próximos entre sí. ◼︎
+
+En los extremos del perfil nos falta una de las dos muestras que intervienen en la ecuación (4.4). Recordemos que en la clase anterior utilizamos los modos `"full"`, `"same"` y `"valid"` de `np.convolve()` para seleccionar qué parte del resultado de la convolución conservaríamos. En `ndi.convolve1d()` el argumento `mode` nos permite especificar cómo extenderemos el perfil más allá de sus extremos, conservando la longitud del arreglo de entrada.
+
+**Ejemplo 4.9 – Los modos de borde:** Apliquemos un promedio móvil de tres muestras, con `ndi.uniform_filter1d()`, a la secuencia 1, 2, 3, 4, 5 con cada uno de los cinco modos de borde:
+
+```{python}
+# Definimos una secuencia corta para ver el efecto de los bordes.
+short_sequence = np.arange(1, 6, dtype=float)
+
+# Aplicamos un promedio móvil de tres muestras con cada modo de borde.
+pd.DataFrame(
+    {
+        mode_i: ndi.uniform_filter1d(short_sequence, size=3, mode=mode_i)
+        for mode_i in ["reflect", "mirror", "nearest", "constant", "wrap"]
+    },
+    index=short_sequence.astype(int),
+).round(3)
+```
+
+Sólo cambian el primer y el último valor, porque son los únicos cuya vecindad se sale de la secuencia. Cada modo completa los valores ausentes de una forma distinta:
+
+- **`"reflect"`:** Refleja la secuencia incluyendo el valor del borde, como en `3 2 1 | 1 2 3 4 5 | 5 4 3`. Es el modo por defecto de `scipy.ndimage`.
+- **`"mirror"`:** Refleja la secuencia sin repetir el valor del borde, como en `3 2 | 1 2 3 4 5 | 4 3`.
+- **`"nearest"`:** Repite el valor del borde, como en `1 1 | 1 2 3 4 5 | 5 5`. Para un núcleo de tres muestras coincide con `"reflect"`.
+- **`"constant"`:** Completa con un valor fijo, que por defecto es 0 y se elige con el argumento `cval`. Es lo que hace `np.convolve()` con `mode="same"`, y oscurece los bordes de una imagen.
+- **`"wrap"`:** Continúa la secuencia por el otro extremo, como si fuera periódica, igual que la DFT.
+
+Para una fotografía, los modos que reflejan o repiten el borde son los más razonables, porque suponen que la escena continúa de forma parecida fuera del encuadre. El modo `"wrap"` será justamente el adecuado más adelante, cuando simulemos un tablero que se cierra sobre sí mismo. ◼︎
+
+### Filtros en dos dimensiones
+
+Todo lo anterior se extiende a dos dimensiones sin cambios conceptuales. El núcleo pasa a ser una pequeña imagen $h[k, l]$, y la convolución suma sobre una vecindad rectangular del píxel:
+
+::: {.eq-scroll}
+$$
+(h * f)[i, j] = \sum_{k} \sum_{l} h[k, l]\, f[i-k,\, j-l]
+\tag{4.6}
+$$
+:::
+
+donde $i$ recorre las filas y $j$ las columnas. Si el núcleo mide $(2r+1) \times (2r+1)$ píxeles, cada píxel de salida cuesta $(2r+1)^{2}$ multiplicaciones. Con un núcleo de 5 $\times$ 5 son 25 multiplicaciones, pero con uno de 41 $\times$ 41, que no es raro al suavizar fuertemente, son 1681 por píxel, y la fotografía tiene más de 600 mil píxeles.
+
+**Ejemplo 4.10 – El promedio de una vecindad:** El filtro más simple reemplaza cada píxel por el promedio de un cuadrado de 5 $\times$ 5 píxeles centrado en él. Calculémoslo como convolución, con un núcleo de 25 valores iguales a 1/25, y con la función especializada `ndi.uniform_filter()`:
+
+```{python}
+# Construimos el núcleo de un promedio de 5 x 5 píxeles.
+box_kernel = np.ones((5, 5)) / 25
+
+# Calculamos el promedio como convolución y con el filtro especializado.
+box_convolution = ndi.convolve(gray, box_kernel)
+box_uniform = ndi.uniform_filter(gray, size=5)
+
+print(f"Mayor diferencia entre ambos cálculos: {np.abs(box_convolution - box_uniform).max():.1e}")
+```
+
+El núcleo que hemos utilizado puede obtenerse mediante el producto exterior de dos vectores de cinco elementos iguales a $1/5$. En efecto, cada uno de los 25 elementos del arreglo resultante es igual a $1/25$. A un núcleo que admite esta factorización lo denominamos **separable**.
+
+Si calculamos primero el promedio de cinco elementos consecutivos de cada fila y luego el promedio de cinco elementos consecutivos de cada columna del resultado, cada píxel de la vecindad original recibe una ponderación de $(1/5)(1/5) = 1/25$. La función `ndi.uniform_filter()` efectúa una sucesión de filtrados unidimensionales. Para un promedio móvil podemos, además, actualizar la suma restando el elemento que sale de la ventana y sumando el que ingresa. ◼︎
+
+El suavizado más usado no es el promedio sino el **filtro Gaussiano**, cuyo núcleo es la densidad Gaussiana bidimensional con desviación estándar $\sigma$ en ambos ejes:
+
+::: {.eq-scroll}
+$$
+G(x, y) = \frac{1}{2\pi\sigma^{2}}\, \exp\left(-\frac{x^{2} + y^{2}}{2\sigma^{2}}\right) = \left[\frac{1}{\sqrt{2\pi}\,\sigma}\, e^{-x^{2}/2\sigma^{2}}\right] \left[\frac{1}{\sqrt{2\pi}\,\sigma}\, e^{-y^{2}/2\sigma^{2}}\right]
+\tag{4.7}
+$$
+:::
+
+donde $x$ e $y$ son las distancias al centro del núcleo, en píxeles. La factorización de la derecha muestra que el núcleo Gaussiano también es separable, y es el único núcleo que es a la vez separable y con simetría circular. Esa simetría importa, porque un filtro que suaviza igual en todas las direcciones no privilegia los bordes horizontales sobre los diagonales. Además, a diferencia del promedio, su respuesta en frecuencia es otra Gaussiana, sin los lóbulos laterales que vimos en la clase de señales para la ventana rectangular.
+
+**Ejemplo 4.11 – La separabilidad del filtro Gaussiano:** Construyamos un núcleo Gaussiano de $\sigma = 5$ píxeles como producto exterior de dos núcleos unidimensionales, truncado a 4 desviaciones estándar, y comparemos su convolución directa con `ndi.gaussian_filter()`, que usa las dos pasadas:
+
+```{python}
+# Construimos el núcleo Gaussiano unidimensional, truncado a cuatro desviaciones estándar.
+gaussian_sigma = 5
+gaussian_radius = 4 * gaussian_sigma
+offsets = np.arange(-gaussian_radius, gaussian_radius + 1)
+gaussian_1d = np.exp(-(offsets**2) / (2 * gaussian_sigma**2))
+gaussian_1d = gaussian_1d / gaussian_1d.sum()
+
+# Formamos el núcleo bidimensional como producto exterior.
+gaussian_2d = np.outer(gaussian_1d, gaussian_1d)
+
+print(f"Tamaño del núcleo bidimensional: {gaussian_2d.shape}")
+```
+
+El núcleo mide 41 $\times$ 41 píxeles. Medimos el tiempo de la convolución directa y del filtro separable, repitiendo cada cálculo y conservando el menor tiempo:
+
+```{python}
+# Definimos una función que mide el menor tiempo de varias repeticiones, en milisegundos.
+def best_time_ms(function, repeats=3):
+    times = []
+    for _ in range(repeats):
+        start = perf_counter()
+        function()
+        times.append(perf_counter() - start)
+    return 1000 * min(times)
+```
+
+La función `best_time_ms()` recibe una función sin argumentos y devuelve el menor tiempo de ejecución de tres repeticiones por omisión. La usamos para comparar ambos cálculos:
+
+```{python}
+# Comparamos la convolución directa con el filtro Gaussiano separable.
+time_direct = best_time_ms(lambda: ndi.convolve(gray, gaussian_2d))
+time_separable = best_time_ms(lambda: ndi.gaussian_filter(gray, sigma=gaussian_sigma))
+difference = np.abs(
+    ndi.convolve(gray, gaussian_2d) - ndi.gaussian_filter(gray, sigma=gaussian_sigma)
+).max()
+
+print(f"Convolución directa: {time_direct:.0f} ms")
+print(f"Filtro separable: {time_separable:.1f} ms")
+print(f"Mayor diferencia: {difference:.1e}")
+```
+
+Para evaluar directamente la suma de la convolución bidimensional tenemos $41^{2} = 1681$ términos por píxel. Si aprovechamos la separabilidad del núcleo Gaussiano, en cada pasada unidimensional tenemos 41 términos, es decir, $2 \times 41 = 82$ en total por píxel. En general, para un núcleo cuadrado de lado $m$ pasamos de $m^{2}$ a $2m$ términos. El cociente entre los tiempos medidos depende, además, de la implementación de cada operación y del acceso a los elementos del arreglo. ◼︎
+
+Para comparar el efecto visual de ambos suavizados, apliquémoslos sobre la ventana de 1 m $\times$ 1 m que recortamos en el ejemplo (4.4), con anchos parecidos:
+
+```{python}
+# Recortamos la ventana de la imagen en grises.
+gray_window = gray[220:420, 380:580]
+
+# Suavizamos la ventana con un promedio y con un filtro Gaussiano de ancho parecido.
+window_box = ndi.uniform_filter(gray_window, size=9)
+window_gaussian = ndi.gaussian_filter(gray_window, sigma=3)
+```
+
+Un promedio de 9 píxeles tiene una desviación estándar cercana a 2.6 píxeles, así que ambos filtros suavizan en una escala parecida. Graficamos el resultado:
+
+```{python}
+#| label: fig-suavizados
+#| fig-cap: "Dos suavizados de la ventana de 1 m $\\times$ 1 m. (a) La ventana original en escala de grises. (b) Un promedio de 9 $\\times$ 9 píxeles. (c) Un filtro Gaussiano de $\\sigma = 3$ píxeles. Ambos borran la textura de la roca y los píxeles defectuosos, pero también difuminan los bordes: Las rocas pequeñas y los espacios angostos entre ellas se vuelven manchas borrosas."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=3,
+    figsize=(9, 3.4),
+    layout="constrained",
+)
+
+# Dibujamos la ventana original y sus dos suavizados.
+window_images = [gray_window, window_box, window_gaussian]
+window_titles = ["(a) Original", "(b) Promedio de 9 $\\times$ 9", "(c) Gaussiano, $\\sigma = 3$"]
+for ax_i, image_i, title_i in zip(axes, window_images, window_titles):
+    ax_i.imshow(
+        image_i,
+        cmap="gray",
+        vmin=0,
+        vmax=1,
+    )
+    ax_i.set_title(title_i, loc="left")
+    ax_i.set_axis_off()
+
+plt.show()
+```
+
+Consideremos una zona de intensidad constante en que hemos reemplazado uno de sus píxeles por un píxel blanco. Al promediar los valores de una vecindad de $9 \times 9$ píxeles, distribuimos el exceso de intensidad entre 81 posiciones. Si disminuimos el tamaño de la vecindad a $3 \times 3$, el exceso de intensidad se distribuye entre sólo nueve posiciones y resulta más fácil distinguirlo en la imagen filtrada.
+
+### El filtro de mediana
+
+A la presencia de píxeles aislados completamente blancos o negros la denominamos **ruido de sal y pimienta**. Estudiemos qué ocurre si en lugar de calcular el promedio de los valores de la vecindad los ordenamos y seleccionamos el valor central. A este procedimiento lo denominamos **filtro de mediana**. Se trata de una operación no lineal. Por ejemplo, las medianas de $(0, 0, 1)$ y $(0, 1, 0)$ son ambas iguales a 0, en tanto que la mediana de su suma, $(0, 1, 1)$, es igual a 1. Por lo tanto, no podemos representar este filtro mediante la convolución con un núcleo fijo.
+
+**Ejemplo 4.12 – Sal y pimienta:** Contemos los píxeles saturados de la imagen en grises, que tienen un nivel de gris igual a 0 o 1, y comparemos cómo los tratan un filtro Gaussiano de $\sigma = 1$ píxel y un filtro de mediana de 3 $\times$ 3 píxeles:
+
+```{python}
+# Localizamos los píxeles saturados, que simulan polvo y defectos del sensor.
+defects = (gray == 0) | (gray == 1)
+
+# Suavizamos con un filtro Gaussiano y con un filtro de mediana.
+gray_gaussian = ndi.gaussian_filter(gray, sigma=1)
+gray_smooth = ndi.median_filter(gray, size=3)
+
+# Medimos cuánto se aparta cada resultado de la mediana local en los píxeles defectuosos.
+local_reference = ndi.median_filter(gray, size=5)[defects]
+
+print(f"Píxeles saturados: {defects.sum()} ({defects.mean():.2%} de la imagen)")
+residual_gaussian = np.abs(gray_gaussian[defects] - local_reference).mean()
+residual_median = np.abs(gray_smooth[defects] - local_reference).mean()
+
+print(f"Desvío residual con el filtro Gaussiano: {residual_gaussian:.3f}")
+print(f"Desvío residual con el filtro de mediana: {residual_median:.3f}")
+```
+
+De los $640 \times 960 = 614400$ píxeles de la imagen, 955 se encuentran saturados. Puesto que desconocemos sus intensidades previas a la incorporación del ruido, hemos utilizado como referencia la mediana de una vecindad de $5 \times 5$ píxeles de la misma imagen. Con respecto a dicha referencia, la desviación absoluta media es de 0.078 para el filtro Gaussiano y de 0.005 para el filtro de mediana. Esta comparación favorece a un procedimiento similar al utilizado para construir la referencia. Examinemos también el efecto de ambos filtros en las proximidades de los bordes.
+
+```{python}
+#| label: fig-filtro-mediana
+#| fig-cap: "Un recorte de 60 $\\times$ 60 píxeles, de 30 cm de lado, con píxeles defectuosos. (a) La imagen original. (b) Con un filtro Gaussiano de $\\sigma = 1$ píxel, cada defecto se convierte en una mancha difusa y los bordes de las rocas se ablandan. (c) Con un filtro de mediana de 3 $\\times$ 3 píxeles, los defectos desaparecen y los bordes conservan su nitidez."
+crop_rows = slice(383, 443)
+crop_cols = slice(505, 565)
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=3,
+    figsize=(9, 3.4),
+    layout="constrained",
+)
+
+# Dibujamos el recorte original y sus dos versiones filtradas.
+crop_images = [gray, gray_gaussian, gray_smooth]
+crop_titles = ["(a) Original", "(b) Gaussiano, $\\sigma = 1$", "(c) Mediana de 3 $\\times$ 3"]
+for ax_i, image_i, title_i in zip(axes, crop_images, crop_titles):
+    ax_i.imshow(
+        image_i[crop_rows, crop_cols],
+        cmap="gray",
+        vmin=0,
+        vmax=1,
+        interpolation="nearest",
+    )
+    ax_i.set_title(title_i, loc="left")
+    ax_i.set_axis_off()
+
+plt.show()
+```
+
+En una vecindad de $3 \times 3$ píxeles, la mediana corresponde al quinto valor una vez ordenadas las nueve intensidades. Si sólo el píxel central está saturado en blanco, éste ocupará la última posición y el valor que asignaremos al centro corresponderá a uno de sus vecinos. Por el mismo motivo, una línea clara de un píxel de ancho rodeada de píxeles oscuros podría desaparecer al aplicar el filtro. En los ejemplos siguientes utilizaremos la imagen filtrada `gray_smooth`. ◼︎
+
+El filtro de mediana también se aplica a la imagen en color, con una precaución. Si le pasamos el arreglo de forma `(640, 960, 3)` con `size=3`, la vecindad sería un cubo de 3 $\times$ 3 $\times$ 3 que mezclaría los tres canales. Para filtrar cada canal por separado, el tamaño de la vecindad debe ser 1 en el eje de los canales:
+
+```{python}
+# Filtramos cada canal de la fotografía en color con una mediana de 3 x 3 píxeles.
+muckpile_smooth = ndi.median_filter(muckpile, size=(3, 3, 1))
+
+# Contamos los píxeles completamente blancos o negros antes y después del filtro.
+saturated_before = (muckpile.min(axis=2) == 255).sum() + (muckpile.max(axis=2) == 0).sum()
+white_after = (muckpile_smooth.min(axis=2) == 255).sum()
+black_after = (muckpile_smooth.max(axis=2) == 0).sum()
+saturated_after = white_after + black_after
+
+print(f"Forma y tipo de dato: {muckpile_smooth.shape}, {muckpile_smooth.dtype}")
+print(f"Píxeles saturados en los tres canales antes: {saturated_before}")
+print(f"Píxeles saturados en los tres canales después: {saturated_after}")
+```
+
+El argumento `size=(3, 3, 1)` define una vecindad de 3 filas, 3 columnas y un solo canal. La salida conserva la forma y el tipo de dato `uint8` de la entrada, y los píxeles completamente blancos o negros desaparecen. La fotografía filtrada, `muckpile_smooth`, será la base de la segmentación por color al final de la clase.
+
+### Los núcleos de Sobel
+
+Volvamos a los bordes, ahora en dos dimensiones. En una imagen, la derivada tiene dos componentes: La derivada en la dirección de las columnas, que detecta los bordes verticales, y la derivada en la dirección de las filas, que detecta los horizontales. Juntas forman el **gradiente** de la imagen, un vector que en cada píxel apunta hacia donde la intensidad crece más rápido.
+
+El operador de Sobel aproxima cada componente del gradiente con un núcleo de 3 $\times$ 3 que combina las dos ideas del ejemplo (4.8): Una diferencia central en una dirección y un suavizado en la perpendicular. Para la derivada en la dirección de las columnas, el núcleo es el producto exterior de un suavizado vertical $[1, 2, 1]^{\top}$ y una diferencia horizontal $[-1, 0, 1]$, y para la derivada en la dirección de las filas, el núcleo traspuesto:
+
+::: {.eq-scroll}
+$$
+\mathbf{S}_{x} = \begin{bmatrix} 1 \\ 2 \\ 1 \end{bmatrix} \begin{bmatrix} -1 & 0 & 1 \end{bmatrix} = \begin{bmatrix} -1 & 0 & 1 \\ -2 & 0 & 2 \\ -1 & 0 & 1 \end{bmatrix} \quad ;\quad \mathbf{S}_{y} = \mathbf{S}_{x}^{\top}
+\tag{4.8}
+$$
+:::
+
+Ambos núcleos se aplican como correlación, de modo que la respuesta es positiva donde la intensidad crece hacia la derecha o hacia abajo. El suavizado perpendicular, con más peso en la fila central, hace que el operador sea menos sensible al ruido que una diferencia central pura, por la misma razón que la derivada Gaussiana del ejemplo (4.8). Y, como el núcleo es separable, `ndi.sobel()` lo calcula con dos pasadas unidimensionales.
+
+**Ejemplo 4.13 – Las derivadas de Sobel:** Comprobemos la convención de signos en una imagen pequeña con un borde vertical, de oscuro a claro, y luego calculemos ambas derivadas sobre la imagen en grises filtrada:
+
+```{python}
+# Construimos una imagen pequeña con un borde vertical, de oscuro a claro.
+step_image = np.array(
+    [
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ]
+)
+
+# Aplicamos el operador de Sobel en la dirección de las columnas.
+ndi.sobel(step_image, axis=1)
+```
+
+La respuesta es positiva en las dos columnas que rodean el borde, donde la intensidad crece hacia la derecha, y vale 4 porque los pesos de la columna derecha del núcleo suman $1 + 2 + 1 = 4$. El argumento `axis=1` indica que la derivada se toma a lo largo de las columnas. Aplicamos ahora el operador a la fotografía:
+
+```{python}
+# Calculamos las derivadas de Sobel de la imagen en grises filtrada.
+sobel_columns = ndi.sobel(gray_smooth, axis=1)
+sobel_rows = ndi.sobel(gray_smooth, axis=0)
+
+print(f"Derivada en las columnas: de {sobel_columns.min():.2f} a {sobel_columns.max():.2f}")
+print(f"Derivada en las filas: de {sobel_rows.min():.2f} a {sobel_rows.max():.2f}")
+```
+
+Las derivadas toman valores positivos y negativos, así que las graficamos con una escala de color divergente, centrada en cero. Como la mayoría de los bordes tiene derivadas bastante menores que los extremos, limitamos la escala a $\pm 0.6$ para que se distingan:
+
+```{python}
+#| label: fig-derivadas-sobel
+#| fig-cap: "Las dos componentes del gradiente de Sobel de la fotografía filtrada. (a) La derivada en la dirección de las columnas destaca los bordes verticales: En rojo, donde la intensidad crece hacia la derecha, y en azul, donde decrece. (b) La derivada en la dirección de las filas destaca los bordes horizontales, con el mismo código de colores hacia abajo. Cada roca queda delimitada por un par de bordes de signos opuestos."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.6),
+    layout="constrained",
+)
+
+# Dibujamos ambas derivadas con una escala divergente simétrica.
+sobel_limit = 0.6
+sobel_images = [sobel_columns, sobel_rows]
+sobel_titles = ["(a) Derivada en las columnas", "(b) Derivada en las filas"]
+for ax_i, image_i, title_i in zip(axes, sobel_images, sobel_titles):
+    mappable = ax_i.imshow(
+        image_i,
+        cmap="RdBu_r",
+        vmin=-sobel_limit,
+        vmax=sobel_limit,
+    )
+    ax_i.set_title(title_i, loc="left")
+    ax_i.set_axis_off()
+fig.colorbar(
+    mappable,
+    ax=axes,
+    orientation="horizontal",
+    shrink=0.5,
+    extend="both",
+    label="Derivada [1/píxel]",
+)
+
+plt.show()
+```
+
+Fijémonos en un tramo aproximadamente vertical del contorno de una roca. Si recorremos una fila que atraviesa dicho tramo, la intensidad cambia rápidamente al pasar de un lado al otro del borde. Si recorremos una columna paralela al borde, la variación puede ser bastante menor. Para un borde oblicuo, en general obtendremos contribuciones de ambas derivadas. De allí el interés de calcular la magnitud del gradiente a partir de las dos componentes. ◼︎
+
+## Filtros genéricos
+
+Todos los filtros de la sección anterior aplican una regla fija a la vecindad de cada píxel: Una suma ponderada, en el caso de las convoluciones, o la mediana. Muchas operaciones de imágenes siguen el mismo esquema, recorrer la imagen y reemplazar cada píxel por una función de sus vecinos, pero con una función que no está en el catálogo de `scipy.ndimage`. Para esos casos existe `ndi.generic_filter()`, un filtro que acepta **cualquier función de Python** como regla.
+
+Su funcionamiento es simple. Para cada píxel, `ndi.generic_filter()` reúne los valores de su vecindad en un arreglo unidimensional, llama a la función con ese arreglo y escribe el número que la función devuelve en la posición del píxel. La vecindad se define de dos maneras. Con el argumento `size`, es un rectángulo del tamaño indicado. Con el argumento `footprint`, es una **huella**: Un arreglo Booleano en que los valores `True` marcan qué vecinos participan, lo que permite vecindades en cruz, en anillo o con cualquier otra forma. Los valores llegan a la función en el orden en que aparecen al recorrer la huella fila por fila, igual que al aplanar un arreglo con `ravel()`.
+
+Hay un tercer argumento que usaremos mucho más adelante en esta clase. Con `extra_arguments`, una tupla, `ndi.generic_filter()` pasa objetos adicionales a la función en cada llamada, después del arreglo de valores. Así, la función puede consultar un núcleo, comparar con un umbral o incluso ir acumulando información en un objeto externo mientras recorre la imagen.
+
+**Ejemplo 4.14 – Cómo ve un filtro genérico la vecindad:** Construyamos un arreglo de 4 $\times$ 4 con los números del 0 al 15 y una huella en cruz, con `ndi.generate_binary_structure()`, que incluye el píxel central y sus cuatro vecinos directos:
+
+```{python}
+# Construimos un arreglo pequeño con los números del 0 al 15.
+small_grid = np.arange(16, dtype=float).reshape(4, 4)
+
+# Construimos una huella en cruz: El píxel central y sus cuatro vecinos directos.
+cross_footprint = ndi.generate_binary_structure(2, 1)
+
+print(small_grid)
+print(cross_footprint)
+```
+
+El primer argumento de `ndi.generate_binary_structure()` es el número de dimensiones, y el segundo, la conectividad: Con 1 sólo se incluyen los vecinos que comparten un lado, y con 2 también los que comparten una esquina. Para ver qué recibe la función en cada píxel, escribamos una que guarde una copia de los valores en una lista externa, pasada con `extra_arguments`, y que devuelva su máximo:
+
+```{python}
+# Definimos una función que registra los valores de cada vecindad y devuelve su máximo.
+def record_neighborhood(values, records):
+    records.append(values.copy())
+    return values.max()
+```
+
+La función recibe el arreglo de valores y la lista, y devuelve un número, como exige `ndi.generic_filter()`. La aplicamos con la huella en cruz y completamos los bordes con el valor $-1$, para reconocerlos:
+
+```{python}
+# Aplicamos el filtro genérico y registramos las vecindades.
+neighborhoods = []
+cross_maximum = ndi.generic_filter(
+    small_grid,
+    record_neighborhood,
+    footprint=cross_footprint,
+    mode="constant",
+    cval=-1,
+    extra_arguments=(neighborhoods,),
+)
+
+print(cross_maximum)
+print(f"Llamadas a la función: {len(neighborhoods)}")
+print(f"Vecindad del píxel (0, 0): {neighborhoods[0]}")
+print(f"Vecindad del píxel (1, 1): {neighborhoods[5]}")
+```
+
+La función se llamó 16 veces, una por píxel, recorriendo la imagen fila por fila. La vecindad del píxel (1, 1), que vale 5, son los valores 1, 4, 5, 6 y 9: El vecino de arriba, el de la izquierda, el propio píxel, el de la derecha y el de abajo, en el orden de la huella. La del píxel (0, 0) incluye dos valores $-1$, porque sus vecinos de arriba y de la izquierda caen fuera de la imagen. El resultado es el máximo de cada vecindad en cruz, una operación que en morfología matemática se conoce como **dilatación**. ◼︎
+
+La flexibilidad tiene un costo. Un filtro especializado de `scipy.ndimage` recorre la imagen en código compilado, mientras que `ndi.generic_filter()` llama a una función de Python por cada píxel, y cada llamada cuesta mucho más que la operación que hace.
+
+**Ejemplo 4.15 – El costo de la flexibilidad:** Calculemos el máximo de las vecindades de 3 $\times$ 3 de la imagen en grises con `ndi.generic_filter()` y con la función especializada `ndi.maximum_filter()`:
+
+```{python}
+# Comparamos el filtro genérico con el filtro especializado de máximo.
+time_generic = best_time_ms(lambda: ndi.generic_filter(
+    gray,
+    np.max,
+    size=3,
+))
+time_maximum = best_time_ms(lambda: ndi.maximum_filter(gray, size=3))
+equal_results = np.array_equal(
+    ndi.generic_filter(gray, np.max, size=3),
+    ndi.maximum_filter(gray, size=3),
+)
+
+print(f"Filtro genérico: {time_generic:.0f} ms")
+print(f"Filtro especializado: {time_maximum:.1f} ms")
+print(f"Resultados idénticos: {equal_results}")
+```
+
+Para obtener el máximo de cada vecindad hemos llamado a `np.max()` $640 \times 960 = 614400$ veces mediante `ndi.generic_filter()`. Con `ndi.maximum_filter()` efectuamos una sola llamada desde Python y el recorrido de las vecindades se realiza en código compilado. En este caso podemos verificar la igualdad de ambos arreglos elemento a elemento y utilizar los tiempos medidos para cuantificar el costo de efectuar una llamada a Python por píxel. ◼︎
+
+::: {.callout-note}
+## Filtros genéricos más rápidos
+Cuando un filtro genérico resulta indispensable y la imagen es grande, hay dos caminos para acelerarlo. El primero es escribir la operación con arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>, por ejemplo combinando filtros especializados, como haremos con el juego de la vida. El segundo es compilar la función con <strong><font color='darkmagenta'>Numba</font></strong>, que presentamos en la [Parte III de manipulación de series](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/manipulacion-de-series-parte-iii/), y entregarla a `ndi.generic_filter()` como un objeto `LowLevelCallable` de <strong><font color='darkmagenta'>Scipy</font></strong>, que el filtro llama sin pasar por el intérprete de Python.
+:::
+
+### El juego de la vida de Conway
+
+En 1970, el matemático John Conway inventó un juego sin jugadores que el divulgador Martin Gardner popularizó ese mismo año en su columna de *Scientific American* (Gardner, 1970). El juego ocurre en una grilla de celdas, cada una viva o muerta, y avanza por generaciones. En cada generación, el estado de cada celda depende sólo de su estado actual y del número de vecinas vivas entre las ocho que la rodean, según dos reglas:
+
+- **Supervivencia:** Una celda viva sigue viva si tiene dos o tres vecinas vivas. Con menos muere por aislamiento, y con más, por sobrepoblación.
+- **Nacimiento:** Una celda muerta nace si tiene exactamente tres vecinas vivas.
+
+Si $s_{ij} \in \{0, 1\}$ es el estado de la celda de la fila $i$ y la columna $j$, y $N_{ij}$ el número de sus vecinas vivas, el estado en la generación siguiente es:
+
+::: {.eq-scroll}
+$$
+s_{ij}^{\text{nuevo}} = \mathbf{1}\left\{N_{ij} = 3\right\} + \mathbf{1}\left\{s_{ij} = 1\right\}\, \mathbf{1}\left\{N_{ij} = 2\right\}
+\tag{4.9}
+$$
+:::
+
+donde $\mathbf{1}\{\cdot\}$ es la función indicatriz, que vale 1 si la condición se cumple y 0 si no. Los dos términos nunca valen 1 a la vez, así que el resultado es siempre 0 o 1.
+
+El juego de la vida es el ejemplo más famoso de un **autómata celular**: Un sistema en que una regla local, aplicada a todas las celdas a la vez, produce comportamientos globales sorprendentes. A partir de reglas tan simples aparecen estructuras estables, otras que oscilan y otras que se desplazan por la grilla. Y desde el punto de vista de esta clase, una generación del juego es exactamente un filtro genérico: Cada celda se reemplaza por una función de su vecindad de 3 $\times$ 3.
+
+**Ejemplo 4.16 – Un planeador:** Escribamos la regla de la ecuación (4.9) como una función para `ndi.generic_filter()`. En una vecindad de 3 $\times$ 3, aplanada fila por fila, la celda central es el quinto valor, de índice 4, y las vecinas vivas son la suma de los nueve valores menos la central:
+
+```{python}
+# Definimos la regla del juego de la vida para una vecindad de 3 x 3 aplanada.
+def life_rule(values):
+    center = values[4]
+    alive_neighbors = values.sum() - center
+    return float(alive_neighbors == 3 or (center == 1 and alive_neighbors == 2))
+```
+
+La función devuelve 1.0 o 0.0 según la ecuación (4.9). Ahora construyamos un tablero de 8 $\times$ 8 con un **planeador**, la estructura más simple que se desplaza, y hagámoslo avanzar ocho generaciones. Usamos el modo de borde `"wrap"`, de modo que el tablero se cierra sobre sí mismo como un toro: Lo que sale por un lado entra por el opuesto:
+
+```{python}
+# Construimos un tablero de 8 x 8 con un planeador en la esquina superior izquierda.
+glider_board = np.zeros((8, 8))
+glider_board[0, 1] = 1
+glider_board[1, 2] = 1
+glider_board[2, 0:3] = 1
+
+# Avanzamos ocho generaciones y guardamos cada una.
+glider_history = [glider_board]
+for _ in range(8):
+    glider_history.append(
+        ndi.generic_filter(
+            glider_history[-1],
+            life_rule,
+            size=3,
+            mode="wrap",
+        )
+    )
+
+print(f"Celdas vivas en cada generación: {[int(board_i.sum()) for board_i in glider_history]}")
+```
+
+El planeador conserva sus cinco celdas vivas en todas las generaciones. Graficamos las primeras cinco generaciones y la octava:
+
+```{python}
+#| label: fig-planeador
+#| fig-cap: "Seis generaciones de un planeador en un tablero de 8 $\\times$ 8. La forma cambia de una generación a la siguiente, pero cada cuatro generaciones se repite desplazada una celda hacia abajo y una hacia la derecha. La línea punteada marca la posición inicial."
+shown_generations = [0, 1, 2, 3, 4, 8]
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=len(shown_generations),
+    figsize=(9, 2.2),
+    layout="constrained",
+)
+
+# Dibujamos cada generación con la posición inicial del planeador como referencia.
+for ax_i, generation_i in zip(axes, shown_generations):
+    ax_i.imshow(
+        glider_history[generation_i],
+        cmap="gray_r",
+        vmin=0,
+        vmax=1.6,
+    )
+    ax_i.add_patch(
+        patches.Rectangle(
+            (-0.5, -0.5),
+            3,
+            3,
+            fill=False,
+            edgecolor=okabe_ito[1],
+            linestyle=":",
+            linewidth=1.4,
+        )
+    )
+    ax_i.set_xticks(np.arange(-0.5, 8, 1), minor=True)
+    ax_i.set_yticks(np.arange(-0.5, 8, 1), minor=True)
+    ax_i.grid(which="minor", color="0.8", linewidth=0.5)
+    ax_i.tick_params(
+        which="both",
+        length=0,
+        labelbottom=False,
+        labelleft=False,
+    )
+    ax_i.set_title(f"Gen. {generation_i}", loc="left")
+
+plt.show()
+```
+
+Si comparásemos únicamente el número de celdas vivas en las nueve configuraciones que hemos almacenado, concluiríamos que la población se ha mantenido constante e igual a 5. Comparemos ahora las posiciones de dichas celdas en las generaciones 0, 4 y 8. Cada cuatro generaciones recuperamos la disposición inicial desplazada una fila hacia abajo y una columna hacia la derecha. A este patrón se le denomina planeador. ◼︎
+
+El planeador cabe en un tablero de 64 celdas, pero el juego se vuelve interesante en tableros grandes, y ahí el costo de `ndi.generic_filter()` pesa. La ecuación (4.9) sugiere una alternativa: El número de vecinas vivas $N_{ij}$ es una suma ponderada de la vecindad, con peso 1 para las ocho vecinas y 0 para la celda central, es decir, una convolución.
+
+**Ejemplo 4.17 – Un tablero aleatorio y la convolución:** Escribamos una generación del juego con `ndi.convolve()`, contando las vecinas con un núcleo de 3 $\times$ 3 de unos con un cero al centro, y apliquemos después la ecuación (4.9) con operaciones Booleanas sobre arreglos:
+
+```{python}
+# Definimos una generación del juego con una convolución y operaciones Booleanas.
+def life_step(board):
+    neighbor_kernel = np.ones((3, 3))
+    neighbor_kernel[1, 1] = 0
+    alive_neighbors = ndi.convolve(board, neighbor_kernel, mode="wrap")
+    born = alive_neighbors == 3
+    survives = (board == 1) & (alive_neighbors == 2)
+    return (born | survives).astype(float)
+```
+
+La función `life_step()` recibe un tablero y devuelve el de la generación siguiente, sin ningún ciclo explícito. Creamos un tablero aleatorio de 64 $\times$ 64 celdas, con un 30% de celdas vivas, y comparamos ambas implementaciones durante diez generaciones:
+
+```{python}
+# Creamos un tablero aleatorio con un 30% de celdas vivas.
+random_board = (rng.uniform(size=(64, 64)) < 0.3).astype(float)
+
+# Avanzamos diez generaciones con cada implementación.
+board_generic = random_board.copy()
+board_convolution = random_board.copy()
+for _ in range(10):
+    board_generic = ndi.generic_filter(
+        board_generic,
+        life_rule,
+        size=3,
+        mode="wrap",
+    )
+    board_convolution = life_step(board_convolution)
+
+# Medimos el tiempo de una generación con cada implementación.
+time_generic_life = best_time_ms(
+    lambda: ndi.generic_filter(
+        random_board,
+        life_rule,
+        size=3,
+        mode="wrap",
+    )
+)
+time_convolution_life = best_time_ms(lambda: life_step(random_board))
+
+same_boards = np.array_equal(board_generic, board_convolution)
+print(f"Tableros idénticos tras diez generaciones: {same_boards}")
+print(f"Una generación con el filtro genérico: {time_generic_life:.2f} ms")
+print(f"Una generación con la convolución: {time_convolution_life:.3f} ms")
+```
+
+Al cabo de diez generaciones obtenemos el mismo tablero mediante ambos procedimientos. Observemos que para calcular el número de vecinas vivas hemos asignado un peso nulo a la celda central del núcleo. Su estado interviene posteriormente al evaluar la condición de supervivencia. Utilicemos la versión basada en la convolución para estudiar la evolución de la población durante 300 generaciones en un tablero de $200 \times 200$ celdas.
+
+```{python}
+# Creamos un tablero aleatorio de 200 x 200 con un 30% de celdas vivas.
+large_board = (rng.uniform(size=(200, 200)) < 0.3).astype(float)
+large_history = [large_board]
+
+# Avanzamos 300 generaciones con la implementación por convolución.
+for _ in range(300):
+    large_history.append(life_step(large_history[-1]))
+
+# Registramos la población de cada generación.
+population = np.array([board_i.sum() for board_i in large_history])
+
+print(f"Población inicial: {population[0]:.0f} celdas")
+print(f"Proporción de celdas vivas en la primera generación: {population[1] / large_board.size:.3f}")
+print(f"Población en la generación 300: {population[-1]:.0f} celdas")
+```
+
+Tras 300 generaciones sobrevive cerca de un quinto de la población inicial. Veamos cómo evoluciona el tablero:
+
+```{python}
+#| label: fig-juego-de-la-vida
+#| fig-cap: "El juego de la vida en un tablero aleatorio de 200 $\\times$ 200 celdas. (a) La generación 0, con un 30% de celdas vivas repartidas al azar. (b) La generación 300, en que el tablero se ha organizado en estructuras estables, osciladores y algunas zonas todavía activas. (c) La población de cada generación: Sube en la primera generación, por una ola de nacimientos, cae rápidamente durante las primeras cien generaciones y luego decrece lentamente."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=3,
+    figsize=(9, 3.2),
+    width_ratios=[1, 1, 1.4],
+    layout="constrained",
+)
+
+# Dibujamos el tablero inicial y el final.
+axes[0].imshow(large_history[0], cmap="gray_r", interpolation="nearest")
+axes[0].set_title("(a) Generación 0", loc="left")
+axes[1].imshow(large_history[-1], cmap="gray_r", interpolation="nearest")
+axes[1].set_title("(b) Generación 300", loc="left")
+for ax_i in axes[:2]:
+    ax_i.set_axis_off()
+
+# Dibujamos la evolución de la población.
+axes[2].plot(population, color=okabe_ito[0])
+axes[2].set_xlabel("Generación")
+axes[2].set_ylabel("Celdas vivas")
+axes[2].set_title("(c) Población", loc="left")
+
+plt.show()
+```
+
+Inicialmente tenemos 11968 celdas vivas de un total de 40000. A fin de entender el incremento de la población en la primera generación, consideremos una celda cualquiera del tablero inicial. Si cada celda está viva con probabilidad $p = 0.3$, independientemente de las demás, el número $X$ de vecinas vivas tiene distribución binomial de parámetros 8 y $p$. La celda estará viva en la generación siguiente si $X = 3$ o bien si estaba viva y $X = 2$. Por lo tanto, la probabilidad de que esté viva será $\Pr(X = 3) + p\Pr(X = 2) \approx 0.343$. En la simulación obtuvimos una proporción de 0.340.
+
+¿Podríamos repetir este cálculo reemplazando $p$ por la proporción de celdas vivas obtenida en cada generación? Dos celdas contiguas comparten varias de sus vecinas y sus nuevos estados dependen en parte de las mismas observaciones. A contar de la primera actualización hemos perdido la independencia que utilizamos para obtener la distribución binomial. En la generación 300 quedan 2589 celdas vivas en el tablero simulado. ◼︎
+
+### La magnitud del gradiente de Sobel
+
+Volvamos a la fotografía. Las dos derivadas de Sobel del ejemplo (4.13) son las componentes del gradiente, y su **magnitud** mide qué tan rápido cambia la intensidad en cada píxel, en cualquier dirección:
+
+::: {.eq-scroll}
+$$
+\left\| \nabla f \right\|_{ij} \approx \sqrt{\left(\mathbf{S}_{x} \star f\right)_{ij}^{2} + \left(\mathbf{S}_{y} \star f\right)_{ij}^{2}}
+\tag{4.10}
+$$
+:::
+
+donde $\star$ es la correlación de la ecuación (4.5), extendida a dos dimensiones. La magnitud es alta en los bordes, sin importar su orientación ni si la intensidad sube o baja al cruzarlos, y baja en las zonas homogéneas. No es una convolución, porque eleva al cuadrado y saca raíz, pero sí es una función de la vecindad de 3 $\times$ 3 de cada píxel: Un filtro genérico.
+
+**Ejemplo 4.18 – Sobel con un filtro genérico:** Escribamos la ecuación (4.10) como función para `ndi.generic_filter()`. Si aplanamos los núcleos de Sobel fila por fila, en el mismo orden en que llegan los valores de la vecindad, cada correlación es un producto punto, y los núcleos se pasan con `extra_arguments`:
+
+```{python}
+# Definimos los núcleos de Sobel de la ecuación (4.8).
+sobel_x = np.array(
+    [
+        [-1, 0, 1],
+        [-2, 0, 2],
+        [-1, 0, 1],
+    ],
+    dtype=float,
+)
+sobel_y = sobel_x.T
+```
+
+El núcleo `sobel_y` es el traspuesto de `sobel_x`, como en la ecuación (4.8). La función recibe la vecindad aplanada y los dos núcleos aplanados, y devuelve la magnitud de la ecuación (4.10):
+
+```{python}
+# Definimos la magnitud del gradiente para una vecindad de 3 x 3 aplanada.
+def sobel_magnitude(values, kernel_x, kernel_y):
+    return np.hypot(values @ kernel_x, values @ kernel_y)
+```
+
+La función `np.hypot()` calcula $\sqrt{a^{2} + b^{2}}$ evitando desbordes numéricos. Aplicamos la función a la imagen filtrada y comparamos el resultado con la versión vectorizada, que combina las dos derivadas de `ndi.sobel()`:
+
+```{python}
+# Calculamos la magnitud del gradiente con el filtro genérico.
+def generic_gradient():
+    return ndi.generic_filter(
+        gray_smooth,
+        sobel_magnitude,
+        size=3,
+        extra_arguments=(sobel_x.ravel(), sobel_y.ravel()),
+    )
+
+
+gradient_generic = generic_gradient()
+time_generic_sobel = best_time_ms(generic_gradient)
+
+# Calculamos la misma magnitud con las derivadas vectorizadas.
+gradient_magnitude = np.hypot(ndi.sobel(gray_smooth, axis=1), ndi.sobel(gray_smooth, axis=0))
+time_vectorized_sobel = best_time_ms(
+    lambda: np.hypot(ndi.sobel(gray_smooth, axis=1), ndi.sobel(gray_smooth, axis=0))
+)
+
+print(f"Mayor diferencia: {np.abs(gradient_generic - gradient_magnitude).max():.1e}")
+print(f"Filtro genérico: {time_generic_sobel:.0f} ms")
+print(f"Derivadas vectorizadas: {time_vectorized_sobel:.1f} ms")
+```
+
+En la implementación mediante `ndi.generic_filter()` hemos calculado dos productos punto de nueve elementos por cada uno de los 614400 píxeles. En la segunda implementación hemos aplicado por separado los operadores de Sobel a la imagen completa y combinado ambos arreglos mediante `np.hypot()`. La diferencia máxima entre las magnitudes obtenidas por ambos procedimientos es del orden del error de redondeo. Podemos utilizar, por lo tanto, la primera implementación para comprobar la segunda antes de comparar sus tiempos de ejecución.
+
+Aprovechemos ahora el hecho de que hemos utilizado una imagen sintética. Mediante el mapa de etiquetas podemos distinguir los píxeles interiores de cada fragmento de aquellos ubicados en su contorno y comparar las distribuciones de la magnitud del gradiente en ambos grupos.
+
+```{python}
+# Leemos el mapa de etiquetas verdadero: 0 es material fino, y cada fragmento tiene su número.
+truth = io.imread("datasets/blasted_muckpile_labels.png")
+
+print(f"Forma y tipo de dato: {truth.shape}, {truth.dtype}")
+print(f"Fragmentos: {np.unique(truth[truth > 0]).size}")
+print(f"Fracción del área cubierta por material fino: {(truth == 0).mean():.1%}")
+```
+
+A cada uno de los 158 fragmentos le corresponde una etiqueta entera positiva. Los píxeles con etiqueta 0 representan aproximadamente el 21% del área de la imagen. A fin de identificar los bordes, calculemos el mínimo y el máximo de las etiquetas en una vecindad de $3 \times 3$ píxeles. Si ambos valores difieren y el mínimo es 0, la vecindad contiene tanto material fino como roca. Si ambos difieren y el mínimo es positivo, tendremos al menos dos fragmentos en contacto. Incluyamos en la tabla la proporción de píxeles de cada grupo cuya magnitud del gradiente excede de 0.3.
+
+```{python}
+# Calculamos la menor y la mayor etiqueta en la vecindad de 3 x 3 de cada píxel.
+label_min = ndi.minimum_filter(truth, size=3)
+label_max = ndi.maximum_filter(truth, size=3)
+
+# Clasificamos los píxeles según el tipo de borde.
+is_edge = label_min != label_max
+edge_classes = {
+    "Interior de las rocas": (~is_edge) & (truth > 0),
+    "Borde entre roca y finos": is_edge & (label_min == 0),
+    "Borde entre dos rocas": is_edge & (label_min > 0),
+}
+
+# Resumimos la magnitud del gradiente en cada clase de píxel.
+pd.DataFrame(
+    {
+        "Píxeles": {name_i: mask_i.sum() for name_i, mask_i in edge_classes.items()},
+        "Magnitud media": {
+            name_i: gradient_magnitude[mask_i].mean()
+            for name_i, mask_i in edge_classes.items()
+        },
+        "Magnitud mediana": {
+            name_i: np.median(gradient_magnitude[mask_i])
+            for name_i, mask_i in edge_classes.items()
+        },
+        "Fracción sobre 0.3": {
+            name_i: (gradient_magnitude[mask_i] > 0.3).mean()
+            for name_i, mask_i in edge_classes.items()
+        },
+    }
+).round(3)
+```
+
+En el interior de los fragmentos obtenemos una magnitud media del gradiente de 0.050. En los bordes entre roca y material fino ésta aumenta a 0.663 y en los contactos entre fragmentos, a 0.297. Fijémonos en la última columna de la tabla. Si utilizásemos 0.3 como umbral, la fracción del primer grupo que excede dicho valor correspondería a los píxeles interiores que erróneamente identificaríamos como bordes. En nuestro caso, el 1.1% de los píxeles interiores supera este umbral. Identificaríamos el 90.2% de los píxeles de borde entre roca y material fino y sólo el 40.7% de los 6331 píxeles de contacto entre fragmentos.
+
+A fin de localizar estos últimos píxeles, seleccionemos un detalle de $1 \times 1$ m y superpongamos al gráfico los contactos identificados en el mapa de etiquetas. Para ello utilizaremos un arreglo RGBA cuyo cuarto canal, correspondiente a la opacidad, vale 1 en los píxeles de contacto y 0 en los restantes.
+
+```{python}
+# Definimos un detalle de 1 m x 1 m con muchas rocas en contacto.
+detail_rows = slice(140, 340)
+detail_cols = slice(123, 323)
+
+# Construimos una capa RGBA, transparente salvo en los bordes de contacto verdaderos.
+contact_edges = edge_classes["Borde entre dos rocas"][detail_rows, detail_cols]
+contact_overlay = np.zeros((*contact_edges.shape, 4))
+contact_overlay[contact_edges] = [0.34, 0.71, 0.91, 1.0]
+```
+
+La capa tiene forma `(200, 200, 4)`: Los tres primeros canales dan el color celeste de la paleta de Okabe e Ito, y el cuarto hace transparente todo lo que no es un borde de contacto. Al dibujarla sobre la magnitud del gradiente, sólo se verán esos bordes:
+
+```{python}
+#| label: fig-magnitud-gradiente
+#| fig-cap: "La magnitud del gradiente de Sobel de la fotografía filtrada. (a) La imagen completa: Los contornos de las rocas contra el material fino aparecen como líneas brillantes y continuas. El recuadro marca un detalle de 1 m $\\times$ 1 m con muchas rocas en contacto. (b) La magnitud del gradiente en ese detalle. (c) El mismo detalle, con los bordes verdaderos entre rocas en contacto superpuestos en celeste: Varios de ellos apenas se distinguen en el panel (b)."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=3,
+    figsize=(9, 3.0),
+    width_ratios=[1.5, 1, 1],
+    layout="constrained",
+)
+
+# Dibujamos la magnitud del gradiente de la imagen completa y marcamos el detalle.
+mappable = axes[0].imshow(
+    gradient_magnitude,
+    cmap="magma",
+    vmin=0,
+    vmax=1,
+)
+axes[0].add_patch(
+    patches.Rectangle(
+        (detail_cols.start, detail_rows.start),
+        200,
+        200,
+        fill=False,
+        edgecolor=okabe_ito[4],
+        linewidth=1.6,
+    )
+)
+axes[0].set_title("(a) Imagen completa", loc="left")
+
+# Dibujamos el detalle sin y con los bordes de contacto verdaderos.
+axes[1].imshow(
+    gradient_magnitude[detail_rows, detail_cols],
+    cmap="magma",
+    vmin=0,
+    vmax=1,
+)
+axes[1].set_title("(b) Detalle", loc="left")
+axes[2].imshow(
+    gradient_magnitude[detail_rows, detail_cols],
+    cmap="magma",
+    vmin=0,
+    vmax=1,
+)
+axes[2].imshow(contact_overlay)
+axes[2].set_title("(c) Bordes de contacto", loc="left")
+for ax_i in axes:
+    ax_i.set_axis_off()
+fig.colorbar(
+    mappable,
+    ax=axes,
+    orientation="horizontal",
+    shrink=0.5,
+    extend="max",
+    label="Magnitud del gradiente [1/píxel]",
+)
+
+plt.show()
+```
+
+En el detalle podemos observar que algunos de los contactos identificados mediante el mapa de etiquetas atraviesan sectores en que la magnitud del gradiente es pequeña. Si dos caras de rocas contiguas tienen niveles de gris similares, una diferencia en la proporción de rojo, verde y azul podría ayudarnos a distinguirlas. Aprovechemos entonces los tres canales de la imagen y comparemos el color medio a uno y otro lado de cada contacto. Para efectuar esta comparación requeriremos identificar previamente las regiones vecinas. ◼︎
+
+## Grafos y regiones
+
+Hasta ahora hemos tratado la imagen como una grilla de píxeles, y cada filtro miró sólo una vecindad pequeña. Para separar las rocas necesitamos razonar a otra escala: Agrupar píxeles en regiones, describir cada región por su contenido y decidir cuáles regiones vecinas pertenecen a la misma roca. La estructura natural para ese razonamiento es un grafo.
+
+Recordemos lo esencial de la [introducción a la teoría de grafos](/apuntes/grafos-e-informacion/teoria-de-grafos/). Según la definición (1.1) de ese apunte, un **grafo** es un par $G = (V, E)$, donde $V$ es un conjunto de **vértices**, o nodos, y $E$ un conjunto de **aristas**, cada una de las cuales une dos vértices. Dos vértices unidos por una arista son **adyacentes**, y una **componente conexa** es un conjunto maximal de vértices en que cualquier par está unido por un camino de aristas. En el apunte de [optimización de redes computacionales](/apuntes/grafos-e-informacion/optimizacion-de-grafos/) usamos <strong><font color='darkmagenta'>NetworkX</font></strong> para construir y recorrer grafos: Un grafo no dirigido se crea con `nx.Graph()`, se le agregan nodos y aristas con `add_node()` y `add_edge()`, y cada nodo o arista puede guardar atributos en un diccionario. Esos atributos serán clave en esta sección, porque cada nodo guardará el color medio de una región, y cada arista, la diferencia de color entre dos regiones.
+
+### La imagen como grafo
+
+La forma más directa de ver una imagen como grafo es asignar un vértice a cada píxel y unir con una arista los píxeles que comparten un lado. El resultado es un **grafo de grilla**, en que cada píxel interior tiene cuatro vecinos, igual que en la huella en cruz del ejemplo (4.14). Si en lugar de todos los píxeles conservamos sólo los de una imagen binaria, las componentes conexas del grafo son exactamente las manchas de la imagen: Los grupos de píxeles `True` que se tocan.
+
+**Ejemplo 4.19 – Componentes conexas de una imagen binaria:** Construyamos una imagen binaria de 6 $\times$ 6 con tres manchas y calculemos sus componentes conexas de dos maneras: Con un grafo de grilla de <strong><font color='darkmagenta'>NetworkX</font></strong>, al que le quitamos los nodos de los píxeles `False`, y con la función `ndi.label()` de `scipy.ndimage`:
+
+```{python}
+# Construimos una imagen binaria pequeña con tres manchas.
+binary_image = np.array(
+    [
+        [1, 1, 0, 0, 0, 0],
+        [1, 1, 0, 0, 1, 0],
+        [0, 0, 0, 1, 1, 0],
+        [0, 0, 0, 0, 1, 0],
+        [1, 0, 0, 0, 0, 0],
+        [1, 1, 1, 0, 0, 0],
+    ],
+    dtype=bool,
+)
+
+# Construimos el grafo de grilla de 6 x 6 y conservamos sólo los píxeles verdaderos.
+grid_graph = nx.grid_2d_graph(*binary_image.shape)
+grid_graph.remove_nodes_from([node_i for node_i in list(grid_graph) if not binary_image[node_i]])
+
+# Calculamos las componentes conexas con NetworkX y con scipy.ndimage.
+graph_components = list(nx.connected_components(grid_graph))
+label_image, label_count = ndi.label(binary_image)
+
+print(f"Nodos y aristas del grafo: {grid_graph.number_of_nodes()} y {grid_graph.number_of_edges()}")
+print(f"Componentes según NetworkX: {len(graph_components)}")
+print(f"Componentes según ndi.label(): {label_count}")
+print(label_image)
+```
+
+La función `nx.grid_2d_graph()` crea un grafo cuyos nodos son las tuplas `(fila, columna)`, de modo que cada nodo puede usarse directamente como índice de la imagen. Al quitar los nodos de los píxeles `False` quedan 12 nodos, y las dos formas de calcular las componentes coinciden en tres. La función `ndi.label()` entrega además una **imagen de etiquetas**: Un arreglo del mismo tamaño en que cada píxel lleva el número de su componente, y el fondo, el 0. Para dibujar el grafo, ubicamos cada nodo en la posición de su píxel, con la columna como abscisa y la fila como ordenada, y le asignamos el color de su componente:
+
+```{python}
+# Ubicamos cada nodo en la posición de su píxel, como columna y fila.
+node_positions = {node_i: (node_i[1], node_i[0]) for node_i in grid_graph}
+
+# Asignamos a cada nodo el color de la componente a la que pertenece.
+node_component = {
+    node_j: i
+    for i, component_i in enumerate(graph_components)
+    for node_j in component_i
+}
+node_colors = [okabe_ito[node_component[node_i]] for node_i in grid_graph]
+```
+
+Graficamos la imagen y su grafo:
+
+```{python}
+#| label: fig-grafo-grilla
+#| fig-cap: "Una imagen binaria y su grafo de píxeles. (a) La imagen de 6 $\\times$ 6, con tres manchas de píxeles verdaderos. (b) El grafo: Cada nodo es un píxel verdadero, ubicado en su posición, y cada arista une dos píxeles que comparten un lado. Las tres componentes conexas, coloreadas por separado, son las tres manchas de la imagen."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    layout="constrained",
+)
+
+# Dibujamos la imagen binaria.
+axes[0].imshow(
+    binary_image,
+    cmap="gray_r",
+    vmin=0,
+    vmax=1.6,
+)
+axes[0].set_title("(a) Imagen binaria", loc="left")
+
+# Dibujamos el grafo con cada nodo en la posición de su píxel y un color por componente.
+nx.draw_networkx(
+    grid_graph,
+    pos=node_positions,
+    ax=axes[1],
+    node_color=node_colors,
+    node_size=260,
+    with_labels=False,
+    width=1.6,
+)
+axes[1].set_xlim(-0.5, 5.5)
+axes[1].set_ylim(5.5, -0.5)
+axes[1].set_aspect("equal")
+axes[1].set_title("(b) Grafo de píxeles", loc="left")
+for ax_i in axes:
+    ax_i.tick_params(
+        which="both",
+        length=0,
+        labelbottom=False,
+        labelleft=False,
+    )
+
+plt.show()
+```
+
+Hemos obtenido tres componentes conexas en ambos casos. Al construir el grafo hemos utilizado un nodo por cada uno de los 12 píxeles seleccionados y una arista por cada par de píxeles que comparten un lado. Al utilizar `ndi.label()` hemos utilizado la huella en cruz que se aplica por omisión en dos dimensiones. Si admitiésemos también el contacto por un vértice, tendríamos que modificar tanto la construcción del grafo como la huella utilizada para etiquetar la imagen. ◼︎
+
+### La máscara de las rocas
+
+En el histograma de la figura @fig-histograma-grises hemos observado dos máximos al analizar los niveles de gris. Estudiemos ahora la distribución de la luminosidad $L^{\ast}$ que obtenemos al transformar la imagen RGB filtrada al espacio CIELAB. Clasificaremos como roca los píxeles cuya luminosidad exceda un cierto **umbral** y como material fino los restantes.
+
+Para seleccionar el umbral $t$ utilizaremos inicialmente el **método de Otsu** (Otsu, 1979). Si $\omega_{0}(t)$ y $\omega_{1}(t)$ son las fracciones de píxeles bajo y sobre el umbral, y $\mu_{0}(t)$ y $\mu_{1}(t)$ sus medias, el método maximiza la **varianza entre clases**:
+
+::: {.eq-scroll}
+$$
+\sigma_{B}^{2}(t) = \omega_{0}(t)\, \omega_{1}(t) \left[\mu_{0}(t) - \mu_{1}(t)\right]^{2}
+\tag{4.11}
+$$
+:::
+
+que mide qué tan separadas están las medias de las dos clases, ponderadas por su tamaño. El método de Otsu funciona muy bien cuando las dos clases tienen tamaños parecidos, pero tiende a fallar cuando una es mucho más pequeña que la otra, porque el factor $\omega_{0}\,\omega_{1}$ empuja el umbral hacia el centro de la clase grande. Una alternativa es el **método del mínimo** (Prewitt y Mendelsohn, 1966), que suaviza el histograma repetidamente hasta que queda con exactamente dos máximos y elige como umbral el mínimo entre ellos. Es una traducción directa de la intuición de buscar el valle entre los dos modos.
+
+**Ejemplo 4.20 – Otsu versus el mínimo del histograma:** Convirtamos la fotografía filtrada a CIELAB, calculemos ambos umbrales sobre el canal $L^{\ast}$ con las funciones `filters.threshold_otsu()` y `filters.threshold_minimum()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong>, y midamos qué fracción de los píxeles de roca y de finos clasifica bien cada uno, usando el mapa de etiquetas verdadero:
+
+```{python}
+# Convertimos la fotografía filtrada al espacio CIELAB y extraemos la luminosidad.
+muckpile_lab = color.rgb2lab(muckpile_smooth)
+lightness = muckpile_lab[..., 0]
+
+# Calculamos los umbrales de Otsu y del mínimo del histograma.
+thresholds = {
+    "Otsu": filters.threshold_otsu(lightness),
+    "Mínimo": filters.threshold_minimum(lightness),
+}
+
+# Medimos qué fracción de cada clase verdadera queda bien clasificada con cada umbral.
+true_rock = truth > 0
+pd.DataFrame(
+    {
+        "Umbral": thresholds,
+        "Roca reconocida": {
+            name_i: (lightness > t_i)[true_rock].mean()
+            for name_i, t_i in thresholds.items()
+        },
+        "Finos reconocidos": {
+            name_i: (lightness <= t_i)[~true_rock].mean()
+            for name_i, t_i in thresholds.items()
+        },
+    }
+).round(3)
+```
+
+Para interpretar la tabla, consideremos separadamente los píxeles de cada clase. De cada 1000 píxeles de roca, con el umbral de Otsu clasificaríamos aproximadamente 157 como material fino y con el mínimo del histograma, sólo 9. De cada 1000 píxeles de material fino, con este último umbral clasificaríamos aproximadamente 8 como roca. Examinemos la ubicación de ambos umbrales en el histograma de $L^{*}$ y las máscaras que obtenemos al aplicarlos.
+
+```{python}
+#| label: fig-umbrales-luminosidad
+#| fig-cap: "La elección del umbral de luminosidad. (a) El histograma del canal $L^{\\ast}$ de la fotografía filtrada, con el umbral de Otsu y el del mínimo del histograma. (b) La máscara de Otsu: Las caras sombreadas de varias rocas quedan clasificadas como finos y las rocas aparecen recortadas. (c) La máscara del mínimo, que conserva las rocas completas."
+fig, axes = plt.subplot_mosaic(
+    [["hist", "hist"], ["otsu", "minimum"]],
+    figsize=(9, 6.4),
+    height_ratios=[1, 1.5],
+    layout="constrained",
+)
+
+# Dibujamos el histograma de la luminosidad con ambos umbrales.
+axes["hist"].hist(lightness.ravel(), bins=150, color="0.55")
+for (name_i, t_i), color_i in zip(thresholds.items(), [okabe_ito[1], okabe_ito[0]]):
+    axes["hist"].axvline(
+        t_i,
+        color=color_i,
+        linewidth=1.8,
+        label=f"{name_i}: {t_i:.1f}",
+    )
+axes["hist"].set_xlabel("Luminosidad $L^{\\ast}$ [-]")
+axes["hist"].set_ylabel("Píxeles")
+axes["hist"].legend(loc="upper right")
+axes["hist"].set_title("(a) Histograma de la luminosidad", loc="left")
+
+# Dibujamos las máscaras de ambos umbrales.
+axes["otsu"].imshow(lightness > thresholds["Otsu"], cmap="gray")
+axes["otsu"].set_title("(b) Máscara de Otsu", loc="left")
+axes["minimum"].imshow(lightness > thresholds["Mínimo"], cmap="gray")
+axes["minimum"].set_title("(c) Máscara del mínimo", loc="left")
+for key_i in ["otsu", "minimum"]:
+    axes[key_i].set_axis_off()
+
+plt.show()
+```
+
+El mínimo se ubica en $L^{*} \approx 29.6$ y el umbral de Otsu en $L^{*} \approx 39.0$. Los píxeles cuya clasificación cambia al pasar de un método al otro corresponden, por lo tanto, a una franja de aproximadamente 9.4 unidades de luminosidad. En la figura podemos observar que en dicha franja se encuentran sectores de las caras menos iluminadas de varios fragmentos. El criterio de Otsu utiliza los tamaños relativos y las medias de ambos grupos para maximizar la varianza entre clases. Para calcular la proporción de aciertos que hemos utilizado en la comparación requerimos, adicionalmente, las etiquetas de referencia. ◼︎
+
+La máscara del mínimo todavía tiene imperfecciones: Algunos píxeles aislados de finos claros quedan como roca, y algunos píxeles oscuros dentro de una roca quedan como agujeros. Las limpiamos con dos operaciones: `morphology.remove_small_objects()`, que elimina las manchas de hasta 40 píxeles, y `ndi.binary_fill_holes()`, que rellena los agujeros completamente rodeados de roca:
+
+```{python}
+# Limpiamos la máscara: Quitamos manchas pequeñas y rellenamos agujeros.
+rock_mask = ndi.binary_fill_holes(
+    morphology.remove_small_objects(
+        lightness > thresholds["Mínimo"],
+        max_size=40,
+    )
+)
+
+print(f"Fracción de la imagen clasificada como roca: {rock_mask.mean():.1%}")
+print(f"Fracción verdadera de roca: {true_rock.mean():.1%}")
+print(f"Píxeles bien clasificados: {(rock_mask == true_rock).mean():.1%}")
+```
+
+Al aplicar el umbral del mínimo habíamos reconocido el 99.2% de los píxeles de material fino. ¿Por qué después de la limpieza obtenemos un 84.1% del área clasificada como roca si en el mapa de referencia ésta ocupa el 79.0%? Observemos que `ndi.binary_fill_holes()` rellena también las zonas de material fino completamente rodeadas por fragmentos. Hemos modificado la máscara sobre la cual calculamos las proporciones del ejemplo (4.20). Veamos ahora cuántas regiones conexas podemos identificar en ella.
+
+**Ejemplo 4.21 – Las componentes conexas de la máscara:** Etiquetemos las componentes conexas de la máscara con `ndi.label()` y contemos cuántos fragmentos verdaderos contiene cada una:
+
+```{python}
+# Etiquetamos las componentes conexas de la máscara.
+mask_components, component_count = ndi.label(rock_mask)
+
+# Contamos los fragmentos verdaderos que contiene cada componente.
+fragments_per_component = (
+    pd.Series(truth[true_rock & rock_mask])
+    .groupby(mask_components[true_rock & rock_mask])
+    .nunique()
+    .sort_values(ascending=False)
+)
+
+print(f"Componentes conexas: {component_count}")
+print(f"Fragmentos en las tres mayores componentes: {fragments_per_component.head(3).to_list()}")
+```
+
+Aun cuando hemos clasificado correctamente el 93.6% de los píxeles, obtenemos sólo 15 componentes conexas para los 158 fragmentos de la simulación. Al seleccionar los píxeles de la componente con mayor número de etiquetas distintas y consultar sus posiciones en el arreglo `truth`, encontramos píxeles correspondientes a 141 fragmentos. Para conectar dos regiones de roca basta que exista un camino de píxeles clasificados como roca entre ellas, aunque en algún tramo dicho camino tenga sólo un píxel de ancho. ◼︎
+
+### Superpíxeles
+
+Para separar las rocas en contacto cambiaremos la unidad de análisis. En vez de razonar con píxeles, dividiremos la máscara en cientos de pequeñas regiones homogéneas, llamadas **superpíxeles**, lo bastante pequeñas como para que casi ninguna cruce el borde entre dos rocas. Después decidiremos cuáles superpíxeles vecinos pertenecen a la misma roca. La ventaja es doble: El problema pasa de 600 mil píxeles a unos pocos miles de regiones, y cada región tiene un color medio mucho más estable que el de un píxel suelto.
+
+El algoritmo **SLIC** (Achanta y otros, 2012) construye los superpíxeles con una variante local de *k-means*. Parte de $K$ centros repartidos en una grilla regular, con un espaciado $S = \sqrt{N/K}$ píxeles, donde $N$ es el número de píxeles de la imagen, y asigna cada píxel al centro más cercano según una distancia que combina el color y la posición:
+
+::: {.eq-scroll}
+$$
+D = \sqrt{d_{c}^{2} + \left(\frac{d_{s}}{S}\right)^{2} m^{2}}
+\tag{4.12}
+$$
+:::
+
+donde $d_{c}$ es la distancia de color en CIELAB, la de la ecuación (4.3), $d_{s}$ la distancia Euclidiana en píxeles, y $m$ la **compacidad**, un parámetro que pondera la posición frente al color. Con $m$ grande, los superpíxeles son casi cuadrados y regulares; con $m$ pequeño, siguen el color y adoptan formas irregulares que se ajustan a los bordes. Después de cada asignación, cada centro se mueve al promedio de sus píxeles, y el proceso se repite unas pocas veces. Como cada centro sólo compite por los píxeles de una ventana de $2S \times 2S$ a su alrededor, el costo crece linealmente con el tamaño de la imagen.
+
+**Ejemplo 4.22 – Los superpíxeles de la pila:** Dividamos la máscara en unos 1500 superpíxeles con la función `segmentation.slic()`. El argumento `mask` restringe los superpíxeles a la roca, y `start_label=1` reserva la etiqueta 0 para los finos:
+
+```{python}
+# Dividimos la máscara de las rocas en superpíxeles con SLIC.
+superpixels = segmentation.slic(
+    muckpile_smooth,
+    n_segments=1500,
+    compactness=10,
+    start_label=1,
+    mask=rock_mask,
+)
+
+# Calculamos el tamaño de cada superpíxel.
+superpixel_areas = np.bincount(superpixels.ravel())[1:]
+
+print(f"Superpíxeles: {superpixels.max()}")
+median_area = np.median(superpixel_areas)
+print(f"Área mediana: {median_area:.0f} píxeles, unos {median_area * cm_per_pixel**2:.0f} cm²")
+```
+
+SLIC entrega cerca de 1500 superpíxeles, con un área mediana de unos 340 píxeles, del orden de un cuadrado de 9 cm de lado. La función `np.bincount()` cuenta cuántas veces aparece cada etiqueta, es decir, el área de cada superpíxel, y descartamos el primer valor, que corresponde a los finos. Grafiquemos los superpíxeles con `segmentation.mark_boundaries()`, que dibuja los bordes de una imagen de etiquetas sobre una fotografía:
+
+```{python}
+#| label: fig-superpixeles
+#| fig-cap: "Los superpíxeles de la pila tronada. (a) La fotografía completa, dividida en unos 1500 superpíxeles dentro de la máscara de las rocas. (b) Un detalle de 1 m $\\times$ 1 m: Cada roca grande queda dividida en varios superpíxeles, y los bordes entre rocas en contacto coinciden, en general, con bordes entre superpíxeles."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.6),
+    width_ratios=[1.5, 1],
+    layout="constrained",
+)
+
+# Dibujamos los bordes de los superpíxeles sobre la fotografía completa y sobre el detalle.
+axes[0].imshow(segmentation.mark_boundaries(
+    muckpile,
+    superpixels,
+    color=(1, 0.9, 0),
+))
+axes[0].set_title("(a) Imagen completa", loc="left")
+axes[1].imshow(
+    segmentation.mark_boundaries(
+        muckpile[detail_rows, detail_cols],
+        superpixels[detail_rows, detail_cols],
+        color=(1, 0.9, 0),
+    )
+)
+axes[1].set_title("(b) Detalle", loc="left")
+for ax_i in axes:
+    ax_i.set_axis_off()
+
+plt.show()
+```
+
+En el detalle podemos observar que a un mismo fragmento le corresponden varios superpíxeles. Hemos efectuado deliberadamente una **sobresegmentación** de la imagen. Si dos superpíxeles pertenecen a un mismo fragmento, posteriormente podremos asignarles una etiqueta común. En cambio, si un superpíxel abarca parte de dos fragmentos, al agrupar superpíxeles conservaremos juntos todos sus píxeles. Esta última situación limita la precisión con que podremos reconstruir el contorno de ambos fragmentos. ◼︎
+
+### El grafo de adyacencia de regiones
+
+Para decidir qué superpíxeles unir necesitamos saber cuáles se tocan. El **grafo de adyacencia de regiones**, conocido en inglés como *region adjacency graph* o RAG, tiene un nodo por cada región de una imagen de etiquetas y una arista entre cada par de regiones que comparten un borde (Trémeau y Colantoni, 2000). Es la misma idea del grafo de grilla del ejemplo (4.19), pero con regiones en lugar de píxeles.
+
+Para identificar las regiones adyacentes a una región dada podemos comparar la etiqueta de cada uno de sus píxeles con las de sus cuatro vecinos. Siguiendo el procedimiento descrito en *Elegant SciPy*, utilizaremos un filtro genérico al cual le entregaremos un grafo mediante el argumento `extra_arguments`. Cada vez que encontremos una etiqueta distinta de la central, agregaremos al grafo la arista correspondiente.
+
+**Ejemplo 4.23 – Un grafo de regiones con un filtro genérico:** Escribamos la función que agrega las aristas:
+
+```{python}
+# Definimos una función que agrega al grafo una arista entre la región central y cada región vecina.
+def add_edge_filter(values, region_graph):
+    center = values[len(values) // 2]
+    for neighbor_i in values:
+        if neighbor_i != center and not region_graph.has_edge(center, neighbor_i):
+            region_graph.add_edge(int(center), int(neighbor_i))
+    return 0.0
+```
+
+Con una huella en cruz, la vecindad tiene cinco valores y el central es el de índice 2, que es lo que calcula `len(values) // 2`. La función devuelve 0.0 porque `ndi.generic_filter()` exige un número, pero la imagen de salida no nos interesa: Lo que importa es el efecto sobre `region_graph`. Aplicamos el filtro a la imagen de superpíxeles, convertida a punto flotante porque `ndi.generic_filter()` trabaja con ese tipo:
+
+```{python}
+# Construimos el grafo de adyacencia de regiones recorriendo la imagen de superpíxeles.
+region_graph = nx.Graph()
+start = perf_counter()
+ndi.generic_filter(
+    superpixels.astype(float),
+    add_edge_filter,
+    footprint=cross_footprint,
+    mode="nearest",
+    extra_arguments=(region_graph,),
+)
+time_rag = perf_counter() - start
+
+print(f"Tiempo de construcción: {time_rag:.2f} s")
+print(f"Nodos y aristas: {region_graph.number_of_nodes()} y {region_graph.number_of_edges()}")
+print(f"¿Está el nodo de los finos en el grafo? {0 in region_graph}")
+```
+
+Hemos obtenido 1482 nodos, uno por cada uno de los 1481 superpíxeles y uno adicional correspondiente a la etiqueta 0. Observemos que dos sectores de material fino ubicados en extremos opuestos de la imagen quedan representados por el mismo nodo. Si lo conservásemos, dos superpíxeles alejados entre sí podrían quedar conectados mediante un camino de sólo dos aristas. Eliminemos dicho nodo y comparemos las componentes del grafo con las de la máscara del ejemplo (4.21).
+
+```{python}
+# Quitamos el nodo de los finos y revisamos el grafo resultante.
+region_graph.remove_node(0)
+
+print(f"Nodos sin los finos: {region_graph.number_of_nodes()}")
+print(f"Aristas sin los finos: {region_graph.number_of_edges()}")
+print(f"Componentes conexas: {nx.number_connected_components(region_graph)}")
+print(f"Grado medio: {2 * region_graph.number_of_edges() / region_graph.number_of_nodes():.1f}")
+
+# Revisamos qué componentes de la máscara conservan píxeles etiquetados por SLIC.
+covered = (superpixels > 0) & rock_mask
+represented = np.unique(mask_components[covered])
+missing = np.setdiff1d(np.arange(1, component_count + 1), represented)
+print(f"Componentes sin superpíxeles: {missing}")
+print(f"Píxeles de la máscara sin etiqueta positiva: {(rock_mask & ~covered).sum()}")
+```
+
+Hemos conservado 3625 aristas. Puesto que cada arista incide en dos nodos, el grado medio es $2 \times 3625/1481 \approx 4.90$. Sin embargo, tenemos 11 componentes conexas en el grafo y en el ejemplo (4.21) obtuvimos 15 al etiquetar directamente la máscara. El arreglo `missing` está vacío y todos los píxeles de la máscara tienen una etiqueta positiva.
+
+Consideremos ahora la posibilidad inversa. Si en dos componentes distintas de la máscara encontramos la misma etiqueta de superpíxel, al construir el grafo habremos representado ambos conjuntos de píxeles mediante un mismo nodo. A fin de verificarlo, obtengamos las combinaciones distintas de etiqueta de superpíxel y componente de la máscara.
+
+```{python}
+# Identificamos las etiquetas que aparecen en más de una componente de la máscara.
+memberships = pd.DataFrame(
+    {"Superpíxel": superpixels[covered], "Componente": mask_components[covered]}
+).drop_duplicates()
+shared = memberships[memberships.duplicated("Superpíxel", keep=False)]
+print(shared.groupby("Superpíxel")["Componente"].apply(sorted))
+
+# Conectamos las componentes de la máscara que comparten una etiqueta.
+component_graph = nx.Graph()
+component_graph.add_nodes_from(represented)
+for _, group_i in shared.groupby("Superpíxel"):
+    ids_i = group_i["Componente"].to_numpy()
+    component_graph.add_edges_from((ids_i[0], other_i) for other_i in ids_i[1:])
+
+group_count = nx.number_connected_components(component_graph)
+assert group_count == nx.number_connected_components(region_graph)
+print(f"Grupos de componentes de la máscara: {group_count}")
+```
+
+La etiqueta 140, por ejemplo, aparece en las componentes 2 y 6. Análogamente, las etiquetas 898, 1384 y 1443 vinculan la componente 2 con las componentes 10, 11 y 14, respectivamente. Por lo tanto, en el grafo estas cinco componentes quedan agrupadas en una sola y obtenemos $15 - 5 + 1 = 11$ componentes conexas. Este efecto se produce antes de comparar los colores medios. Si requiriésemos que cada nodo representase una región espacialmente conexa, tendríamos que asignar etiquetas distintas a las porciones desconectadas de cada superpíxel y volver a construir el grafo. Conservaremos las etiquetas entregadas por SLIC a fin de comparar nuestra implementación con la del módulo `graph`. ◼︎
+
+Cada nodo guardará el color medio de su superpíxel en CIELAB. `scipy.ndimage` tiene funciones de **medición sobre regiones** que calculan un estadístico por cada etiqueta de una imagen de etiquetas: `ndi.mean()`, `ndi.sum()`, `ndi.maximum()` o `ndi.center_of_mass()`, entre otras. Todas reciben la imagen, las etiquetas y la lista de etiquetas que interesan, y devuelven un valor por etiqueta, sin ningún ciclo en Python.
+
+**Ejemplo 4.24 – El color medio de cada región:** Calculemos la media de cada canal de CIELAB por superpíxel, guardémosla como atributo de cada nodo y asignemos a cada arista, como peso, la diferencia de color $\triangle E$ de la ecuación (4.3) entre sus dos extremos:
+
+```{python}
+# Calculamos el color medio de cada superpíxel en CIELAB.
+region_ids = np.array(sorted(region_graph.nodes))
+region_mean_lab = np.column_stack(
+    [ndi.mean(
+        muckpile_lab[..., channel_i],
+        labels=superpixels,
+        index=region_ids,
+    ) for channel_i in range(3)]
+)
+
+# Guardamos el color medio como atributo de cada nodo.
+for region_i, mean_i in zip(region_ids, region_mean_lab):
+    region_graph.nodes[region_i]["mean_lab"] = mean_i
+
+# Asignamos a cada arista la diferencia de color entre sus extremos.
+for region_i, region_j in region_graph.edges:
+    region_graph.edges[region_i, region_j]["weight"] = np.linalg.norm(
+        region_graph.nodes[region_i]["mean_lab"] - region_graph.nodes[region_j]["mean_lab"]
+    )
+
+# Resumimos la distribución de los pesos.
+edge_weights = pd.Series(
+    [weight_i for *_, weight_i in region_graph.edges(data="weight")],
+    name="Diferencia de color entre regiones vecinas",
+)
+edge_weights.describe(percentiles=[0.1, 0.25, 0.5, 0.75, 0.9]).round(2)
+```
+
+La mediana de los pesos de las aristas es de aproximadamente 3.4 unidades de CIELAB y alrededor del 10% de los pesos excede de 23. Para identificar en la imagen las aristas de mayor peso, representemos cada nodo mediante un punto ubicado en el centro de masa de su superpíxel y unamos mediante un segmento los centros de masa de dos superpíxeles adyacentes.
+
+```{python}
+# Calculamos el centro de masa de cada superpíxel, como fila y columna.
+region_centroids = ndi.center_of_mass(
+    rock_mask,
+    labels=superpixels,
+    index=region_ids,
+)
+
+# Construimos las posiciones del dibujo, en coordenadas de columna y fila.
+region_positions = {
+    region_i: (centroid_i[1], centroid_i[0])
+    for region_i, centroid_i in zip(region_ids, region_centroids)
+}
+
+# Seleccionamos el subgrafo de las regiones cuyo centro cae dentro del detalle.
+detail_regions = [
+    region_i
+    for region_i, (col_i, row_i) in region_positions.items()
+    if detail_rows.start <= row_i < detail_rows.stop
+    and detail_cols.start <= col_i < detail_cols.stop
+]
+detail_graph = region_graph.subgraph(detail_regions)
+detail_positions = {
+    region_i: (
+        region_positions[region_i][0] - detail_cols.start,
+        region_positions[region_i][1] - detail_rows.start,
+    )
+    for region_i in detail_regions
+}
+```
+
+El método `subgraph()` de <strong><font color='darkmagenta'>NetworkX</font></strong> devuelve una vista del grafo restringida a los nodos indicados, con sus atributos. Dibujamos ese subgrafo sobre el detalle, con las aristas coloreadas según su peso:
+
+```{python}
+#| label: fig-grafo-regiones
+#| fig-cap: "El grafo de adyacencia de regiones sobre el detalle de 1 m $\\times$ 1 m. Cada nodo está en el centro de masa de un superpíxel, y cada arista une dos superpíxeles que se tocan. El color de la arista es la diferencia de color $\\triangle E$ entre ambos: Las aristas oscuras unen trozos de una misma roca, y las claras cruzan el borde entre dos rocas distintas."
+fig, ax = plt.subplots(figsize=(9, 5.6), layout="constrained")
+
+# Dibujamos la fotografía del detalle, atenuada para que el grafo destaque.
+ax.imshow(muckpile[detail_rows, detail_cols], alpha=0.55)
+
+# Dibujamos las aristas coloreadas por su peso y los nodos.
+detail_weights = [weight_i for *_, weight_i in detail_graph.edges(data="weight")]
+edge_artist = nx.draw_networkx_edges(
+    detail_graph,
+    pos=detail_positions,
+    ax=ax,
+    edge_color=detail_weights,
+    edge_cmap=plt.cm.viridis,
+    edge_vmin=0,
+    edge_vmax=25,
+    width=2.2,
+)
+nx.draw_networkx_nodes(
+    detail_graph,
+    pos=detail_positions,
+    ax=ax,
+    node_size=18,
+    node_color="black",
+)
+ax.set_xlim(0, 200)
+ax.set_ylim(200, 0)
+ax.set_axis_off()
+fig.colorbar(
+    edge_artist,
+    ax=ax,
+    shrink=0.7,
+    extend="max",
+    label="Diferencia de color $\\triangle E$ [-]",
+)
+
+plt.show()
+```
+
+Al comparar el grafo con la imagen podemos observar aristas de poco peso entre superpíxeles ubicados sobre una misma cara de un fragmento. Si dos caras del mismo fragmento reciben distinta iluminación, la diferencia entre sus colores medios puede ser apreciable. A su vez, dos fragmentos contiguos pueden tener colores medios similares. Estudiemos el efecto de utilizar un único umbral para todas las aristas del grafo. ◼︎
+
+## Segmentación por color medio
+
+Sea $w_{uv}$ la distancia en CIELAB entre los colores medios de dos superpíxeles adyacentes $u$ y $v$. Para efectuar la **segmentación por color medio** conservaremos todos los vértices del grafo y seleccionaremos, del conjunto $E$, aquellas aristas cuyo peso sea estrictamente inferior a un umbral $\tau$. Denotaremos por $E_{\tau}$ al conjunto resultante,
+
+::: {.eq-scroll}
+$$
+E_{\tau} = \left\{ (u, v) \in E \;:\; w_{uv} < \tau \right\}
+\tag{4.13}
+$$
+:::
+
+y la segmentación asigna a cada píxel la etiqueta de la componente conexa de $(V, E_{\tau})$ que contiene a su superpíxel. Un umbral pequeño conserva pocas aristas, y la imagen queda sobresegmentada, con muchas regiones pequeñas; uno grande conserva muchas, y las rocas vecinas se funden.
+
+Consideremos tres superpíxeles consecutivos cuyos colores medios en CIELAB sean $(40, 5, 8)$, $(43, 5, 8)$ y $(46, 5, 8)$. Para $\tau = 4$ conservaremos ambas aristas, puesto que en cada caso la distancia es igual a 3. Aun cuando la distancia entre los colores de los extremos es igual a 6, los tres superpíxeles quedarán en la misma componente conexa. Este resultado nos permite agrupar sectores de una superficie cuya iluminación varía gradualmente y explica también cómo podríamos unir por error dos fragmentos distintos.
+
+**Ejemplo 4.25 – La segmentación paso a paso:** Implementemos la segmentación con <strong><font color='darkmagenta'>NetworkX</font></strong>. Para el umbral de prueba usaremos $\tau = 4$, un poco más que la diferencia que el ojo distingue. Primero construimos el grafo podado de la ecuación (4.13), con los mismos nodos y sólo las aristas livianas:
+
+```{python}
+# Fijamos el umbral de la diferencia de color.
+color_threshold = 4
+
+# Construimos el grafo podado, con todos los nodos y sólo las aristas livianas.
+pruned_graph = nx.Graph()
+pruned_graph.add_nodes_from(region_graph.nodes)
+pruned_graph.add_edges_from(
+    (region_i, region_j)
+    for region_i, region_j, weight_ij in region_graph.edges(data="weight")
+    if weight_ij < color_threshold
+)
+
+print(f"Aristas conservadas: {pruned_graph.number_of_edges()} de {region_graph.number_of_edges()}")
+print(f"Componentes conexas: {nx.number_connected_components(pruned_graph)}")
+```
+
+Ahora convertimos las componentes en una imagen de etiquetas. La técnica es construir una **tabla de consulta**: Un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong> cuyo índice es la etiqueta de un superpíxel y cuyo valor es la etiqueta del fragmento al que pertenece. Indexar la tabla con la imagen de superpíxeles traduce todas las etiquetas a la vez, gracias a la indexación avanzada que vimos en las clases de <strong><font color='darkmagenta'>Numpy</font></strong>:
+
+```{python}
+# Construimos la tabla de consulta: La posición k guarda el fragmento del superpíxel k.
+fragment_lookup = np.zeros(superpixels.max() + 1, dtype=int)
+for fragment_i, component_i in enumerate(nx.connected_components(pruned_graph), start=1):
+    fragment_lookup[list(component_i)] = fragment_i
+
+# Traducimos la imagen de superpíxeles a una imagen de fragmentos.
+segmented_manual = fragment_lookup[superpixels]
+
+print(f"Fragmentos segmentados: {segmented_manual.max()}")
+print(f"Etiqueta de los finos: {np.unique(segmented_manual[~rock_mask])}")
+```
+
+Al evaluar `fragment_lookup[superpixels]`, cada elemento del arreglo de entrada se utiliza como índice de la tabla. Hemos reservado la posición 0 para el material fino. Para $\tau = 4$ obtenemos 219 regiones con etiqueta positiva, es decir, 61 más que los 158 fragmentos de la simulación. Esta diferencia corresponde al efecto neto de las divisiones y fusiones. Por ejemplo, una sola división en tres regiones incrementaría el conteo en dos y una fusión de dos fragmentos lo disminuiría en uno. ◼︎
+
+<strong><font color='darkmagenta'>Scikit-Image</font></strong> implementa todo este proceso en su módulo `graph`. La función `graph.rag_mean_color()` construye el grafo de regiones con el color medio de cada región y las diferencias de color como pesos, y `graph.cut_threshold()` elimina las aristas pesadas y etiqueta las componentes conexas. Conviene conocer ambas versiones: La nuestra muestra qué ocurre tras bambalinas, y la de la librería es la que usaríamos en la práctica.
+
+**Ejemplo 4.26 – La misma segmentación con <font color='darkmagenta'>Scikit-Image</font>:** Repitamos la segmentación con las funciones de <strong><font color='darkmagenta'>Scikit-Image</font></strong>. El argumento `connectivity=1` indica que dos regiones son vecinas sólo si comparten un lado, como en nuestra huella en cruz:
+
+```{python}
+# Construimos el grafo de regiones con el color medio en CIELAB.
+skimage_graph = graph.rag_mean_color(
+    muckpile_lab,
+    superpixels,
+    connectivity=1,
+)
+
+# Quitamos el nodo de los finos y cortamos las aristas pesadas.
+skimage_graph.remove_node(0)
+segmented_skimage = graph.cut_threshold(
+    superpixels,
+    skimage_graph,
+    color_threshold,
+)
+
+# Devolvemos la etiqueta 0 a los finos.
+segmented_skimage = np.where(superpixels > 0, segmented_skimage + 1, 0)
+
+print(f"Nodos del grafo de Scikit-Image: {skimage_graph.number_of_nodes()}")
+print(f"Aristas tras el corte: {skimage_graph.number_of_edges()}")
+print(f"Fragmentos segmentados: {np.unique(segmented_skimage[superpixels > 0]).size}")
+```
+
+Mediante `graph.cut_threshold()` hemos numerado las componentes a contar de 0. A fin de reservar el 0 para los píxeles sin superpíxel, hemos incrementado en una unidad las etiquetas de las componentes y restituido el 0 en las posiciones en que `superpixels` es igual a 0. Para comparar ambas implementaciones nos interesa verificar qué píxeles han quedado agrupados en cada región, independientemente del número que le hayamos asignado. ◼︎
+
+### Cómo evaluar una segmentación
+
+Supongamos que a todos los píxeles del fragmento 17 les asignamos la etiqueta 203 y viceversa. Al comparar los dos arreglos elemento a elemento encontraríamos diferencias en todos los píxeles de ambos fragmentos, aun cuando sus contornos permanecen inalterados. Podemos evitar esta dependencia de la numeración utilizando **pares de píxeles**.
+
+Consideremos únicamente los píxeles con etiqueta positiva en la imagen de referencia. Denotemos por $A$ el número de pares de píxeles distintos que pertenecen al mismo fragmento de referencia, por $B$ el número de pares que la segmentación agrupa en una misma región y por $C$ el número de pares que satisfacen ambas condiciones. Definiremos la **precisión** como $P = C/B$ y la **exhaustividad** como $R = C/A$. Al fusionar dos fragmentos incorporamos a $B$ pares que pertenecen a fragmentos distintos. Al dividir un fragmento dejamos de recuperar parte de los $A$ pares de referencia.
+
+Para ponderar por igual ambos criterios utilizaremos el **error de Rand adaptado** (Arganda-Carreras y otros, 2015), que corresponde a uno menos la media armónica de $P$ y $R$.
+
+::: {.eq-scroll}
+$$
+\text{ARE} = 1 - \frac{2\, P\, R}{P + R}
+\tag{4.14}
+$$
+:::
+
+donde un valor nulo indica que ambas particiones coinciden en los pares considerados, siempre que los denominadores sean positivos. La función `adapted_rand_error()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong> omite por defecto los píxeles con etiqueta 0 en la referencia. Por lo tanto, la evaluación de los píxeles de material fino que efectuamos en el ejemplo (4.20) complementa la que efectuaremos a continuación.
+
+**Ejemplo 4.27 – Comparación de las segmentaciones:** Comprobemos primero que ambas implementaciones agrupan los mismos píxeles. Para ello verificaremos que cada etiqueta de un arreglo se asocie a una única etiqueta del otro y viceversa. A continuación, calculemos $A$, $B$ y $C$ sin enumerar los pares de píxeles. En un grupo de $n$ píxeles tenemos $n(n-1)/2$ pares distintos. Para calcular $C$ aplicaremos esta expresión a los grupos definidos por la combinación de ambas etiquetas.
+
+```{python}
+# Comparamos nuestra segmentación con la de Scikit-Image.
+error_between, *_ = adapted_rand_error(segmented_manual, segmented_skimage)
+label_pairs = np.unique(
+    np.column_stack((segmented_manual.ravel(), segmented_skimage.ravel())), axis=0
+)
+assert len(label_pairs) == np.unique(segmented_manual).size == np.unique(segmented_skimage).size
+
+# Contamos los pares de píxeles en las regiones de referencia y en las estimadas.
+def count_pairs(counts):
+    counts = np.asarray(counts, dtype=np.int64)
+    return np.sum(counts * (counts - 1) // 2)
+
+
+ref_labels = truth[true_rock].astype(np.int64)
+test_labels = segmented_manual[true_rock].astype(np.int64)
+joint_labels = ref_labels * (test_labels.max() + 1) + test_labels
+pairs_a = count_pairs(np.bincount(ref_labels))
+pairs_b = count_pairs(np.bincount(test_labels))
+pairs_c = count_pairs(np.bincount(joint_labels))
+precision_truth = pairs_c / pairs_b
+recall_truth = pairs_c / pairs_a
+
+# Contrastamos la ecuación (4.14) con el resultado de Scikit-Image.
+error_truth, *_ = adapted_rand_error(truth, segmented_manual)
+np.testing.assert_allclose(error_truth, 1 - 2 * pairs_c / (pairs_a + pairs_b))
+
+print(f"Error de Rand adaptado entre ambas implementaciones: {error_between:.3f}")
+print(f"Error de Rand adaptado respecto de la referencia: {error_truth:.3f}")
+print(f"Precisión: {precision_truth:.3f}")
+print(f"Exhaustividad: {recall_truth:.3f}")
+```
+
+Para construir `joint_labels` hemos numerado las combinaciones de etiquetas de la misma forma en que numeraríamos los elementos de una matriz al recorrerla por filas. Al multiplicar la etiqueta de referencia por el número de columnas y sumar la etiqueta estimada, obtenemos un índice distinto para cada combinación.
+
+Para $\tau = 4$ obtenemos $P \approx 0.829$ y $R \approx 0.927$. Es decir, aproximadamente el 17.1% de los pares que hemos agrupado corresponde a fragmentos distintos y el 7.3% de los pares que debíamos recuperar ha quedado separado. Pese a haber obtenido 219 regiones para 158 fragmentos, la proporción de pares agrupados incorrectamente es apreciable. La fusión de dos regiones de $n$ y $m$ píxeles incorpora $nm$ pares a un mismo grupo, de modo que unas pocas fusiones de regiones grandes pueden afectar considerablemente la precisión. ◼︎
+
+### El umbral y la granulometría
+
+Para comparar la fragmentación del material que alimentamos al chancador en dos períodos de operación podríamos utilizar, entre otros indicadores, los tamaños correspondientes al 50% y al 80% pasante acumulado en masa, denominados $P_{50}$ y $P_{80}$, respectivamente. A fin de estimar estos percentiles a partir de la imagen requerimos asignarle a cada región tanto un tamaño como una masa relativa.
+
+Si un fragmento ocupa $n$ píxeles y cada píxel representa un cuadrado de lado $s$, su área visible será $A = ns^{2}$. Igualando esta área a la de un círculo obtenemos el **diámetro equivalente** $d = 2\sqrt{A/\pi}$. Para $s = 0.5$ cm y $n = 400$, por ejemplo, obtenemos $A = 100$ cm² y $d \approx 11.28$ cm.
+
+Supongamos que los fragmentos son geométricamente semejantes, tienen la misma densidad y que su diámetro visible es proporcional a su dimensión característica. En estas condiciones podemos ponderar cada observación por $d^{3}$. Si agrupásemos dos fragmentos de igual área, el diámetro estimado sería $\sqrt{2}d$ y el peso asignado sería $2\sqrt{2}d^{3}$, en circunstancias que la suma de los pesos originales era $2d^{3}$. Por lo tanto, aun conservando el área, incrementaríamos el peso de ambos en aproximadamente un 41.4%.
+
+En este ejercicio restringiremos el cálculo a los diámetros de al menos 7 cm, equivalentes a 14 píxeles de diámetro. Aplicaremos el mismo límite a la segmentación y a la referencia, normalizando en cada caso por la suma de los pesos de los fragmentos seleccionados.
+
+**Ejemplo 4.28 – Un barrido del umbral:** Escribamos dos funciones auxiliares: Una que calcula el diámetro equivalente de cada región de una imagen de etiquetas, y otra que calcula un percentil ponderado por el cubo del tamaño, interpolando en la curva acumulada:
+
+```{python}
+# Definimos el diámetro equivalente de cada región de una imagen de etiquetas, en centímetros.
+def equivalent_diameters_cm(labels):
+    areas = np.bincount(labels.ravel())[1:]
+    areas = areas[areas > 0]
+    return 2 * np.sqrt(areas / np.pi) * cm_per_pixel
+
+
+# Definimos un percentil ponderado por masa, con la masa proporcional al cubo del diámetro.
+def mass_percentile(diameters, fraction, min_size=7):
+    sizes = np.sort(diameters[diameters >= min_size])
+    cumulative = np.cumsum(sizes**3) / np.sum(sizes**3)
+    return np.interp(fraction, cumulative, sizes)
+```
+
+La función `equivalent_diameters_cm()` usa `np.bincount()` para obtener el área de cada etiqueta y descarta el 0 de los finos. La función `mass_percentile()` ordena los tamaños, acumula sus masas relativas y busca, con `np.interp()`, el tamaño en que la curva acumulada alcanza la fracción pedida. Para que el barrido sea fácil de repetir, encapsulamos la segmentación del ejemplo (4.25) en una función que recibe el umbral:
+
+```{python}
+# Definimos la segmentación por color medio para un umbral dado.
+def segment_by_mean_color(threshold):
+    pruned = nx.Graph()
+    pruned.add_nodes_from(region_graph.nodes)
+    pruned.add_edges_from(
+        (region_i, region_j)
+        for region_i, region_j, weight_ij in region_graph.edges(data="weight")
+        if weight_ij < threshold
+    )
+    lookup = np.zeros(superpixels.max() + 1, dtype=int)
+    for fragment_i, component_i in enumerate(nx.connected_components(pruned), start=1):
+        lookup[list(component_i)] = fragment_i
+    return lookup[superpixels]
+```
+
+Antes de efectuar el barrido, verifiquemos el cálculo del diámetro equivalente mediante la tabla que acompaña a la imagen. Comparemos, por número de fragmento, el área obtenida mediante `np.bincount()` y el diámetro calculado a partir de dicha área con las columnas `visible_area_px` y `visible_eq_diameter_cm`. En la tabla los diámetros están expresados con dos decimales.
+
+```{python}
+# Comparamos el área y el diámetro de cada fragmento con los datos de la simulación.
+fragments = pd.read_csv("datasets/blasted_muckpile_fragments.csv").set_index("fragment").sort_index()
+visible_areas = np.bincount(truth.ravel())[1:]
+np.testing.assert_array_equal(fragments.index, np.arange(1, visible_areas.size + 1))
+np.testing.assert_array_equal(visible_areas, fragments["visible_area_px"])
+np.testing.assert_allclose(
+    equivalent_diameters_cm(truth), fragments["visible_eq_diameter_cm"], atol=0.005
+)
+fragments.head()
+```
+
+Para el primer fragmento, el tamaño nominal es de 69.96 cm y el diámetro equivalente del polígono completo es de 66.91 cm. Al considerar sólo los 13655 píxeles visibles obtenemos $2 \times 0.5\sqrt{13655/\pi} \approx 65.93$ cm. Utilizaremos esta última columna como referencia para evaluar la segmentación, conservando todos los decimales al calcular los diámetros a partir del mapa de etiquetas.
+
+```{python}
+# Calculamos los percentiles de referencia a partir de las áreas visibles.
+true_diameters = equivalent_diameters_cm(truth)
+true_p50 = mass_percentile(true_diameters, 0.5)
+true_p80 = mass_percentile(true_diameters, 0.8)
+
+# Recorremos varios umbrales y reunimos las métricas de cada segmentación.
+sweep_thresholds = [2, 3, 4, 5, 6, 8, 10]
+sweep_rows = []
+for threshold_i in sweep_thresholds:
+    segmented_i = segment_by_mean_color(threshold_i)
+    diameters_i = equivalent_diameters_cm(segmented_i)
+    sweep_rows.append(
+        {
+            "Umbral": threshold_i,
+            "Fragmentos": segmented_i.max(),
+            "Error de Rand adaptado": adapted_rand_error(truth, segmented_i)[0],
+            "P50 [cm]": mass_percentile(diameters_i, 0.5),
+            "P80 [cm]": mass_percentile(diameters_i, 0.8),
+        }
+    )
+threshold_sweep = pd.DataFrame(sweep_rows).set_index("Umbral")
+
+print(f"Fragmentos de referencia: {true_diameters.size}")
+print(f"P50 de referencia: {true_p50:.1f} cm, P80 de referencia: {true_p80:.1f} cm")
+threshold_sweep.round(3)
+```
+
+¿Qué umbral escogeríamos a partir de la tabla? Si utilizásemos el número de fragmentos, de los siete valores ensayados escogeríamos $\tau = 6$, con 165 regiones para 158 fragmentos. Sin embargo, para dicho umbral obtenemos un $P_{80}$ de 70.7 cm, aproximadamente 20 cm superior al de referencia. El menor error de Rand adaptado se obtiene para $\tau = 4$ y el menor error absoluto en la estimación del $P_{80}$, para $\tau = 3$. Grafiquemos los tres resultados en función del umbral.
+
+```{python}
+#| label: fig-barrido-umbral
+#| fig-cap: "Efecto del umbral de diferencia de color sobre el número de regiones (a), el error de Rand adaptado (b) y los percentiles de la distribución de diámetros equivalentes ponderados por el cubo del diámetro (c). Las líneas punteadas corresponden a los valores de referencia."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=3,
+    figsize=(9, 3.2),
+    sharex=True,
+    layout="constrained",
+)
+
+# Dibujamos el número de fragmentos.
+axes[0].plot(
+    threshold_sweep.index,
+    threshold_sweep["Fragmentos"],
+    marker="o",
+    color=okabe_ito[0],
+)
+axes[0].axhline(true_diameters.size, color="0.4", linestyle=":")
+axes[0].set_ylabel("Fragmentos")
+axes[0].set_title("(a) Número de fragmentos", loc="left")
+
+# Dibujamos el error de Rand adaptado.
+axes[1].plot(
+    threshold_sweep.index,
+    threshold_sweep["Error de Rand adaptado"],
+    marker="o",
+    color=okabe_ito[2],
+)
+axes[1].set_ylabel("Error [-]")
+axes[1].set_title("(b) Error de Rand", loc="left")
+
+# Dibujamos los percentiles con sus valores verdaderos.
+for column_i, true_i, color_i in zip(
+    ["P50 [cm]", "P80 [cm]"],
+    [true_p50, true_p80],
+    okabe_ito[:2],
+):
+    axes[2].plot(
+        threshold_sweep.index,
+        threshold_sweep[column_i],
+        marker="o",
+        color=color_i,
+        label=column_i[:3],
+    )
+    axes[2].axhline(true_i, color=color_i, linestyle=":")
+axes[2].set_ylabel("Tamaño [cm]")
+axes[2].legend(loc="upper left")
+axes[2].set_title("(c) Percentiles", loc="left")
+fig.supxlabel("Umbral de diferencia de color $\\tau$ [-]")
+
+plt.show()
+```
+
+Para $\tau = 3$ obtenemos 300 regiones y un $P_{80}$ de 51.3 cm, muy próximo a los 50.8 cm de referencia. Al aumentar el umbral a 4, el número de regiones disminuye a 219 y el $P_{80}$ aumenta a 56.0 cm. Finalmente, para $\tau = 10$ obtenemos sólo 99 regiones y el $P_{80}$ supera el metro.
+
+Hemos utilizado la misma imagen para comparar los umbrales y calcular los errores. Si nos interesase estimar el error que cometeríamos al procesar nuevas imágenes, podríamos seleccionar el umbral utilizando imágenes de un conjunto de tronaduras y evaluarlo, una vez fijado, en imágenes de otras tronaduras. De esta forma evitaríamos incluir en ambos conjuntos fotografías de un mismo sector de la pila.
+
+Para estudiar el efecto de las fusiones sobre el resto de la distribución, comparemos las curvas correspondientes a $\tau = 4$ y $\tau = 8$ con la que hemos obtenido a partir del mapa de referencia.
+
+```{python}
+# Definimos la curva granulométrica acumulada, ponderada por masa.
+def passing_curve(diameters, min_size=7):
+    sizes = np.sort(diameters[diameters >= min_size])
+    return sizes, 100 * np.cumsum(sizes**3) / np.sum(sizes**3)
+```
+
+La función `passing_curve()` nos entrega los diámetros ordenados y el porcentaje acumulado del peso asignado a los fragmentos de diámetro menor o igual que cada uno de ellos. Seleccionemos el umbral de menor error de Rand adaptado de la tabla anterior y calculemos las tres curvas.
+
+```{python}
+# Segmentamos con el umbral de menor error.
+best_threshold = threshold_sweep["Error de Rand adaptado"].idxmin()
+segmented_best = segment_by_mean_color(best_threshold)
+
+# Calculamos las curvas de referencia y de las dos segmentaciones.
+curves = {
+    "Referencia": passing_curve(true_diameters),
+    f"Umbral {best_threshold}": passing_curve(equivalent_diameters_cm(segmented_best)),
+    "Umbral 8": passing_curve(equivalent_diameters_cm(segment_by_mean_color(8))),
+}
+```
+
+En la figura uniremos los puntos consecutivos de la curva acumulada mediante segmentos de recta, de acuerdo con la interpolación que utilizamos en `mass_percentile()`. Para obtener gráficamente el $P_{80}$ podemos trazar una recta horizontal a la altura del 80% pasante y leer la abscisa de su intersección con cada curva.
+
+```{python}
+#| label: fig-segmentacion-final
+#| fig-cap: "Bordes de los fragmentos en el mapa de referencia (a) y en la segmentación de menor error de Rand adaptado (b). Curvas granulométricas estimadas a partir de los diámetros visibles de al menos 7 cm (c)."
+fig, axes = plt.subplot_mosaic(
+    [["truth", "segmented"], ["curve", "curve"]],
+    figsize=(9, 6.6),
+    height_ratios=[1, 0.9],
+    layout="constrained",
+)
+
+# Dibujamos los bordes verdaderos y los segmentados sobre la fotografía.
+axes["truth"].imshow(segmentation.mark_boundaries(
+    muckpile,
+    truth,
+    color=(1, 0.9, 0),
+))
+axes["truth"].set_title("(a) Bordes de referencia", loc="left")
+axes["segmented"].imshow(segmentation.mark_boundaries(
+    muckpile,
+    segmented_best,
+    color=(0.34, 0.71, 0.91),
+))
+axes["segmented"].set_title(rf"(b) Segmentación con $\tau = {best_threshold}$", loc="left")
+for key_i in ["truth", "segmented"]:
+    axes[key_i].set_axis_off()
+
+# Dibujamos las curvas granulométricas.
+for (name_i, (sizes_i, passing_i)), style_i in zip(curves.items(), ["-", "--", "-."]):
+    axes["curve"].plot(
+        sizes_i,
+        passing_i,
+        linewidth=1.5,
+        linestyle=style_i,
+        label=name_i,
+    )
+axes["curve"].axhline(80, color="0.5", linestyle=":", linewidth=1)
+axes["curve"].set_xscale("linear")
+axes["curve"].set_xlabel("Diámetro equivalente [cm]")
+axes["curve"].set_ylabel("Pasante acumulado [%]")
+axes["curve"].legend(loc="upper left")
+axes["curve"].set_title("(c) Curvas granulométricas", loc="left")
+
+plt.show()
+```
+
+Para $\tau = 8$, la intersección con la recta del 80% pasante se ubica en aproximadamente 84.5 cm. Si comparamos este resultado con el obtenido para $\tau = 4$, observaremos una diferencia de 28.5 cm en el $P_{80}$ estimado a partir de una misma imagen.
+
+Consideremos ahora el material fino que ocupa aproximadamente el 21% del área de la imagen. Para estimar qué fracción de la masa total representa tendríamos que conocer, entre otras cosas, el espesor de la capa de finos y la proporción de huecos. Tampoco disponemos de las áreas de los fragmentos ocultos bajo la superficie. Una comparación con el tamizaje de una muestra representativa permitiría estudiar hasta qué punto la curva obtenida para los diámetros visibles representa la distribución en masa del material de la pila. ◼︎
+
+## Comentarios finales
+
+Al inicio de la clase nos preguntamos cómo estimar el tamaño de los fragmentos de una pila a partir de una imagen. Una vez identificado cada fragmento mediante una etiqueta, hemos podido calcular su área visible contando los elementos de un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong>. Para el primer fragmento, por ejemplo, obtuvimos un diámetro equivalente de 65.93 cm. La diferencia entre este valor y el tamaño nominal de 69.96 cm ya estaba presente en los datos de la simulación, aun antes de aplicar nuestro procedimiento de segmentación.
+
+Para asignar las etiquetas estudiamos dos relaciones de vecindad. En el caso de los filtros definimos, mediante una huella, las posiciones de los píxeles que intervienen en el cálculo de cada elemento del arreglo de salida. Utilizamos esta misma idea para calcular la magnitud del gradiente de Sobel, determinar el estado de una celda en el juego de la vida y registrar los contactos entre superpíxeles. En este último caso utilizamos cada contacto para incorporar una arista a un grafo.
+
+Al trabajar con el grafo pudimos modificar el criterio de agrupamiento sin volver a recorrer las vecindades de los 614400 píxeles de la imagen. Para cada valor de $\tau$ seleccionamos un subconjunto de las 3625 aristas y calculamos las componentes conexas del grafo resultante. La elección del umbral dependió de la variable que nos interesaba estimar. En particular, el umbral que nos permitió aproximar mejor el número de fragmentos produjo una diferencia de casi 20 cm en el $P_{80}$.
+
+Recordemos la matriz de adyacencia que estudiamos en la definición (1.4) del apunte de teoría de grafos. Para nuestro grafo de regiones, dicha matriz tendría $1481^{2} = 2193361$ elementos. Como el grafo es no dirigido, a cada arista le corresponden dos elementos iguales a 1, es decir, en total tendríamos $2 \times 3625 = 7250$ elementos distintos de cero. ¿Cómo podríamos almacenar esta matriz sin reservar espacio para los más de dos millones de ceros restantes? En la [clase de matrices dispersas](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/) estudiaremos las estructuras de datos que nos proporciona <strong><font color='darkmagenta'>Scipy</font></strong> para representar estas matrices y efectuar operaciones con ellas.

@@ -1,0 +1,3046 @@
+---
+title: "Optimización con <strong><font color='darkmagenta'>Scipy</font></strong>"
+subtitle: "Raíces, mínimos cuadrados, optimización con restricciones, programación lineal y entera y optimización global con `scipy.optimize`, y modelamiento con Cvxpy, Pyomo y DEAP, aplicados a molienda, flotación, mezcla de minerales, pits finales y drenaje"
+section_href: "/clases/data-analytics/computacion-cientifica-en-python/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 7
+resources:
+  - datasets/blocks_3d.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que disponemos de 20 MW para operar un molino y que la planta de flotación admite hasta 3000 t/h. A medida que disminuimos el tamaño del producto de molienda aumenta la recuperación de cobre, pero también aumenta la energía requerida por tonelada de mineral. ¿Qué combinación de tonelaje y tamaño de finos maximiza el margen horario de la operación? En esta clase estudiaremos cómo formular y resolver este problema mediante `scipy.optimize` y cómo estimar el efecto de disponer de 100 kW adicionales. Extenderemos el análisis a la mezcla de minerales, la selección de una flota de camiones, la planificación de la extracción y la ubicación de pozos de drenaje.
+:::
+
+::: {.class-keywords}
+[Scipy]{.class-keyword}
+[`scipy.optimize`]{.class-keyword}
+[Búsqueda de raíces]{.class-keyword}
+[Mínimos cuadrados]{.class-keyword}
+[Pérdidas robustas]{.class-keyword}
+[Restricciones no lineales]{.class-keyword}
+[Precios sombra]{.class-keyword}
+[Programación lineal]{.class-keyword}
+[Programación entera mixta]{.class-keyword}
+[Optimización global]{.class-keyword}
+[Cvxpy]{.class-keyword}
+[Pyomo]{.class-keyword}
+[DEAP]{.class-keyword}
+[NSGA-II]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase anterior](/clases/data-analytics/computacion-cientifica-en-python/interpolacion-y-estimacion-espacial/) estimamos los parámetros de un variograma esférico minimizando una suma ponderada de cuadrados. A continuación, para cada uno de los bloques de un banco, determinamos los pesos que minimizaban la varianza del error de estimación, sujetos a la condición de que sumasen 1. En el primer caso utilizamos `curve_fit()` y en el segundo resolvimos un sistema de ecuaciones lineales que obtuvimos al introducir un multiplicador de Lagrange.
+
+A lo largo de esta clase utilizaremos los resultados que hemos estudiado en los siguientes apuntes.
+
+- El [apunte de introducción a la teoría de optimización](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/) desarrolla los criterios de primer y segundo orden, los multiplicadores de Lagrange, las condiciones de Karush–Kuhn–Tucker (KKT), la convexidad y la dualidad, y cierra con una sección sobre la función `minimize()` de `scipy.optimize`, aplicada a funciones de prueba como las de Rosenbrock y Rastrigin.
+- El [apunte de optimización aplicada a machine learning](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-aplicada-al-aprendizaje-automatico/) estudia el gradiente descendente y sus variantes, y los programas lineales y cuadráticos, que resuelve con `linprog()` y con <strong><font color='darkmagenta'>Cvxpy</font></strong>.
+- El [apunte de optimización de tipo black-box](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-de-tipo-black-box/) presenta los algoritmos evolutivos, la evolución diferencial, la optimización por enjambre de partículas, las colonias de hormigas y el recocido simulado, varios de ellos implementados desde cero.
+
+Consideremos, por ejemplo, la diferencia entre determinar el tonelaje que alimentaremos a la planta y el número de camiones que utilizaremos para transportarlo. Podemos expresar el primero mediante una variable continua. Para el segundo requerimos una variable entera y, como veremos, redondear una solución continua puede incrementar el costo de la flota. Estudiaremos cómo incorporar estas características en la formulación de cada problema y cómo verificar las soluciones obtenidas.
+
+Recorreremos el tema en este orden:
+
+1. **El mapa de `scipy.optimize`:** Qué familias de problemas cubre el módulo y cómo se reconoce cada una.
+2. **Raíces de ecuaciones:** La tasa interna de retorno de un proyecto con costo de cierre y el punto de operación de dos bombas de relaves en paralelo.
+3. **Optimización escalar:** El tamaño de molienda que maximiza el margen de un molino con potencia fija.
+4. **Mínimos cuadrados no lineales:** El ajuste de un modelo cinético de flotación, la incertidumbre de sus parámetros y las pérdidas robustas frente a datos atípicos.
+5. **Optimización con restricciones:** El punto de operación de un circuito de molienda y el valor económico de un kilowatt adicional.
+6. **Programación lineal y entera:** La mezcla de fases y acopios, el dimensionamiento de una flota y el pit final de una sección del yacimiento.
+7. **Optimización global:** La ubicación de pozos de drenaje alrededor de un rajo.
+8. **Más allá de <font color='darkmagenta'>Scipy</font>:** Una mezcla robusta con <strong><font color='darkmagenta'>Cvxpy</font></strong>, un programa de producción con <strong><font color='darkmagenta'>Pyomo</font></strong> y un diseño multiobjetivo de pozos con <strong><font color='darkmagenta'>DEAP</font></strong>.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+La organización general sigue la [guía de optimización de <strong><font color='darkmagenta'>Scipy</font></strong>](https://docs.scipy.org/doc/scipy/tutorial/optimize.html) y la [documentación de `scipy.optimize`](https://docs.scipy.org/doc/scipy/reference/optimize.html). La teoría de los métodos locales sigue a Nocedal y Wright (2006), y la de los programas convexos, a Boyd y Vandenberghe (2004). El método de Brent para raíces y mínimos escalares viene de Brent (1973); el solver HiGHS de programación lineal y entera, de Huangfu y Hall (2018); la evolución diferencial, de Storn y Price (1997); y el recocido dual, de Xiang y otros (1997). Para las librerías de modelamiento seguimos a Diamond y Boyd (2016) en <strong><font color='darkmagenta'>Cvxpy</font></strong>, a Bynum y otros (2021) en <strong><font color='darkmagenta'>Pyomo</font></strong>, y a Fortin y otros (2012) en <strong><font color='darkmagenta'>DEAP</font></strong>, cuyo algoritmo NSGA-II es el de Deb y otros (2002). Los modelos de proceso son los de Bond (1952) para la energía de molienda y Klimpel (1980) para la cinética de flotación, y el pit final sigue a Lerchs y Grossmann (1965) y a Picard (1976).
+:::
+
+## Preparación del entorno
+
+Usaremos el módulo `scipy.optimize`, que importaremos con su propio nombre, `optimize`, para que cada llamada deje claro de dónde viene, y el módulo `scipy.sparse`, que conocimos en la [clase de matrices dispersas](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/), para escribir las restricciones de los problemas grandes. Las librerías de la última sección se importan allí, cuando las presentemos. Importamos las dependencias:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import time
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from cycler import cycler
+from scipy import optimize, sparse
+```
+
+El módulo `time`, de la biblioteca estándar, nos servirá para medir cuánto demora cada optimizador. Las figuras siguen el esquema de publicación científica de la [clase de estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) de <strong><font color='darkmagenta'>Matplotlib</font></strong>:
+
+```{python}
+# Definimos la paleta de Okabe e Ito, que distingue bien los colores con daltonismo.
+okabe_ito = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#000000",
+]
+
+# Reunimos las convenciones de una figura para publicación en un diccionario de parámetros.
+paper_style = {
+    "figure.dpi": 90,
+    "figure.facecolor": "white",
+    "font.family": "serif",
+    "font.serif": ["STIXGeneral", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+    "font.size": 12,
+    "figure.titlesize": 14,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "figure.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "legend.title_fontsize": 10,
+    "axes.linewidth": 0.9,
+    "axes.grid": False,
+    "axes.prop_cycle": cycler(color=okabe_ito),
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 6),
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "ytick.minor.visible": True,
+    "xtick.major.size": 6,
+    "ytick.major.size": 6,
+    "xtick.minor.size": 3,
+    "ytick.minor.size": 3,
+    "xtick.major.width": 0.9,
+    "ytick.major.width": 0.9,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "lines.linewidth": 1.6,
+}
+
+# Aplicamos la hoja de estilo sobre el estilo de fábrica.
+plt.style.use(["default", paper_style])
+```
+
+Varios ejemplos usan números aleatorios, así que fijamos un generador con una semilla:
+
+```{python}
+# Creamos un generador de números aleatorios con una semilla fija.
+rng = np.random.default_rng(42)
+```
+
+## El mapa de `scipy.optimize`
+
+A fin de identificar los elementos que debemos especificar al utilizar las funciones de `scipy.optimize`, consideremos un **problema de optimización** en el cual deseamos determinar el vector de **variables de decisión** $\mathbf{x} \in \mathbb{R}^{n}$ que minimiza una **función objetivo** $f$, sujeto a un conjunto de **restricciones**.
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{\mathbf{x} \in \mathbb{R}^{n}} \quad & f(\mathbf{x}) \\
+\text{s.a.:} \quad & g_{i}(\mathbf{x}) \leq 0 \quad ;\quad i = 1, \dots, m \\
+& h_{j}(\mathbf{x}) = 0 \quad ;\quad j = 1, \dots, p \\
+& \mathbf{l} \leq \mathbf{x} \leq \mathbf{u}
+\end{aligned}
+\tag{7.1}
+$$
+:::
+
+donde las $g_{i}$ son las **restricciones de desigualdad**, las $h_{j}$ son las **restricciones de igualdad** y los vectores $\mathbf{l}$ y $\mathbf{u}$ son las **cotas** de cada variable. Maximizar una función es lo mismo que minimizar su negativo, así que todas las herramientas de <strong><font color='darkmagenta'>Scipy</font></strong> minimizan, y nosotros cambiaremos el signo cuando queramos maximizar un margen o un valor presente. Un punto que cumple todas las restricciones se llama **factible**, y el conjunto de todos ellos es la **región factible**.
+
+La forma (7.1) es tan general que ningún algoritmo la resuelve bien en todos los casos. Por eso `scipy.optimize` está organizado por **familias de problemas**, y la primera decisión es reconocer a cuál pertenece el nuestro. Las preguntas que guían esa decisión son pocas: ¿Cuántas variables hay? ¿Son continuas o enteras? ¿La función objetivo y las restricciones son lineales? ¿Tenemos sus derivadas? ¿Hay un solo mínimo o muchos? La @tbl-familias-optimize resume las familias que recorreremos:
+
+| Familia | Problema típico | Funciones de <font color='darkmagenta'>Scipy</font> | Sección |
+|---|---|---|---|
+| Raíces escalares | $f(x) = 0$ con $x \in \mathbb{R}$ | `brentq()`, `root_scalar()` | Raíces de ecuaciones |
+| Sistemas de ecuaciones | $\mathbf{F}(\mathbf{x}) = \mathbf{0}$ | `root()`, `fsolve()` | Raíces de ecuaciones |
+| Minimización escalar | $\min f(x)$ con $x \in [a, b]$ | `minimize_scalar()` | Optimización escalar |
+| Mínimos cuadrados | $\min \sum_{i} r_{i}(\boldsymbol{\theta})^{2}$ | `curve_fit()`, `least_squares()` | Mínimos cuadrados |
+| Minimización local | Problema (7.1) suave | `minimize()` | Optimización con restricciones |
+| Programación lineal | $f$, $g_{i}$ y $h_{j}$ lineales | `linprog()` | Programación lineal y entera |
+| Programación entera mixta | Lineal, con variables enteras | `milp()` | Programación lineal y entera |
+| Optimización global | Muchos mínimos locales | `differential_evolution()`, `dual_annealing()`, `basinhopping()`, `shgo()` | Optimización global |
+
+: Familias de problemas de `scipy.optimize` y las funciones que los resuelven. {#tbl-familias-optimize}
+
+Recordemos el objeto `OptimizeResult` que estudiamos en el [apunte de introducción a la teoría de optimización](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/). Al utilizar `minimize()` podemos consultar el punto obtenido mediante `x`, el valor de la función objetivo mediante `fun` y el estado y motivo de término del algoritmo mediante `success` y `message`. Los atributos adicionales dependen del método empleado. Por ejemplo, `nfev` indica el número de evaluaciones de la función cuando el método informa dicha cantidad.
+
+Observemos que las funciones de @tbl-familias-optimize difieren también en los valores que retornan. Por omisión, `brentq()` nos entrega directamente una raíz escalar, `root_scalar()` retorna un objeto `RootResults` y `curve_fit()` nos entrega los parámetros estimados y una estimación de su matriz de covarianza. En los ejemplos en que obtengamos un objeto con el atributo `success` revisaremos el estado de término antes de interpretar la solución.
+
+## Raíces de ecuaciones
+
+Encontrar una **raíz** de una función $f$ es encontrar un $x^{\ast}$ tal que $f(x^{\ast}) = 0$. Parece un tema aparte de la optimización, pero está en su corazón: El criterio de primer orden convierte la búsqueda de un mínimo en la búsqueda de una raíz del gradiente, y muchas magnitudes de ingeniería, como una tasa de retorno o un punto de operación, se definen como la solución de una ecuación.
+
+Si $f$ es continua en $[a,b]$ y $f(a)$ y $f(b)$ tienen signos opuestos, por el **teorema del valor intermedio** existe al menos una raíz en dicho intervalo. A éste lo denominaremos **intervalo de encierro** (del inglés *bracket*). Mediante el método de **bisección** evaluamos la función en el punto medio y, si éste no es una raíz, conservamos el subintervalo en cuyos extremos cambia de signo. Después de $n$ subdivisiones, su longitud es $(b-a)/2^{n}$.
+
+El **método de Brent** (Brent, 1973), implementado en `brentq()`, combina la bisección con pasos de interpolación. En el siguiente ejemplo utilizaremos una grilla para identificar intervalos de encierro y aplicaremos el método de Brent en cada uno de ellos.
+
+**Ejemplo 7.1 – La tasa interna de retorno de un proyecto con cierre:** Consideremos un proyecto minero pequeño, con flujos de caja anuales en millones de dólares (MUS\$): Una inversión de 420 MUS\$ en el año 0, once años de operación con un flujo neto de 95 MUS\$ cada uno y, en el año 12, un costo de cierre y rehabilitación de 650 MUS\$. Los valores son ilustrativos. El **valor actual neto** (VAN) a una tasa de descuento $r$ es
+
+::: {.eq-scroll}
+$$
+\mathrm{VAN}(r) = \sum_{t=0}^{12} \frac{F_{t}}{(1 + r)^{t}}
+\tag{7.2}
+$$
+:::
+
+donde $F_{t}$ es el flujo del año $t$. La **tasa interna de retorno** (TIR) es la tasa que anula el VAN, es decir, una raíz de la ecuación (7.2). En la [clase de computación simbólica](/clases/data-analytics/computacion-cientifica-en-python/computacion-simbolica-y-algebra-con-sympy/) vimos que la TIR es la raíz de un polinomio, y que un polinomio de grado alto puede tener varias raíces reales. Construyamos el flujo y evaluemos el VAN en una grilla de tasas:
+
+```{python}
+# Definimos los flujos de caja anuales del proyecto, en MUS$.
+cash_flows = np.array([-420.0] + [95.0] * 11 + [-650.0])
+years = np.arange(cash_flows.size)
+
+
+def net_present_value(rate):
+    """
+    Calcula el valor actual neto de los flujos del proyecto.
+
+    Parámetros:
+    -----------
+    rate : Tasa de descuento anual, como fracción.
+
+    Retorna:
+    --------
+    El valor actual neto, en MUS$.
+    """
+    return np.sum(cash_flows / (1 + rate) ** years)
+```
+
+La función `net_present_value()` recibe una tasa y devuelve el VAN. Evaluémosla en una grilla y busquemos los intervalos donde cambia de signo:
+
+```{python}
+# Evaluamos el VAN en una grilla de tasas de descuento.
+rate_grid = np.linspace(-0.02, 0.20, 221)
+npv_grid = np.array([net_present_value(rate_i) for rate_i in rate_grid])
+
+# Buscamos los intervalos de la grilla donde el VAN cambia de signo.
+sign_changes = np.flatnonzero(np.diff(np.sign(npv_grid)))
+print(f"VAN con tasa cero: {net_present_value(0.0):.1f} MUS$")
+print(f"Cambios de signo en la grilla: {sign_changes.size}")
+```
+
+Con tasa cero, el VAN es la simple suma de los flujos, y es negativo: El costo de cierre supera la ganancia acumulada. Sin embargo, el VAN cambia de signo dos veces en la grilla. Usemos cada intervalo como encierro para `brentq()`:
+
+```{python}
+# Refinamos cada raíz con el método de Brent dentro de su intervalo de encierro.
+irr_roots = [
+    optimize.brentq(net_present_value, rate_grid[i], rate_grid[i + 1])
+    for i in sign_changes
+]
+for root_i in irr_roots:
+    print(f"TIR: {root_i:.2%}, VAN en la raíz: {net_present_value(root_i):.1e} MUS$")
+
+# Comprobamos las raíces y el signo del VAN a ambos lados de ellas.
+np.testing.assert_allclose([net_present_value(r) for r in irr_roots], 0, atol=1e-8)
+for test_rate in [0.0, 0.05, 0.10]:
+    print(f"Tasa: {test_rate:.0%}, VAN: {net_present_value(test_rate):.2f} MUS$")
+```
+
+El proyecto tiene **dos tasas internas de retorno**, cercanas a 2.4% y 8.0%, y en ambas el VAN se anula hasta el redondeo. Grafiquemos el VAN para entender qué significa esto:
+
+```{python}
+#| label: fig-van-tasa
+#| fig-cap: "Valor actual neto de un proyecto con un costo de cierre de 650 MUS\\$ al final de su vida, en función de la tasa de descuento. El VAN se anula en dos tasas, de modo que el proyecto sólo crea valor entre ellas."
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+ax.plot(rate_grid * 100, npv_grid, color="black")
+ax.axhline(0, color="0.5", linewidth=0.8)
+ax.fill_between(
+    rate_grid * 100,
+    npv_grid,
+    0,
+    where=npv_grid > 0,
+    color=okabe_ito[2],
+    alpha=0.35,
+    label="VAN positivo",
+)
+for root_i in irr_roots:
+    ax.plot(
+        root_i * 100,
+        0,
+        "o",
+        color=okabe_ito[1],
+        markersize=6,
+    )
+    ax.annotate(
+        f"TIR = {root_i:.1%}",
+        xy=(root_i * 100, 0),
+        xytext=(root_i * 100, -45),
+        ha="center",
+        arrowprops=dict(arrowstyle="-", color="0.4"),
+    )
+ax.set_xlabel("Tasa de descuento [%]")
+ax.set_ylabel("VAN [MUS$]")
+ax.set_ylim(-110, 40)
+ax.legend(loc="upper right")
+plt.show()
+```
+
+Si sumamos los once ingresos anuales de 95 MUS\$ y restamos los 420 MUS\$ de inversión y los 650 MUS\$ de cierre, obtenemos un VAN de $-25$ MUS\$ para una tasa nula. Al aumentar la tasa de descuento disminuye en mayor proporción el valor presente del desembolso del año 12 que el de los ingresos de los primeros años. Para una tasa de 5% obtenemos un VAN positivo. Para una tasa de 10% el valor presente de los ingresos ya es insuficiente para compensar la inversión y el cierre, tal como podemos observar en @fig-van-tasa.
+
+::: {.callout-warning}
+## Tasas internas de retorno múltiples
+
+En este ejemplo tenemos dos TIR, aproximadamente 2.41% y 8.02%. El intervalo abierto comprendido entre ambas corresponde a las tasas de descuento para las cuales el VAN es positivo. Para evaluar el proyecto a una tasa dada podemos calcular directamente el VAN a dicha tasa.
+
+En efecto, si hacemos $u = 1/(1+r)$, el VAN se transforma en un polinomio en $u$ cuyos coeficientes son los flujos de caja. Tenemos dos cambios de signo y, por la **regla de los signos de Descartes**, a lo más dos raíces positivas en $u$. Las dos que hemos encontrado agotan esa posibilidad para $r > -1$. Si hubiésemos utilizado sólo los extremos 0% y 10% para encerrar una raíz, habríamos obtenido un VAN negativo en ambos. En general, una búsqueda por cambios de signo también puede omitir una raíz de multiplicidad par.
+:::
+
+◼︎
+
+Cuando el problema tiene varias incógnitas, buscamos una raíz de un **sistema de ecuaciones** $\mathbf{F}(\mathbf{x}) = \mathbf{0}$, con $\mathbf{F}: \mathbb{R}^{n} \longrightarrow \mathbb{R}^{n}$. Ya no existe un análogo del intervalo de encierro, y los métodos parten de un punto inicial y lo corrigen. El más conocido es el **método de Newton**, que reemplaza $\mathbf{F}$ por su aproximación lineal en el punto actual $\mathbf{x}_{k}$ y resuelve el sistema lineal resultante:
+
+::: {.eq-scroll}
+$$
+\mathbf{x}_{k+1} = \mathbf{x}_{k} - \mathbf{J}(\mathbf{x}_{k})^{-1}\,\mathbf{F}(\mathbf{x}_{k})
+\tag{7.3}
+$$
+:::
+
+donde $\mathbf{J}$ es la **matriz Jacobiana** de $\mathbf{F}$, cuyo elemento $(i,j)$ es $\partial F_{i}/\partial x_{j}$. En la práctica podemos calcular el incremento resolviendo el sistema $\mathbf{J}(\mathbf{x}_{k})\Delta\mathbf{x}_{k}=-\mathbf{F}(\mathbf{x}_{k})$. Si la Jacobiana es no singular en la raíz y suficientemente regular en su entorno, para un punto inicial suficientemente próximo a ella el método de Newton converge cuadráticamente. La función `root()` utiliza por omisión el método híbrido de Powell, `"hybr"`, y aproxima la Jacobiana por diferencias finitas cuando no la proporcionamos.
+
+**Ejemplo 7.2 – Dos bombas de relaves en paralelo:** Una planta concentradora envía sus relaves al tranque por una tubería común, impulsada por dos bombas centrífugas distintas que trabajan en paralelo. Cada bomba tiene una **curva característica**, que relaciona la altura que entrega, en metros de columna de pulpa, con el caudal que mueve: Mientras más caudal, menos altura. La tubería tiene una **curva del sistema**, que indica la altura necesaria para mover un caudal dado: Una altura estática, por el desnivel hasta el tranque, más las pérdidas por fricción, que crecen con el cuadrado del caudal. Con modelos cuadráticos simples, y caudales $Q_{1}$ y $Q_{2}$ en m³/h, las curvas son
+
+::: {.eq-scroll}
+$$
+H_{1}(Q_{1}) = H_{01} - a_{1} Q_{1}^{2} \quad ;\quad H_{2}(Q_{2}) = H_{02} - a_{2} Q_{2}^{2} \quad ;\quad H_{s}(Q) = H_{e} + b\,Q^{2}
+\tag{7.4}
+$$
+:::
+
+donde $H_{01}$ y $H_{02}$ son las alturas de cada bomba a caudal nulo, $H_{e}$ es la altura estática, $Q = Q_{1} + Q_{2}$ es el caudal total y $a_{1}$, $a_{2}$ y $b$ son coeficientes de pérdida. Como las bombas descargan al mismo colector, ambas deben entregar la misma altura, y esa altura debe ser la que exige la tubería. El **punto de operación** es la solución del sistema
+
+::: {.eq-scroll}
+$$
+\mathbf{F}(Q_{1}, Q_{2}) =
+\begin{pmatrix}
+H_{01} - a_{1} Q_{1}^{2} - H_{e} - b\,(Q_{1} + Q_{2})^{2} \\
+H_{02} - a_{2} Q_{2}^{2} - H_{e} - b\,(Q_{1} + Q_{2})^{2}
+\end{pmatrix}
+= \mathbf{0}
+\tag{7.5}
+$$
+:::
+
+Fijemos los parámetros, que son ilustrativos, y escribamos el sistema como una función de Python que recibe el vector de caudales y devuelve el vector de residuos:
+
+```{python}
+# Fijamos los parámetros de las bombas y de la tubería, con alturas en m y caudales en m³/h.
+pump_params = {
+    "shutoff_head_1": 62.0,
+    "loss_1": 4.0e-5,
+    "shutoff_head_2": 55.0,
+    "loss_2": 2.5e-5,
+    "static_head": 28.0,
+    "pipe_loss": 0.6e-5,
+}
+
+
+def pump_residuals(flows, params):
+    """
+    Calcula los residuos del sistema de dos bombas en paralelo.
+
+    Parámetros:
+    -----------
+    flows : Caudales de las bombas 1 y 2, en m³/h.
+    params : Diccionario con las alturas y los coeficientes de pérdida.
+
+    Retorna:
+    --------
+    La diferencia entre la altura de cada bomba y la que exige la tubería, en m.
+    """
+    flow_1, flow_2 = flows
+    system_head = params["static_head"] + params["pipe_loss"] * (flow_1 + flow_2) ** 2
+    return np.array(
+        [
+            params["shutoff_head_1"] - params["loss_1"] * flow_1**2 - system_head,
+            params["shutoff_head_2"] - params["loss_2"] * flow_2**2 - system_head,
+        ]
+    )
+```
+
+Resolvemos con `root()`, que recibe la función, un punto inicial y, con `args`, los argumentos adicionales que la función necesita. Comparamos con el caso en que sólo opera la bomba 1, que es una ecuación escalar y resolvemos con `brentq()`:
+
+```{python}
+# Resolvemos el sistema de las dos bombas desde un punto inicial razonable.
+pump_solution = optimize.root(
+    pump_residuals,
+    x0=[500.0, 500.0],
+    args=(pump_params,),
+)
+if not pump_solution.success:
+    raise RuntimeError(pump_solution.message)
+operating_flows = pump_solution.x
+assert np.all(operating_flows >= 0)
+np.testing.assert_allclose(pump_residuals(operating_flows, pump_params), 0, atol=1e-7)
+operating_head = (
+    pump_params["static_head"]
+    + pump_params["pipe_loss"] * operating_flows.sum() ** 2
+)
+
+# Resolvemos el caso en que opera sólo la bomba 1.
+single_flow = optimize.brentq(
+    lambda flow: pump_residuals([flow, 0.0], pump_params)[0],
+    0.0,
+    2000.0,
+)
+
+print(pump_solution.success, pump_solution.message)
+print(f"Caudales: {operating_flows.round(0)} m³/h, total {operating_flows.sum():.0f} m³/h")
+print(f"Altura de operación: {operating_head:.1f} m")
+print(f"Bomba 1 sola: {single_flow:.0f} m³/h")
+```
+
+El método converge, y su mensaje lo confirma. Las dos bombas mueven 724 y 748 m³/h, 1472 m³/h en total, a una altura de 41 m. La bomba 1 sola movería 860 m³/h: Agregar la segunda bomba aumenta el caudal en un 71%, no en un 100%, porque el caudal adicional aumenta la fricción en la tubería común y obliga a ambas bombas a trabajar a mayor altura. Para visualizarlo, calculemos las curvas de cada bomba, su suma horizontal y la curva del sistema:
+
+```{python}
+# Calculamos el caudal de cada bomba en una grilla de alturas, con cero sobre su altura máxima.
+head_grid = np.linspace(28, 62, 300)
+flow_pump_1 = np.sqrt(
+    np.clip(
+        pump_params["shutoff_head_1"] - head_grid,
+        0,
+        None,
+    ) / pump_params["loss_1"]
+)
+flow_pump_2 = np.sqrt(
+    np.clip(
+        pump_params["shutoff_head_2"] - head_grid,
+        0,
+        None,
+    ) / pump_params["loss_2"]
+)
+combined_flow = flow_pump_1 + flow_pump_2
+
+# Ocultamos el tramo de la bomba 2 sobre su altura máxima, donde no entrega caudal.
+flow_pump_2 = np.where(
+    head_grid < pump_params["shutoff_head_2"],
+    flow_pump_2,
+    np.nan,
+)
+
+# Calculamos la curva de la tubería en una grilla de caudales.
+flow_grid = np.linspace(0, 2200, 300)
+system_curve = pump_params["static_head"] + pump_params["pipe_loss"] * flow_grid**2
+```
+
+Dos bombas en paralelo entregan, a cada altura, la suma de sus caudales, y por eso la curva combinada se obtiene sumando las curvas en la dirección horizontal:
+
+```{python}
+#| label: fig-bombas-paralelo
+#| fig-cap: "Curvas características de dos bombas de relaves, su curva combinada en paralelo y la curva del sistema de la tubería. El punto de operación es la intersección de la curva combinada con la del sistema, y la línea discontinua muestra los caudales que aporta cada bomba a esa altura."
+fig, ax = plt.subplots(figsize=(9, 4.2), layout="constrained")
+ax.plot(flow_pump_1, head_grid, label="Bomba 1")
+ax.plot(flow_pump_2, head_grid, label="Bomba 2")
+ax.plot(
+    combined_flow,
+    head_grid,
+    color="black",
+    label="Bombas en paralelo",
+)
+ax.plot(
+    flow_grid,
+    system_curve,
+    color=okabe_ito[2],
+    linestyle="--",
+    label="Curva del sistema",
+)
+ax.hlines(
+    operating_head,
+    0,
+    operating_flows.sum(),
+    color="0.5",
+    linestyle=":",
+    linewidth=1,
+)
+ax.plot(
+    operating_flows,
+    [operating_head] * 2,
+    "o",
+    color="0.3",
+    markersize=5,
+)
+ax.plot(
+    operating_flows.sum(),
+    operating_head,
+    "o",
+    color=okabe_ito[1],
+    markersize=7,
+)
+ax.set_xlabel("Caudal [m³/h]")
+ax.set_ylabel("Altura [m]")
+ax.set_xlim(0, 2200)
+ax.set_ylim(25, 65)
+ax.legend(loc="upper right")
+plt.show()
+```
+
+En @fig-bombas-paralelo podemos observar que, para una altura común de aproximadamente 41 m, las bombas aportan 724 y 748 m³/h, respectivamente. Con la primera bomba operando por sí sola obteníamos 860 m³/h. Por lo tanto, al incorporar la segunda bomba aumentamos el caudal total en $1472 - 860 = 612$ m³/h. La diferencia respecto de los 748 m³/h que aporta esta última corresponde a la disminución del caudal de la primera al aumentar las pérdidas de carga en la tubería común.
+
+Al resolver la ecuación (7.5) hemos supuesto que ambas bombas aportan caudales positivos. Si la altura requerida excediese los 55 m que entrega la segunda bomba a caudal nulo, tendríamos que revisar esta hipótesis y evaluar el régimen en que dicha rama queda cerrada. ◼︎
+
+## Optimización escalar
+
+Cuando la decisión es un solo número, el problema (7.1) se reduce a minimizar una función de una variable en un intervalo. La función `minimize_scalar()` resuelve ese caso, y con `method="bounded"` aplica de nuevo el método de Brent, ahora en su versión para mínimos: Combina la **búsqueda de la sección dorada**, que reduce el intervalo en una proporción fija en cada paso y garantiza convergencia, con interpolaciones parabólicas que convergen más rápido cuando la función es suave. No necesita derivadas, y sólo supone que la función tiene un único mínimo en el intervalo.
+
+Un problema clásico de la molienda es elegir el tamaño de finos del producto. El tamaño se mide con el **P80**, la abertura de malla por la que pasa el 80% de la masa. Moler más fino libera más mineral y mejora la recuperación en flotación, pero consume más energía. Según la **ley de Bond** (Bond, 1952), la energía específica para reducir un mineral desde un tamaño de alimentación $F_{80}$ hasta un producto $P_{80}$, ambos en µm, es
+
+::: {.eq-scroll}
+$$
+W(P_{80}) = 10\,W_{i}\left(\frac{1}{\sqrt{P_{80}}} - \frac{1}{\sqrt{F_{80}}}\right)
+\tag{7.6}
+$$
+:::
+
+donde $W$ está en kWh/t y $W_{i}$ es el **índice de trabajo** del mineral, también en kWh/t. Si el molino opera a su potencia máxima $P_{\max}$, en kW, el tratamiento horario queda determinado por el tamaño de finos: $T(P_{80}) = P_{\max} / W(P_{80})$, en t/h. Moler más fino reduce entonces el tonelaje, y la pregunta deja de ser obvia.
+
+**Ejemplo 7.3 – El tamaño de finos que maximiza el margen:** Consideremos un molino con una potencia de 20 MW, que muele un mineral con un índice de trabajo de 13 kWh/t desde un $F_{80}$ de 2000 µm. El mineral tiene una ley de cobre de 0.65%, el cobre pagable vale 7500 US\$/t y cada tonelada tratada cuesta 22 US\$ en extracción, transporte y proceso. Supondremos que la recuperación en flotación cae con el tamaño según el modelo empírico
+
+::: {.eq-scroll}
+$$
+R(P_{80}) = R_{\max} \exp\left[-\left(\frac{P_{80}}{d}\right)^{2}\right]
+\tag{7.7}
+$$
+:::
+
+con una recuperación máxima $R_{\max}$ de 0.94 y un tamaño característico $d$ de 500 µm. Estos parámetros son ilustrativos: En una operación real, la curva de recuperación se obtiene de pruebas de flotación con distintos tamaños de finos. El margen horario, en US\$/h, es el tonelaje por el margen de cada tonelada:
+
+::: {.eq-scroll}
+$$
+M(P_{80}) = T(P_{80})\,\big[g\,R(P_{80})\,p - c\big]
+\tag{7.8}
+$$
+:::
+
+donde $g$ es la ley como fracción, $p$ el precio en US\$/t de cobre y $c$ el costo por tonelada. Escribamos los tres modelos como funciones:
+
+```{python}
+# Fijamos los parámetros del molino, del mineral y de la economía.
+mill_params = {
+    "work_index_kwh_t": 13.0,
+    "feed_f80_um": 2000.0,
+    "max_power_kw": 20_000.0,
+    "grade": 0.0065,
+    "price_usd_t": 7500.0,
+    "cost_usd_t": 22.0,
+    "max_recovery": 0.94,
+    "recovery_size_um": 500.0,
+}
+
+
+def bond_energy(p80, params):
+    """
+    Calcula la energía específica de molienda según la ley de Bond.
+
+    Parámetros:
+    -----------
+    p80 : Tamaño del producto, en µm.
+    params : Diccionario con el índice de trabajo y el tamaño de alimentación.
+
+    Retorna:
+    --------
+    La energía específica, en kWh/t.
+    """
+    return 10 * params["work_index_kwh_t"] * (
+        1 / np.sqrt(p80) - 1 / np.sqrt(params["feed_f80_um"])
+    )
+
+
+def flotation_recovery(p80, params):
+    """
+    Calcula la recuperación de cobre en flotación según el tamaño del producto.
+
+    Parámetros:
+    -----------
+    p80 : Tamaño del producto, en µm.
+    params : Diccionario con la recuperación máxima y el tamaño característico.
+
+    Retorna:
+    --------
+    La recuperación, como fracción.
+    """
+    return params["max_recovery"] * np.exp(-((p80 / params["recovery_size_um"]) ** 2))
+
+
+def hourly_margin(p80, params):
+    """
+    Calcula el margen horario de un molino que opera a su potencia máxima.
+
+    Parámetros:
+    -----------
+    p80 : Tamaño del producto, en µm.
+    params : Diccionario con los parámetros del molino, del mineral y de la economía.
+
+    Retorna:
+    --------
+    El margen, en US$/h.
+    """
+    throughput = params["max_power_kw"] / bond_energy(p80, params)
+    unit_margin = (
+        params["grade"] * flotation_recovery(p80, params) * params["price_usd_t"]
+        - params["cost_usd_t"]
+    )
+    return throughput * unit_margin
+```
+
+Para maximizar el margen, minimizamos su negativo en el intervalo de 50 a 400 µm. Contamos además cuántas veces el método evalúa la función:
+
+```{python}
+# Minimizamos el negativo del margen en un intervalo razonable de tamaños de finos.
+grind_result = optimize.minimize_scalar(
+    lambda p80: -hourly_margin(p80, mill_params),
+    bounds=(50, 400),
+    method="bounded",
+)
+if not grind_result.success:
+    raise RuntimeError(grind_result.message)
+best_p80 = grind_result.x
+best_throughput = mill_params["max_power_kw"] / bond_energy(best_p80, mill_params)
+
+print(grind_result.success, grind_result.message)
+print(f"P80 óptimo: {best_p80:.0f} µm, con {grind_result.nfev} evaluaciones")
+print(f"Tratamiento: {best_throughput:.0f} t/h")
+print(f"Recuperación: {flotation_recovery(best_p80, mill_params):.1%}")
+print(f"Margen: {-grind_result.fun / 1000:.1f} kUS$/h")
+```
+
+Con apenas nueve evaluaciones, el método encuentra un P80 óptimo cercano a 200 µm. Con ese tamaño de finos, el molino trata unas 3180 t/h con una recuperación de 80%. Calculemos las curvas en una grilla para ver cómo se equilibran los dos efectos:
+
+```{python}
+# Evaluamos el tratamiento, la recuperación y el margen en una grilla de tamaños de finos.
+p80_grid = np.linspace(60, 400, 300)
+throughput_grid = mill_params["max_power_kw"] / bond_energy(p80_grid, mill_params)
+recovery_grid = flotation_recovery(p80_grid, mill_params)
+margin_grid = hourly_margin(p80_grid, mill_params)
+```
+
+La figura tiene dos paneles: El primero muestra los dos efectos que compiten y el segundo, el margen que resulta de ellos:
+
+```{python}
+#| label: fig-molienda-optima
+#| fig-cap: "Tamaño de finos óptimo para un molino de 20 MW. (a) Al moler más grueso, el tratamiento horario aumenta y la recuperación en flotación disminuye. (b) El margen horario combina ambos efectos y alcanza su máximo cerca de un P80 de 200 µm."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    layout="constrained",
+)
+axes[0].plot(p80_grid, throughput_grid, color=okabe_ito[0])
+axes[0].set_xlabel("P80 [µm]")
+axes[0].set_ylabel("Tratamiento [t/h]", color=okabe_ito[0])
+axes[0].set_title("(a) Tonelaje y recuperación", loc="left")
+twin_ax = axes[0].twinx()
+twin_ax.plot(
+    p80_grid,
+    recovery_grid * 100,
+    color=okabe_ito[1],
+    linestyle="--",
+)
+twin_ax.set_ylabel("Recuperación [%]", color=okabe_ito[1])
+axes[1].plot(p80_grid, margin_grid / 1000, color="black")
+axes[1].axvline(
+    best_p80,
+    color="0.5",
+    linestyle=":",
+    linewidth=1,
+)
+axes[1].plot(
+    best_p80,
+    -grind_result.fun / 1000,
+    "o",
+    color=okabe_ito[1],
+    markersize=6,
+)
+axes[1].set_xlabel("P80 [µm]")
+axes[1].set_ylabel("Margen [kUS$/h]")
+axes[1].set_title("(b) Margen horario", loc="left")
+plt.show()
+```
+
+En el panel (a) de @fig-molienda-optima podemos observar que al aumentar el $P_{80}$ de 100 a 300 µm el tratamiento horario aumenta a más del doble y la recuperación disminuye de aproximadamente 90% a 66%. Al combinar ambos efectos obtenemos el máximo del margen horario en las proximidades de 200 µm. Entre 170 y 230 µm la variación del margen es inferior al 2% en el panel (b). Hemos modificado el tamaño de finos manteniendo fijos los parámetros del modelo. Para estudiar la sensibilidad del resultado a la curva de recuperación tendríamos que modificar sus parámetros y repetir la optimización.
+
+Para el $P_{80}$ obtenido alimentaríamos a la flotación aproximadamente 3179 t/h. Volvamos a la capacidad de 3000 t/h que consideramos al inicio de la clase. En esas condiciones excederíamos la capacidad en 179 t/h. Más adelante incorporaremos explícitamente esta restricción y estudiaremos el efecto del tiempo de residencia sobre la recuperación. ◼︎
+
+## Mínimos cuadrados no lineales
+
+Buena parte del trabajo de un ingeniero de procesos consiste en ajustar modelos a datos: Una curva de recuperación a una prueba de flotación, un modelo de potencia a los datos de un molino o un variograma a sus valores experimentales. Si el modelo $y = m(t; \boldsymbol{\theta})$ depende de un vector de parámetros $\boldsymbol{\theta} \in \mathbb{R}^{k}$, y tenemos $n$ observaciones $(t_{i}, y_{i})$, los **residuos** son las diferencias $r_{i}(\boldsymbol{\theta}) = y_{i} - m(t_{i}; \boldsymbol{\theta})$, y el método de **mínimos cuadrados** elige los parámetros que minimizan
+
+::: {.eq-scroll}
+$$
+S(\boldsymbol{\theta}) = \frac{1}{2} \sum_{i=1}^{n} \left(\frac{r_{i}(\boldsymbol{\theta})}{\sigma_{i}}\right)^{2}
+\tag{7.9}
+$$
+:::
+
+donde $\sigma_{i}$ es la desviación estándar del error de medición de la observación $i$, que pondera más las observaciones precisas. Cuando el modelo es lineal en los parámetros, como una recta o un polinomio, el mínimo se obtiene resolviendo un sistema lineal. Cuando no lo es, hay que iterar. Los métodos de esta familia aprovechan la estructura de suma de cuadrados: Aproximan cada residuo por su desarrollo lineal, como en el método de Newton de la ecuación (7.3), y resuelven en cada paso un problema de mínimos cuadrados lineal. El **método de Levenberg–Marquardt** agrega a ese paso una penalización que lo acorta cuando la aproximación lineal es mala, y el método de **región de confianza reflectiva** (`"trf"`), que es el que usa por defecto la función `least_squares()`, permite además imponer cotas a los parámetros.
+
+<strong><font color='darkmagenta'>Scipy</font></strong> ofrece dos interfaces. La función `curve_fit()`, que ya usamos para ajustar el variograma en la clase anterior, recibe directamente el modelo y los datos, y devuelve los parámetros y su matriz de covarianza. La función `least_squares()` recibe la función de residuos, y a cambio de ese trabajo extra permite cambiar la forma en que se penalizan los residuos.
+
+Un ensayo de **flotación batch** mide cómo se recupera el mineral valioso a lo largo del tiempo: Se flota una muestra en una celda de laboratorio y se retiran los concentrados a tiempos crecientes, de modo que cada análisis entrega la recuperación acumulada hasta ese momento. El **modelo de Klimpel** (Klimpel, 1980) supone que las partículas flotan con constantes cinéticas distribuidas uniformemente entre cero y un máximo $k$, y predice la recuperación acumulada
+
+::: {.eq-scroll}
+$$
+R(t) = R_{\infty}\left[1 - \frac{1 - e^{-k t}}{k t}\right]
+\tag{7.10}
+$$
+:::
+
+donde $R_{\infty}$ es la recuperación a tiempo infinito, $k$ está en 1/min y $t$ en minutos. El modelo es no lineal en $k$, y sus dos parámetros tienen interpretación física: $R_{\infty}$ dice cuánto mineral es recuperable y $k$, qué tan rápido flota.
+
+**Ejemplo 7.4 – Ajuste de la cinética de una prueba de flotación:** Consideremos un ensayo batch con concentrados retirados a los 0.5, 1, 2, 4, 6, 8, 12 y 16 minutos. Los datos son **sintéticos**: Los generamos con el modelo de Klimpel, con una recuperación máxima de 92% y una constante de 0.85 1/min, y les agregamos un error de medición Gaussiano con desviación estándar de 1 punto porcentual, que es del orden del error de un análisis químico de laboratorio. Definimos el modelo y generamos los datos:
+
+```{python}
+def klimpel_recovery(time_min, max_recovery, rate_constant):
+    """
+    Calcula la recuperación acumulada de una flotación batch según el modelo de Klimpel.
+
+    Parámetros:
+    -----------
+    time_min : Tiempo de flotación, en minutos.
+    max_recovery : Recuperación a tiempo infinito, en %.
+    rate_constant : Constante cinética máxima, en 1/min.
+
+    Retorna:
+    --------
+    La recuperación acumulada, en %.
+    """
+    kt = rate_constant * time_min
+    return max_recovery * (1 - (1 - np.exp(-kt)) / kt)
+```
+
+La función `klimpel_recovery()` sigue la firma que exige `curve_fit()`: La variable independiente primero y los parámetros después, como argumentos separados. Generamos el ensayo:
+
+```{python}
+# Definimos los tiempos de retiro de los concentrados y los parámetros verdaderos.
+flotation_times = np.array([0.5, 1, 2, 4, 6, 8, 12, 16])
+true_kinetics = (92.0, 0.85)
+assay_sigma = 1.0
+
+# Generamos las recuperaciones medidas con un error de medición Gaussiano.
+measured_recovery = klimpel_recovery(flotation_times, *true_kinetics) + rng.normal(
+    0,
+    assay_sigma,
+    size=flotation_times.size,
+)
+print(measured_recovery.round(1))
+```
+
+Ajustamos el modelo con `curve_fit()`. El argumento `p0` entrega un punto inicial, `sigma` informa la desviación estándar de cada medición y `absolute_sigma=True` indica que esa desviación es conocida en las unidades de los datos, de modo que la covarianza de los parámetros no se reescala con los residuos:
+
+```{python}
+# Ajustamos el modelo de Klimpel ponderando por el error de medición.
+kinetic_params, kinetic_cov = optimize.curve_fit(
+    klimpel_recovery,
+    flotation_times,
+    measured_recovery,
+    p0=[90.0, 1.0],
+    sigma=np.full(flotation_times.size, assay_sigma),
+    absolute_sigma=True,
+)
+
+# Calculamos los errores estándar y la correlación entre los parámetros.
+kinetic_se = np.sqrt(np.diag(kinetic_cov))
+kinetic_corr = kinetic_cov[0, 1] / (kinetic_se[0] * kinetic_se[1])
+
+print(f"Recuperación máxima: {kinetic_params[0]:.1f} ± {kinetic_se[0]:.1f} %")
+print(f"Constante cinética: {kinetic_params[1]:.3f} ± {kinetic_se[1]:.3f} 1/min")
+print(f"Correlación entre los parámetros: {kinetic_corr:.2f}")
+```
+
+La matriz de covarianza que entrega `curve_fit()` se obtiene de la Jacobiana $\mathbf{J}$ de los residuos en la solución, cuyo elemento $(i, j)$ es la derivada del residuo $i$ respecto del parámetro $j$, dividida por $\sigma_{i}$:
+
+::: {.eq-scroll}
+$$
+\mathrm{Cov}(\hat{\boldsymbol{\theta}}) \approx \left(\mathbf{J}^{\top}\mathbf{J}\right)^{-1}
+\tag{7.11}
+$$
+:::
+
+Es la misma lógica de la regresión lineal de la [clase de análisis estadístico](/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/), aplicada a la aproximación lineal del modelo en torno a la solución. Por eso los errores estándar son confiables cuando el modelo es casi lineal en el rango de incertidumbre de los parámetros, y deben tomarse con cautela cuando no lo es.
+
+La correlación estimada entre $R_{\infty}$ y $k$ es de aproximadamente $-0.79$. En el intervalo de tiempos observado podemos compensar parcialmente una disminución de la constante cinética con un aumento de la recuperación asintótica. A fin de estudiar el efecto conjunto de ambos parámetros sobre la curva ajustada, generemos pares de valores a partir de una distribución Normal bivariada con la media y la matriz de covarianza que hemos estimado.
+
+```{python}
+# Evaluamos el modelo ajustado en una grilla de tiempos.
+time_grid = np.linspace(0.2, 18, 300)
+fitted_recovery = klimpel_recovery(time_grid, *kinetic_params)
+
+# Propagamos la incertidumbre de los parámetros sorteando 2000 pares de la normal bivariada.
+param_draws = rng.multivariate_normal(kinetic_params, kinetic_cov, size=2000)
+curve_draws = klimpel_recovery(
+    time_grid[None, :],
+    param_draws[:, [0]],
+    param_draws[:, [1]],
+)
+curve_band = np.percentile(curve_draws, [2.5, 97.5], axis=0)
+```
+
+Para cada tiempo de la grilla hemos calculado los percentiles 2.5 y 97.5 de las recuperaciones simuladas. Grafiquemos la banda puntual resultante junto con los pares de parámetros utilizados en el cálculo.
+
+```{python}
+#| label: fig-cinetica-flotacion
+#| fig-cap: "Ajuste del modelo de Klimpel a un ensayo de flotación batch sintético. (a) Recuperación acumulada medida, curva ajustada y banda de 95% por la incertidumbre de los parámetros. (b) Pares de parámetros sorteados de su distribución estimada: La nube inclinada muestra la correlación negativa entre la recuperación máxima y la constante cinética."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    layout="constrained",
+)
+axes[0].fill_between(
+    time_grid,
+    curve_band[0],
+    curve_band[1],
+    color=okabe_ito[0],
+    alpha=0.25,
+    label="Banda de 95%",
+)
+axes[0].plot(
+    time_grid,
+    fitted_recovery,
+    color=okabe_ito[0],
+    label="Modelo ajustado",
+)
+axes[0].errorbar(
+    flotation_times,
+    measured_recovery,
+    yerr=assay_sigma,
+    fmt="o",
+    color="black",
+    markersize=4,
+    capsize=2,
+    label="Ensayo",
+)
+axes[0].set_xlabel("Tiempo de flotación [min]")
+axes[0].set_ylabel("Recuperación acumulada [%]")
+axes[0].set_title("(a) Cinética de flotación", loc="left")
+axes[0].legend(loc="lower right")
+axes[1].plot(
+    param_draws[:, 0],
+    param_draws[:, 1],
+    ".",
+    color=okabe_ito[0],
+    markersize=2,
+    alpha=0.4,
+)
+axes[1].plot(
+    *kinetic_params,
+    "o",
+    color=okabe_ito[1],
+    markersize=6,
+    label="Estimación",
+)
+axes[1].plot(
+    *true_kinetics,
+    "*",
+    color="black",
+    markersize=10,
+    label="Valor verdadero",
+)
+axes[1].set_xlabel(r"$R_{\infty}$ [%]")
+axes[1].set_ylabel(r"$k$ [1/min]")
+axes[1].set_title("(b) Incertidumbre de los parámetros", loc="left")
+axes[1].legend(loc="upper right")
+plt.show()
+```
+
+En el panel (b) de @fig-cinetica-flotacion podemos observar que los mayores valores de $R_{\infty}$ tienden a estar asociados a los menores valores de $k$. Si generásemos ambos parámetros independientemente, perderíamos esta relación y modificaríamos la amplitud de la banda del panel (a).
+
+Para construir esta banda hemos evaluado la recuperación media del modelo para cada par de parámetros. Para obtener un intervalo de predicción para una nueva medición requeriríamos agregar la variabilidad del ensayo a la incertidumbre de los parámetros. Adicionalmente, los percentiles que hemos calculado corresponden a cada tiempo por separado. ◼︎
+
+Si dos residuos estandarizados tienen magnitudes 1 y 10, sus contribuciones a la suma de cuadrados de la ecuación (7.9) son 1 y 100, respectivamente. Esta ponderación explica la sensibilidad del ajuste a los **datos atípicos**. Bajo el supuesto de errores Gaussianos independientes con varianzas conocidas podemos interpretar el criterio como uno de máxima verosimilitud, aunque para calcular la suma de cuadrados basta disponer de los residuos y sus escalas.
+
+Mediante `least_squares()` podemos utilizar una **pérdida robusta** $\rho$. Si denotamos por $z=(r_{i}/\sigma_{i})^{2}$ el cuadrado del residuo estandarizado y por $s$ la escala que especificamos mediante `f_scale`, el criterio es $\frac{1}{2}\sum_{i}s^{2}\rho(z/s^{2})$. Consideremos las siguientes tres funciones de pérdida.
+
+::: {.eq-scroll}
+$$
+\rho_{\text{soft-l1}}(z) = 2\left(\sqrt{1 + z} - 1\right) \quad ;\quad
+\rho_{\text{Huber}}(z) =
+\begin{cases}
+z & \text{si } z \leq 1 \\
+2\sqrt{z} - 1 & \text{si } z > 1
+\end{cases} \quad ;\quad
+\rho_{\text{Cauchy}}(z) = \ln(1 + z)
+\tag{7.12}
+$$
+:::
+
+Las dos primeras crecen como la raíz de $z$, es decir, como el valor absoluto del residuo, y equivalen a una regresión en norma 1 para los residuos grandes. La pérdida de Cauchy crece aún más lento, como un logaritmo, y casi ignora los residuos muy grandes.
+
+**Ejemplo 7.5 – Un ensayo con dos muestras dudosas:** Supongamos que en un segundo ensayo, con el mismo mineral y los mismos tiempos, dos muestras salieron mal: La del minuto 4 perdió parte del concentrado al filtrar y entrega una recuperación 15 puntos menor que la real, y la del minuto 12 fue contaminada con concentrado de otra prueba y entrega 6 puntos más. Generamos el ensayo y escribimos la función de residuos que espera `least_squares()`:
+
+```{python}
+# Generamos un segundo ensayo con el mismo mineral y dos muestras alteradas.
+corrupted_recovery = klimpel_recovery(flotation_times, *true_kinetics) + rng.normal(
+    0,
+    assay_sigma,
+    size=flotation_times.size,
+)
+corrupted_recovery[flotation_times == 4] -= 15
+corrupted_recovery[flotation_times == 12] += 6
+
+
+def kinetic_residuals(params, time_min, recovery, sigma):
+    """
+    Calcula los residuos ponderados del modelo de Klimpel.
+
+    Parámetros:
+    -----------
+    params : Recuperación máxima, en %, y constante cinética, en 1/min.
+    time_min : Tiempos de flotación, en minutos.
+    recovery : Recuperaciones medidas, en %.
+    sigma : Desviación estándar del error de medición, en puntos porcentuales.
+
+    Retorna:
+    --------
+    Los residuos divididos por la desviación estándar.
+    """
+    return (recovery - klimpel_recovery(time_min, *params)) / sigma
+```
+
+Ajustamos con la pérdida cuadrática y con las tres pérdidas robustas, todas con una escala de 2, es decir, consideramos grande un residuo mayor que dos desviaciones estándar. Las cotas impiden que la constante cinética se vuelva negativa durante las iteraciones:
+
+```{python}
+# Ajustamos el modelo con cada función de pérdida y guardamos los parámetros.
+robust_fits = {}
+for loss_i in ["linear", "soft_l1", "huber", "cauchy"]:
+    fit_i = optimize.least_squares(
+        kinetic_residuals,
+        x0=[90.0, 1.0],
+        args=(flotation_times, corrupted_recovery, assay_sigma),
+        loss=loss_i,
+        f_scale=2.0,
+        bounds=([50.0, 0.01], [100.0, 10.0]),
+    )
+    if not fit_i.success:
+        raise RuntimeError(fit_i.message)
+    robust_fits[loss_i] = fit_i.x
+
+robust_table = pd.DataFrame(
+    robust_fits,
+    index=["Recuperación máxima [%]", "Constante cinética [1/min]"],
+).T
+robust_table.loc["Valor verdadero"] = true_kinetics
+robust_table.round(3)
+```
+
+La pérdida cuadrática (`"linear"`, en la nomenclatura de <strong><font color='darkmagenta'>Scipy</font></strong>, porque deja los residuos al cuadrado sin transformar) se deja arrastrar por las dos muestras dudosas, y su constante cinética se aleja claramente del valor verdadero. Las tres pérdidas robustas recuperan estimaciones mucho más cercanas, y la de Cauchy es la que menos se deja influir. Para entender por qué, calculemos las cuatro funciones de pérdida y las curvas ajustadas:
+
+```{python}
+# Evaluamos cada función de pérdida en una grilla de residuos estandarizados.
+residual_grid = np.linspace(-6, 6, 400)
+z_grid = (residual_grid / 2.0) ** 2
+loss_curves = {
+    "Cuadrática": z_grid,
+    "Soft-l1": 2 * (np.sqrt(1 + z_grid) - 1),
+    "Huber": np.where(z_grid <= 1, z_grid, 2 * np.sqrt(z_grid) - 1),
+    "Cauchy": np.log1p(z_grid),
+}
+
+# Evaluamos las curvas ajustadas con cada pérdida.
+robust_curves = {
+    loss_i: klimpel_recovery(time_grid, *params_i)
+    for loss_i, params_i in robust_fits.items()
+}
+```
+
+La figura compara las pérdidas, escaladas igual que en el ajuste, y las curvas que producen:
+
+```{python}
+#| label: fig-perdidas-robustas
+#| fig-cap: "Ajuste robusto del modelo de Klimpel. (a) Funciones de pérdida con una escala de 2 desviaciones estándar: Las pérdidas robustas crecen más lento que la cuadrática para los residuos grandes. (b) Ensayo con dos muestras alteradas (cuadrados) y curvas ajustadas con la pérdida cuadrática y con la de Cauchy, junto con la curva verdadera."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.8),
+    layout="constrained",
+)
+for (name_i, curve_i), style_i in zip(loss_curves.items(), ["-", "--", "-.", ":"]):
+    axes[0].plot(
+        residual_grid,
+        curve_i,
+        linestyle=style_i,
+        label=name_i,
+    )
+axes[0].set_ylim(0, 9)
+axes[0].set_xlabel(r"Residuo estandarizado $r_{i}/\sigma_{i}$")
+axes[0].set_ylabel(r"Pérdida $\rho$")
+axes[0].set_title("(a) Funciones de pérdida", loc="left")
+axes[0].legend(loc="upper center")
+outlier_mask = np.isin(flotation_times, [4, 12])
+axes[1].plot(
+    flotation_times[~outlier_mask],
+    corrupted_recovery[~outlier_mask],
+    "o",
+    color="black",
+    markersize=4,
+    label="Ensayo",
+)
+axes[1].plot(
+    flotation_times[outlier_mask],
+    corrupted_recovery[outlier_mask],
+    "s",
+    color=okabe_ito[1],
+    markersize=6,
+    label="Muestras alteradas",
+)
+axes[1].plot(
+    time_grid,
+    klimpel_recovery(time_grid, *true_kinetics),
+    color="0.6",
+    linewidth=3,
+    alpha=0.6,
+    label="Curva verdadera",
+)
+axes[1].plot(
+    time_grid,
+    robust_curves["linear"],
+    color=okabe_ito[0],
+    label="Cuadrática",
+)
+axes[1].plot(
+    time_grid,
+    robust_curves["cauchy"],
+    color=okabe_ito[2],
+    linestyle="--",
+    label="Cauchy",
+)
+axes[1].set_xlabel("Tiempo de flotación [min]")
+axes[1].set_ylabel("Recuperación acumulada [%]")
+axes[1].set_title("(b) Ajustes con datos atípicos", loc="left")
+axes[1].legend(loc="lower right")
+plt.show()
+```
+
+En el panel (a) de la @fig-perdidas-robustas, un residuo de 6 desviaciones estándar aporta 9 unidades a la pérdida cuadrática y apenas 2.3 a la de Cauchy. En el panel (b), la curva cuadrática se deja arrastrar por la muestra del minuto 4: Sube más lento y queda por debajo de los datos buenos entre los minutos 2 y 8, y para compensar termina por encima de ellos al final. La de Cauchy, en cambio, pasa entre los datos buenos y queda muy cerca de la curva verdadera, apenas por sobre ella en los tiempos largos.
+
+En la simulación conocemos los dos registros que modificamos. En un ensayo de laboratorio tendríamos que contrastar los tiempos y las recuperaciones con los registros de muestreo y revisar los residuos en función del tiempo. Por ejemplo, una sucesión de residuos del mismo signo durante los primeros minutos podría sugerir que una sola constante cinética es insuficiente para describir la recuperación de dos poblaciones de partículas. Al disminuir la influencia de las observaciones extremas también podríamos atenuar la evidencia de dicha discrepancia. ◼︎
+
+## Optimización con restricciones
+
+En el ejemplo (7.3) supusimos que el molino podía tratar todo el tonelaje que su potencia permitía. Agreguemos ahora la capacidad de la flotación, y dejemos que el tonelaje y el tamaño de finos sean dos decisiones independientes. El problema deja de ser escalar, y aparece una restricción no lineal: La potencia que consume el molino, que es el tonelaje por la energía específica de Bond, no puede superar la potencia instalada.
+
+En el [apunte de introducción a la teoría de optimización](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/) estudiamos las condiciones que caracterizan la solución de un problema con restricciones de desigualdad. Si $\mathbf{x}^{\ast}$ es un mínimo local de $f$ sujeto a $g_{i}(\mathbf{x}) \leq 0$, y las restricciones cumplen ciertas condiciones de regularidad, existen **multiplicadores de Lagrange** $\mu_{i}$ que satisfacen las **condiciones de Karush–Kuhn–Tucker**:
+
+::: {.eq-scroll}
+$$
+\nabla f(\mathbf{x}^{\ast}) + \sum_{i=1}^{m} \mu_{i}\,\nabla g_{i}(\mathbf{x}^{\ast}) = \mathbf{0} \quad ;\quad
+\mu_{i} \geq 0 \quad ;\quad
+\mu_{i}\,g_{i}(\mathbf{x}^{\ast}) = 0
+\tag{7.13}
+$$
+:::
+
+La primera condición dice que, en el óptimo, el gradiente de la función objetivo es una combinación de los gradientes de las restricciones: No hay ninguna dirección que reduzca $f$ sin violar alguna restricción. La última, llamada **holgura complementaria**, dice que una restricción que no está **activa**, es decir, que se cumple con holgura, tiene multiplicador nulo. Pero el resultado más útil para la ingeniería es la interpretación económica de los multiplicadores: Si relajamos la restricción $i$ a $g_{i}(\mathbf{x}) \leq b_{i}$, el valor óptimo de la función objetivo cambia, para variaciones pequeñas de $b_{i}$, a una tasa
+
+::: {.eq-scroll}
+$$
+\frac{\partial f^{\ast}}{\partial b_{i}} = -\mu_{i}
+\tag{7.14}
+$$
+:::
+
+Dicho de otra forma, el multiplicador es el **precio sombra** de la restricción: Cuánto mejoraría el objetivo por cada unidad adicional del recurso que la restricción limita.
+
+La función `minimize()` resuelve el problema (7.1) con varios algoritmos. Los dos que aceptan restricciones generales son `"SLSQP"`, la **programación cuadrática secuencial**, que en cada paso resuelve una aproximación cuadrática del problema con restricciones linealizadas, y `"trust-constr"`, un método de **región de confianza** que maneja las desigualdades con funciones barrera. Las restricciones se entregan como objetos: `Bounds` para las cotas, `LinearConstraint` para las restricciones lineales y `NonlinearConstraint` para las no lineales, cada uno con sus cotas inferior y superior. El apunte de optimización presenta los tres objetos con detalle.
+
+**Ejemplo 7.6 – El punto de operación de un circuito de molienda y flotación:** Retomemos el molino del ejemplo (7.3), ahora con dos variables de decisión: El tratamiento $T$, en t/h, y el tamaño de finos $P_{80}$, en µm. La flotación admite a lo más 3000 t/h, y el tamaño de finos debe estar entre 75 y 300 µm. Separamos el costo de la energía, a 95 US\$/MWh, del resto de los costos, que quedan en 20 US\$/t. El problema es
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\max_{T,\,P_{80}} \quad & T\,\big[g\,R(P_{80})\,p - c\big] - e\,T\,W(P_{80}) \\
+\text{s.a.:} \quad & T\,W(P_{80}) \leq P_{\max} \\
+& 0 \leq T \leq 3000 \\
+& 75 \leq P_{80} \leq 300
+\end{aligned}
+\tag{7.15}
+$$
+:::
+
+donde $e$ es el precio de la energía en US\$/kWh y el producto $T\,W(P_{80})$ es la potencia consumida, en kW. Escribimos la función objetivo, que recibe el vector $\mathbf{x} = (T, P_{80})$ y devuelve el negativo del margen en kUS\$/h, y la potencia consumida:
+
+```{python}
+# Agregamos los parámetros del circuito: Capacidad de flotación, costo y precio de la energía.
+circuit_params = mill_params | {
+    "cost_usd_t": 20.0,
+    "energy_usd_kwh": 0.095,
+    "max_throughput_t_h": 3000.0,
+}
+
+
+def negative_circuit_margin(x, params):
+    """
+    Calcula el negativo del margen horario del circuito de molienda y flotación.
+
+    Parámetros:
+    -----------
+    x : Tratamiento, en t/h, y P80, en µm.
+    params : Diccionario con los parámetros del molino, del mineral y de la economía.
+
+    Retorna:
+    --------
+    El negativo del margen, en kUS$/h.
+    """
+    throughput, p80 = x
+    revenue = params["grade"] * flotation_recovery(p80, params) * params["price_usd_t"]
+    energy_cost = params["energy_usd_kwh"] * bond_energy(p80, params)
+    margin = throughput * (revenue - params["cost_usd_t"] - energy_cost)
+    return -margin / 1000
+
+
+def mill_power(x, params):
+    """
+    Calcula la potencia que consume el molino.
+
+    Parámetros:
+    -----------
+    x : Tratamiento, en t/h, y P80, en µm.
+    params : Diccionario con el índice de trabajo y el tamaño de alimentación.
+
+    Retorna:
+    --------
+    La potencia, en kW.
+    """
+    throughput, p80 = x
+    return throughput * bond_energy(p80, params)
+```
+
+El operador `|` une dos diccionarios, y los valores del segundo reemplazan a los del primero cuando las llaves coinciden. Expresamos el margen en kUS\$/h para que la función objetivo y sus derivadas tengan magnitudes moderadas, lo que ayuda a los algoritmos. Construimos las restricciones y resolvemos con ambos métodos. Para `"trust-constr"` fijamos el radio inicial de su región de confianza, es decir, el tamaño del primer paso que se permite dar. Por defecto vale 1, y se mide en las unidades de las variables: Un paso de 1 t/h es diminuto frente a un tratamiento de miles de t/h, y con pasos tan pequeños las diferencias finitas del gradiente pueden anularse, lo que el método reporta con una advertencia. Un radio de 10 es más acorde con la escala del problema:
+
+```{python}
+# Construimos la restricción de potencia y las cotas de las variables.
+power_constraint = optimize.NonlinearConstraint(
+    lambda x: mill_power(x, circuit_params),
+    -np.inf,
+    circuit_params["max_power_kw"],
+)
+circuit_bounds = optimize.Bounds(
+    [0.0, 75.0],
+    [circuit_params["max_throughput_t_h"], 300.0],
+)
+
+# Fijamos las opciones de cada método: La región de confianza inicial se mide en t/h y µm.
+method_options = {
+    "SLSQP": {},
+    "trust-constr": {"initial_tr_radius": 10.0},
+}
+
+# Resolvemos con los dos métodos que aceptan restricciones generales.
+circuit_results = {}
+for method_i, options_i in method_options.items():
+    circuit_results[method_i] = optimize.minimize(
+        negative_circuit_margin,
+        x0=[2000.0, 150.0],
+        args=(circuit_params,),
+        method=method_i,
+        bounds=circuit_bounds,
+        constraints=[power_constraint],
+        options=options_i,
+    )
+
+for method_i, result_i in circuit_results.items():
+    if not result_i.success:
+        raise RuntimeError(result_i.message)
+    throughput_i, p80_i = result_i.x
+    power_i = mill_power(result_i.x, circuit_params)
+    assert np.all(result_i.x >= circuit_bounds.lb - 1e-5)
+    assert np.all(result_i.x <= circuit_bounds.ub + 1e-5)
+    assert power_i <= circuit_params["max_power_kw"] + 1e-3
+    print(f"{method_i}: {result_i.message}")
+    print(f"  T = {throughput_i:.0f} t/h, P80 = {p80_i:.1f} µm, potencia = {power_i:.0f} kW")
+    print(f"  Margen = {-result_i.fun:.2f} kUS$/h, evaluaciones = {result_i.nfev}")
+```
+
+Con ambos métodos obtenemos un tratamiento de aproximadamente 3000 t/h y un $P_{80}$ de 184.4 µm. Para este punto de operación la potencia requerida es de 20000 kW. Por lo tanto, las restricciones de capacidad de flotación y de potencia disponible se encuentran activas, dentro de la tolerancia numérica utilizada.
+
+En el ejemplo (7.3) utilizábamos toda la potencia para tratar 3179 t/h con un $P_{80}$ cercano a 200 µm. Al limitar el tratamiento podemos destinar parte de esa potencia a disminuir el tamaño del producto. Recordemos también que hemos incorporado el efecto del tiempo de residencia, de modo que al comparar los márgenes de ambos ejemplos debemos considerar este cambio en el modelo de recuperación. Grafiquemos las curvas de nivel del margen horario y la restricción de potencia en función de ambas variables.
+
+```{python}
+# Evaluamos el margen y la potencia en una grilla de tratamientos y tamaños de finos.
+throughput_axis = np.linspace(1500, 4000, 200)
+p80_axis = np.linspace(75, 300, 200)
+throughput_mesh, p80_mesh = np.meshgrid(throughput_axis, p80_axis)
+margin_mesh = -negative_circuit_margin([throughput_mesh, p80_mesh], circuit_params)
+power_mesh = mill_power([throughput_mesh, p80_mesh], circuit_params)
+
+# Guardamos la solución de SLSQP para marcarla en la figura.
+circuit_optimum = circuit_results["SLSQP"].x
+```
+
+La figura muestra las curvas de nivel del margen y las dos restricciones:
+
+```{python}
+#| label: fig-punto-operacion
+#| fig-cap: "Curvas de nivel del margen horario del circuito de molienda y flotación en función del tratamiento y del P80. Las zonas grises violan la potencia instalada del molino (curva negra) o la capacidad de la flotación (recta discontinua). El óptimo está en la esquina donde ambas restricciones se cruzan."
+fig, ax = plt.subplots(figsize=(9, 4.6), layout="constrained")
+contours = ax.contour(
+    throughput_mesh,
+    p80_mesh,
+    margin_mesh,
+    levels=np.arange(20, 80, 5),
+    cmap="viridis",
+    linewidths=1,
+)
+ax.contourf(
+    throughput_mesh,
+    p80_mesh,
+    power_mesh,
+    levels=[circuit_params["max_power_kw"], power_mesh.max()],
+    colors="0.85",
+)
+ax.contour(
+    throughput_mesh,
+    p80_mesh,
+    power_mesh,
+    levels=[circuit_params["max_power_kw"]],
+    colors="black",
+    linewidths=1.6,
+)
+ax.axvspan(
+    circuit_params["max_throughput_t_h"],
+    4000,
+    color="0.85",
+    alpha=0.7,
+)
+ax.axvline(
+    circuit_params["max_throughput_t_h"],
+    color="black",
+    linestyle="--",
+    linewidth=1.2,
+)
+ax.plot(
+    *circuit_optimum,
+    "o",
+    color=okabe_ito[1],
+    markersize=8,
+)
+ax.annotate(
+    "Óptimo",
+    xy=circuit_optimum,
+    xytext=(circuit_optimum[0] - 600, circuit_optimum[1] + 70),
+    arrowprops=dict(arrowstyle="->", color="0.3"),
+)
+ax.text(
+    3550,
+    110,
+    "Excede la\nflotación",
+    ha="center",
+    color="0.3",
+)
+ax.text(
+    2150,
+    95,
+    "Excede la potencia\ndel molino",
+    ha="center",
+    color="0.3",
+)
+ax.set_xlabel("Tratamiento [t/h]")
+ax.set_ylabel("P80 [µm]")
+fig.colorbar(contours, ax=ax, label="Margen [kUS$/h]")
+plt.show()
+```
+
+En la @fig-punto-operacion, el margen crece con el tratamiento y al reducir el tamaño de finos, y sin restricciones convendría tratar más y moler más fino. La curva de potencia separa los puntos que el molino puede alcanzar de los que no: Para moler más fino hay que tratar menos. El óptimo está en la esquina donde la curva de potencia se cruza con la capacidad de la flotación, y ninguna dirección factible mejora el margen desde allí. ◼︎
+
+**Ejemplo 7.7 – El valor económico de un kilowatt:** ¿Cuánto valdría aumentar la potencia del molino, por ejemplo con un motor más grande o con una mejora en el revestimiento? La ecuación (7.14) dice que la respuesta está en el multiplicador de la restricción de potencia. `"SLSQP"` guarda los multiplicadores en el atributo `multipliers`, y `"trust-constr"` en el atributo `v`, una lista con un arreglo por restricción. Comparemos ambos con una verificación numérica: Resolvemos de nuevo el problema con 100 kW adicionales y medimos cuánto aumenta el margen:
+
+```{python}
+# Leemos el multiplicador de la restricción de potencia en cada método, en kUS$/h por kW.
+slsqp_multiplier = circuit_results["SLSQP"].multipliers[0]
+trust_multiplier = circuit_results["trust-constr"].v[0][0]
+
+# Resolvemos de nuevo con 100 kW adicionales de potencia instalada.
+extra_power_params = circuit_params | {"max_power_kw": circuit_params["max_power_kw"] + 100}
+extra_power_result = optimize.minimize(
+    negative_circuit_margin,
+    x0=circuit_optimum,
+    args=(extra_power_params,),
+    method="SLSQP",
+    bounds=circuit_bounds,
+    constraints=[
+        optimize.NonlinearConstraint(
+            lambda x: mill_power(x, extra_power_params),
+            -np.inf,
+            extra_power_params["max_power_kw"],
+        )
+    ],
+)
+if not extra_power_result.success:
+    raise RuntimeError(extra_power_result.message)
+finite_difference = (circuit_results["SLSQP"].fun - extra_power_result.fun) / 100
+
+print(f"Multiplicador de SLSQP: {slsqp_multiplier * 1000:.3f} US$/h por kW")
+print(f"Multiplicador de trust-constr: {trust_multiplier * 1000:.3f} US$/h por kW")
+print(f"Diferencia finita con 100 kW: {finite_difference * 1000:.3f} US$/h por kW")
+print(f"Nuevo P80: {extra_power_result.x[1]:.1f} µm")
+```
+
+De acuerdo con ambos multiplicadores, el incremento marginal del margen horario es de 2.178 US\$/h por kW. Para un incremento de 100 kW, la aproximación lineal nos entrega $100 \times 2.178 = 217.8$ US\$/h. Al resolver nuevamente el problema obtenemos un incremento de aproximadamente 216 US\$/h, equivalente a 2.160 US\$/h por kW. La diferencia corresponde a comparar una derivada en el punto inicial con una tasa media de variación en un intervalo de 100 kW.
+
+Para interpretar este resultado recordemos que hemos descontado el costo de la energía en la función objetivo. Al disponer de 100 kW adicionales, el tratamiento se mantiene en 3000 t/h y el $P_{80}$ disminuye de 184.4 a 183.1 µm. En estas condiciones el beneficio adicional depende de la variación de la recuperación con el tamaño de finos del producto. Si modificásemos apreciablemente la potencia disponible, tendríamos que revisar nuevamente cuáles de las restricciones permanecen activas. ◼︎
+
+## Programación lineal y entera
+
+Cuando la función objetivo y todas las restricciones son lineales, el problema (7.1) se convierte en un **programa lineal**:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{\mathbf{x} \in \mathbb{R}^{n}} \quad & \mathbf{c}^{\top}\mathbf{x} \\
+\text{s.a.:} \quad & \mathbf{A}_{\text{ub}}\,\mathbf{x} \leq \mathbf{b}_{\text{ub}} \\
+& \mathbf{A}_{\text{eq}}\,\mathbf{x} = \mathbf{b}_{\text{eq}} \\
+& \mathbf{l} \leq \mathbf{x} \leq \mathbf{u}
+\end{aligned}
+\tag{7.16}
+$$
+:::
+
+donde $\mathbf{c}$ es el vector de costos, y cada fila de las matrices $\mathbf{A}_{\text{ub}}$ y $\mathbf{A}_{\text{eq}}$ contiene los coeficientes de una restricción. En el [apunte de optimización aplicada a machine learning](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-aplicada-al-aprendizaje-automatico/) vimos que la región factible de un programa lineal es un poliedro convexo y que, si el problema tiene solución, alguno de sus vértices es óptimo. Esa propiedad es la que aprovecha el **método símplex**, que recorre los vértices del poliedro mejorando el objetivo en cada paso. Los **métodos de punto interior**, en cambio, avanzan por el interior de la región. La función `linprog()` usa por defecto el solver **HiGHS** (Huangfu y Hall, 2018), que implementa ambas familias y resuelve en segundos problemas con cientos de miles de variables.
+
+Lo que hace de la programación lineal una herramienta de gestión, y no sólo de cálculo, es la **dualidad**. Cada restricción tiene un multiplicador, igual que en la ecuación (7.13), y en un programa lineal ese multiplicador es exactamente el precio sombra del recurso. `linprog()` los devuelve en los atributos `ineqlin.marginals`, `eqlin.marginals`, `lower.marginals` y `upper.marginals`, cada uno igual a la derivada del valor óptimo de `fun` respecto del lado derecho de la restricción correspondiente.
+
+**Ejemplo 7.8 – La mezcla de alimentación a la planta:** Una planta concentradora procesa 72 kt/d (3000 t/h), y su alimentación puede provenir de cuatro fases del rajo y de dos acopios. Cada fuente tiene una ley de cobre, un contenido de arsénico, un índice de trabajo y una disponibilidad diaria, y su extracción o remanejo tiene un costo propio. Los datos son ilustrativos. La planta impone dos condiciones a la mezcla: El arsénico medio no puede superar 250 ppm, porque por sobre ese nivel el concentrado paga multas en la fundición, y el índice de trabajo medio no puede superar 14 kWh/t, porque un mineral más duro reduciría el tratamiento. Construimos la tabla de fuentes:
+
+```{python}
+# Construimos la tabla de fuentes de mineral con sus atributos.
+sources = pd.DataFrame(
+    {
+        "cu_pct": [1.05, 0.62, 0.80, 0.70, 0.90, 0.42],
+        "as_ppm": [420, 80, 250, 150, 600, 50],
+        "work_index_kwh_t": [15.5, 12.0, 14.0, 16.5, 13.0, 11.5],
+        "available_kt_d": [40, 60, 35, 30, 20, 50],
+        "cost_usd_t": [2.0, 1.6, 1.8, 2.2, 3.0, 2.5],
+    },
+    index=["Fase 1", "Fase 2", "Fase 3", "Fase 4", "Acopio de alta ley", "Acopio de baja ley"],
+)
+sources
+```
+
+Con una recuperación fija de 86%, un precio del cobre pagable de 7500 US\$/t y un costo de proceso de 9 US\$/t, el valor neto de una tonelada de la fuente $i$, en US\$/t, es
+
+::: {.eq-scroll}
+$$
+v_{i} = \frac{g_{i}}{100}\,R\,p - c_{i} - c_{\text{proc}}
+\tag{7.17}
+$$
+:::
+
+donde $g_{i}$ es la ley en porcentaje y $c_{i}$ el costo de la fuente. Si $x_{i}$ son las kilotoneladas diarias que se envían desde la fuente $i$, el valor diario de la mezcla es $\sum_{i} v_{i} x_{i}$, en kUS\$/d. Las condiciones sobre los promedios se vuelven lineales al multiplicarlas por el tonelaje total: Que el arsénico medio no supere un límite $L$ equivale a $\sum_{i} a_{i} x_{i} \leq L \sum_{i} x_{i}$, es decir, a $\sum_{i} (a_{i} - L)\,x_{i} \leq 0$, donde $a_{i}$ es el arsénico de la fuente $i$. Calculamos los valores y armamos las matrices del programa:
+
+```{python}
+# Calculamos el valor neto de cada fuente, en US$/t.
+plant_feed_kt_d = 72.0
+source_value = (
+    sources["cu_pct"] / 100 * 0.86 * 7500 - sources["cost_usd_t"] - 9.0
+)
+
+
+def solve_blend(arsenic_limit_ppm, work_index_limit=14.0):
+    """
+    Resuelve la mezcla de alimentación que maximiza el valor diario.
+
+    Parámetros:
+    -----------
+    arsenic_limit_ppm : Arsénico medio máximo de la mezcla, en ppm.
+    work_index_limit : Índice de trabajo medio máximo de la mezcla, en kWh/t.
+
+    Retorna:
+    --------
+    El resultado de linprog(), con las toneladas diarias de cada fuente en kt/d.
+    """
+    a_ub = np.vstack(
+        [
+            sources["as_ppm"] - arsenic_limit_ppm,
+            sources["work_index_kwh_t"] - work_index_limit,
+        ]
+    )
+    return optimize.linprog(
+        -source_value.to_numpy(),
+        A_ub=a_ub,
+        b_ub=np.zeros(2),
+        A_eq=np.ones((1, len(sources))),
+        b_eq=[plant_feed_kt_d],
+        bounds=list(zip(np.zeros(len(sources)), sources["available_kt_d"])),
+        method="highs",
+    )
+```
+
+La función `solve_blend()` recibe los límites de la mezcla, para que podamos repetir el cálculo con otros valores, y devuelve el resultado completo de `linprog()`. Resolvemos el caso base:
+
+```{python}
+# Resolvemos la mezcla con los límites de la planta.
+blend = solve_blend(250)
+if not blend.success:
+    raise RuntimeError(blend.message)
+np.testing.assert_allclose(blend.x.sum(), plant_feed_kt_d)
+assert np.all(blend.ineqlin.residual >= -1e-7)
+blend_kt = pd.Series(blend.x, index=sources.index)
+
+print(blend.message)
+print(f"Valor de la mezcla: {-blend.fun:.0f} kUS$/d")
+print(f"Ley media: {blend.x @ sources['cu_pct'] / plant_feed_kt_d:.3f} %")
+print(f"Arsénico medio: {blend.x @ sources['as_ppm'] / plant_feed_kt_d:.0f} ppm")
+mean_work_index = blend.x @ sources["work_index_kwh_t"] / plant_feed_kt_d
+print(f"Índice de trabajo medio: {mean_work_index:.2f} kWh/t")
+blend_kt.round(1)
+```
+
+La mezcla óptima usa sólo dos fuentes: 36 kt/d de la fase 1, la de mayor ley, y 36 kt/d de la fase 2, la de menor arsénico. Con esa proporción, el arsénico medio queda exactamente en 250 ppm, mientras el índice de trabajo queda en 13.75 kWh/t, con holgura. El acopio de alta ley, que tiene buena ley pero 600 ppm de arsénico, no entra: Cada tonelada suya obligaría a reemplazar mineral de la fase 1 por mineral limpio de menor ley. Notemos que la solución es un vértice del poliedro, como anticipa la teoría: Seis variables y seis restricciones activas, entre ellas la igualdad del tonelaje, el límite de arsénico y las cuatro cotas inferiores de las fuentes que no se usan. ◼︎
+
+**Ejemplo 7.9 – El precio del arsénico:** ¿Cuánto vale relajar el límite de arsénico, por ejemplo negociando un contrato con otra fundición? Leamos los multiplicadores. Como `linprog()` minimiza el negativo del valor, un multiplicador negativo significa que relajar la restricción aumenta el valor. Además, la restricción de arsénico está escrita en ppm multiplicados por kilotoneladas, y subir el límite en 1 ppm equivale a aumentar su lado derecho en 72 ppm $\times$ kt/d. Por eso, para expresar su precio por ppm de límite, multiplicamos el multiplicador por las 72 kt/d:
+
+```{python}
+# Leemos los precios sombra de las restricciones de la mezcla.
+arsenic_price, hardness_price = -blend.ineqlin.marginals * plant_feed_kt_d
+capacity_price = -blend.eqlin.marginals[0]
+
+print(f"Arsénico: {arsenic_price:.2f} kUS$/d por ppm de límite")
+print(f"Índice de trabajo: {hardness_price:.2f} kUS$/d por kWh/t de límite")
+print(f"Capacidad de la planta: {capacity_price:.1f} kUS$/d por kt/d adicional")
+```
+
+Al incrementar el límite de arsénico en 1 ppm, la cantidad adicional de arsénico admisible en la mezcla se calcula sobre las 72 kt/d de alimentación. De allí que hayamos multiplicado el marginal de la primera desigualdad por el tonelaje diario e invertido el signo, puesto que en `linprog()` minimizamos el negativo del valor de la mezcla. El resultado es aproximadamente 5.79 kUS\$/d por ppm. Para el índice de trabajo obtenemos un precio sombra nulo, en concordancia con la holgura de $14 - 13.75 = 0.25$ kWh/t.
+
+El marginal de la igualdad de alimentación es de aproximadamente 43.1 kUS\$/d por kt/d adicional, equivalente a 43.1 US\$/t. Estudiemos ahora el intervalo en que se mantiene el precio sombra del arsénico, resolviendo nuevamente el problema para límites separados por 5 ppm.
+
+```{python}
+# Resolvemos la mezcla para una serie de límites de arsénico.
+arsenic_limits = np.arange(100, 451, 5)
+blend_runs = [solve_blend(limit_i) for limit_i in arsenic_limits]
+for run_i in blend_runs:
+    if not run_i.success:
+        raise RuntimeError(run_i.message)
+
+# Guardamos el valor y los precios sombra de cada límite.
+blend_values = np.array([-run_i.fun for run_i in blend_runs])
+arsenic_prices = np.array([-run_i.ineqlin.marginals[0] for run_i in blend_runs])
+hardness_prices = np.array([-run_i.ineqlin.marginals[1] for run_i in blend_runs])
+arsenic_prices = arsenic_prices * plant_feed_kt_d
+hardness_prices = hardness_prices * plant_feed_kt_d
+
+# Mostramos los límites en que cambian los precios sombra.
+price_table = pd.DataFrame(
+    {
+        "Límite [ppm]": arsenic_limits,
+        "Arsénico [kUS$/d por ppm]": arsenic_prices.round(2),
+        "Dureza [kUS$/d por kWh/t]": hardness_prices.round(2),
+    }
+)
+price_changes = price_table.iloc[:, 1:].diff().abs().sum(axis=1) > 0
+price_table[price_changes | (price_table.index == 0)]
+```
+
+La figura muestra el valor de la mezcla y el precio sombra del arsénico para cada límite:
+
+```{python}
+#| label: fig-valor-arsenico
+#| fig-cap: "Análisis paramétrico del límite de arsénico de la mezcla. (a) Valor diario de la mezcla óptima: Una curva lineal por tramos y cóncava. (b) Su pendiente, que es el precio sombra del arsénico, constante en cada tramo y decreciente de un tramo al siguiente."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.6),
+    layout="constrained",
+)
+axes[0].plot(arsenic_limits, blend_values, color="black")
+axes[0].plot(
+    250,
+    -blend.fun,
+    "o",
+    color=okabe_ito[1],
+    markersize=6,
+)
+axes[0].set_xlabel("Límite de arsénico [ppm]")
+axes[0].set_ylabel("Valor de la mezcla [kUS$/d]")
+axes[0].set_title("(a) Valor óptimo", loc="left")
+axes[1].step(
+    arsenic_limits,
+    arsenic_prices,
+    where="post",
+    color=okabe_ito[0],
+)
+axes[1].set_xlabel("Límite de arsénico [ppm]")
+axes[1].set_ylabel("Precio sombra [kUS$/d por ppm]")
+axes[1].set_title("(b) Precio sombra del arsénico", loc="left")
+plt.show()
+```
+
+La tabla muestra sólo los límites en que cambia algún precio sombra. Entre 140 y 265 ppm, el precio del arsénico es el de 5.8 kUS\$/d por ppm que calculamos, y por debajo de 140 ppm es algo mayor, porque allí la mezcla óptima usa otras fuentes. Cerca de 270 ppm cambia la estructura de la solución: Con más arsénico permitido, la mezcla lleva tanto mineral de la fase 1, que es el más duro, que el índice de trabajo medio llega a su límite. Desde ese punto el precio del arsénico cae a menos de un tercio y el de la dureza deja de ser nulo, y a partir de 395 ppm el arsénico deja de limitar y sólo la dureza restringe la mezcla. La @fig-valor-arsenico muestra el valor de la mezcla y el precio del arsénico en todo el rango. En el panel (a), el valor es una curva lineal por tramos y cóncava, como la de todo programa lineal que se maximiza en función del lado derecho de una restricción: Cada ppm adicional vale lo mismo o menos que el anterior. Por eso el precio sombra del caso base sirve para evaluar una negociación de algunas decenas de ppm, pero sobrestimaría el valor de una de 150 ppm. ◼︎
+
+Muchas decisiones mineras no admiten fracciones: No se compran 14.6 camiones ni se extrae medio bloque. Un **programa entero mixto** (MILP, del inglés *mixed-integer linear program*) es un programa lineal en que algunas variables deben ser enteras. El problema parece apenas distinto, pero es mucho más difícil: Ya no basta con recorrer los vértices de un poliedro, y en el peor caso el tiempo de solución crece exponencialmente con el número de variables. Los solvers modernos, como HiGHS, usan la **ramificación y acotamiento** (*branch and bound*): Resuelven la **relajación lineal**, el mismo problema sin las condiciones de integralidad, y si alguna variable queda fraccionaria, parten el problema en dos, uno con la variable redondeada hacia abajo y otro hacia arriba. La relajación de cada subproblema entrega una cota del mejor valor alcanzable en él, lo que permite descartar ramas enteras sin explorarlas. La función `milp()` de <strong><font color='darkmagenta'>Scipy</font></strong> expone ese solver, con una interfaz basada en objetos `LinearConstraint` y un vector `integrality` que indica qué variables son enteras.
+
+**Ejemplo 7.10 – El tamaño de la flota de camiones:** Una operación necesita mover al menos 95 kt/d de material y puede usar dos modelos de camión. El modelo A mueve 4.2 kt/d y cuesta 9 kUS\$/d entre arriendo, operación y mantención. El modelo B mueve 6.5 kt/d y cuesta 13.5 kUS\$/d. El taller tiene capacidad para el equivalente de 30 camiones del modelo A, y un camión B ocupa 1.6 veces más taller que uno A. Además, hay operadores para 24 camiones por turno. Los datos son ilustrativos. Con $n_{A}$ y $n_{B}$ camiones de cada modelo, el problema es
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{n_{A},\,n_{B}} \quad & 9\,n_{A} + 13.5\,n_{B} \\
+\text{s.a.:} \quad & 4.2\,n_{A} + 6.5\,n_{B} \geq 95 \\
+& n_{A} + 1.6\,n_{B} \leq 30 \\
+& n_{A} + n_{B} \leq 24 \\
+& n_{A},\,n_{B} \in \{0, 1, 2, \dots\}
+\end{aligned}
+\tag{7.18}
+$$
+:::
+
+Resolvamos primero la relajación lineal con `linprog()`, redondeemos su solución hacia arriba y comparemos con la solución entera de `milp()`. Para escribir la restricción de producción como una desigualdad del tipo $\leq$, la multiplicamos por $-1$:
+
+```{python}
+# Definimos los costos y las restricciones de la flota.
+truck_cost = np.array([9.0, 13.5])
+truck_a = np.array([[-4.2, -6.5], [1.0, 1.6], [1.0, 1.0]])
+truck_b = np.array([-95.0, 30.0, 24.0])
+
+# Resolvemos la relajación lineal y redondeamos su solución hacia arriba.
+fleet_lp = optimize.linprog(
+    truck_cost,
+    A_ub=truck_a,
+    b_ub=truck_b,
+    method="highs",
+)
+if not fleet_lp.success:
+    raise RuntimeError(fleet_lp.message)
+fleet_rounded = np.ceil(fleet_lp.x)
+
+# Resolvemos el programa entero.
+fleet_milp = optimize.milp(
+    truck_cost,
+    constraints=optimize.LinearConstraint(truck_a, -np.inf, truck_b),
+    integrality=np.ones(2),
+    bounds=optimize.Bounds(0, np.inf),
+)
+
+if not fleet_milp.success:
+    raise RuntimeError(fleet_milp.message)
+np.testing.assert_allclose(fleet_milp.x, np.rint(fleet_milp.x), atol=1e-7)
+assert np.all(truck_a @ fleet_milp.x <= truck_b + 1e-7)
+print(f"Relajación lineal: {fleet_lp.x.round(2)}, costo {fleet_lp.fun:.1f} kUS$/d")
+print(f"Redondeo hacia arriba: {fleet_rounded}, costo {truck_cost @ fleet_rounded:.1f} kUS$/d")
+print(f"Programa entero: {fleet_milp.x}, costo {fleet_milp.fun:.1f} kUS$/d")
+```
+
+La relajación lineal elige sólo camiones B, que son más baratos por kilotonelada movida, y necesita 14.6 de ellos. Redondear hacia arriba da 15 camiones B, una flota factible que cuesta 202.5 kUS\$/d. Pero la solución entera es otra: 14 camiones B y uno A, por 198 kUS\$/d. La diferencia, 4.5 kUS\$/d, suma 1.6 MUS\$ al año. Calculemos los puntos enteros factibles para entender por qué:
+
+```{python}
+# Enumeramos las flotas enteras y marcamos las factibles.
+fleet_grid_a, fleet_grid_b = np.meshgrid(np.arange(0, 25), np.arange(0, 20))
+fleet_points = np.column_stack([fleet_grid_a.ravel(), fleet_grid_b.ravel()])
+fleet_feasible = np.all(fleet_points @ truck_a.T <= truck_b + 1e-9, axis=1)
+
+# Calculamos las rectas que limitan la región factible.
+n_a_line = np.linspace(0, 24, 100)
+production_line = (95 - 4.2 * n_a_line) / 6.5
+workshop_line = (30 - n_a_line) / 1.6
+operators_line = 24 - n_a_line
+```
+
+La figura muestra la región factible de la relajación y los puntos enteros que contiene:
+
+```{python}
+#| label: fig-flota-entera
+#| fig-cap: "Programa entero de dimensionamiento de flota. La región sombreada es la región factible de la relajación lineal, limitada por la producción mínima, la capacidad del taller y los operadores. Los puntos grises son las flotas enteras factibles. El óptimo de la relajación (rombo) es fraccionario, su redondeo hacia arriba (cuadrado) es factible pero caro, y el óptimo entero (círculo) combina los dos modelos."
+fig, ax = plt.subplots(figsize=(9, 4.4), layout="constrained")
+ax.fill_between(
+    n_a_line,
+    production_line,
+    np.minimum(workshop_line, operators_line),
+    where=np.minimum(workshop_line, operators_line) >= production_line,
+    color=okabe_ito[4],
+    alpha=0.25,
+)
+ax.plot(
+    n_a_line,
+    production_line,
+    color="black",
+    label="Producción mínima",
+)
+ax.plot(
+    n_a_line,
+    workshop_line,
+    color=okabe_ito[1],
+    linestyle="--",
+    label="Taller",
+)
+ax.plot(
+    n_a_line,
+    operators_line,
+    color=okabe_ito[2],
+    linestyle="-.",
+    label="Operadores",
+)
+ax.plot(
+    *fleet_points[fleet_feasible].T,
+    "o",
+    color="0.55",
+    markersize=3,
+)
+ax.plot(
+    *fleet_lp.x,
+    "D",
+    color=okabe_ito[0],
+    markersize=8,
+    label="Relajación lineal",
+)
+ax.plot(
+    *fleet_rounded,
+    "s",
+    color=okabe_ito[3],
+    markersize=8,
+    label="Redondeo",
+)
+ax.plot(
+    *fleet_milp.x,
+    "o",
+    color=okabe_ito[5],
+    markersize=9,
+    label="Óptimo entero",
+)
+ax.set_xlim(-0.5, 24)
+ax.set_ylim(-0.5, 19)
+ax.set_xlabel("Camiones del modelo A")
+ax.set_ylabel("Camiones del modelo B")
+ax.legend(loc="upper right", ncols=2)
+plt.show()
+```
+
+En @fig-flota-entera podemos observar que el óptimo de la relajación corresponde a $95/6.5 \approx 14.62$ camiones del modelo B. Con 15 camiones de dicho modelo moveríamos 97.5 kt/d a un costo de 202.5 kUS\$/d. Al reemplazar uno de ellos por un camión del modelo A obtenemos $14 \times 6.5 + 4.2 = 95.2$ kt/d y un costo de $14 \times 13.5 + 9 = 198$ kUS\$/d.
+
+Verifiquemos las dos restricciones restantes. Utilizaríamos $14 \times 1.6 + 1 = 23.4$ de las 30 unidades de capacidad del taller y requeriríamos 15 de los 24 operadores disponibles por turno. En este caso ambas flotas son factibles y el costo de redondear la solución continua excede en 4.5 kUS\$/d al del óptimo entero. ◼︎
+
+Hay problemas enteros, sin embargo, en que la relajación lineal ya entrega una solución entera. El más importante en minería es el del **pit final**: Elegir el conjunto de bloques que maximiza el valor del rajo respetando las pendientes de sus taludes. En la [clase de <strong><font color='darkmagenta'>Seaborn</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/seaborn-y-librerias-sobre-matplotlib/) lo resolvimos como un problema de corte mínimo en un grafo, siguiendo a Picard (1976), y construimos con él las curvas de Whittle. Aquí lo escribiremos como un programa entero. Si $x_{b}$ vale uno cuando el bloque $b$ se extrae y cero si no, $v_{b}$ es su valor económico y $\mathcal{P}$ es el conjunto de pares de precedencia, donde $(b, a) \in \mathcal{P}$ significa que para extraer el bloque $b$ hay que extraer antes el bloque $a$, el problema es
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\max_{\mathbf{x}} \quad & \sum_{b} v_{b}\,x_{b} \\
+\text{s.a.:} \quad & x_{b} - x_{a} \leq 0 \quad \text{para todo } (b, a) \in \mathcal{P} \\
+& x_{b} \in \{0, 1\}
+\end{aligned}
+\tag{7.19}
+$$
+:::
+
+Cada fila de la matriz de precedencias tiene un coeficiente igual a $+1$ y otro igual a $-1$. Para verificar que es **totalmente unimodular**, consideremos una submatriz cuadrada cualquiera. Si una fila es nula, su determinante es cero. Si contiene un único elemento distinto de cero, al desarrollar por dicha fila obtenemos, salvo el signo, el determinante de una submatriz de orden inferior. En el caso restante, todas las filas suman cero y, por lo tanto, las columnas son linealmente dependientes. Por inducción, todos los menores cuadrados pertenecen a $\{-1,0,1\}$.
+
+Las filas que representan las cotas de las variables conservan esta propiedad. Como los lados derechos son enteros, todos los vértices de la región factible son enteros y la relajación lineal de la ecuación (7.19) admite una solución óptima entera. Si existiesen varios vértices óptimos, una combinación convexa de ellos también sería óptima y podría ser fraccionaria.
+
+Para este ejemplo usaremos el archivo <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>, el modelo de bloques de un yacimiento de cobre que ya conocemos de las clases anteriores. Cada fila es un bloque de 10 m $\times$ 10 m en planta y 16 m de alto, con sus coordenadas, su ley de cobre y, en miles de dólares (kUS\$), el ingreso por el cobre recuperable, el costo de procesarlo y el costo de extraerlo.
+
+::: {.dataset-download}
+[Descargar <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>](datasets/blocks_3d.csv){.dataset-download-btn download="blocks_3d.csv"}
+:::
+
+Leemos el archivo y ordenamos sus bloques en una grilla tridimensional:
+
+```{python}
+# Leemos el modelo de bloques.
+blocks = pd.read_csv("datasets/blocks_3d.csv")
+
+# Obtenemos las coordenadas de los centros de los bloques en cada eje.
+x_coords = np.sort(blocks["X"].unique())
+y_coords = np.sort(blocks["Y"].unique())
+z_coords = np.sort(blocks["Z"].unique())
+
+# Ordenamos las leyes en una grilla con índices de banco, fila y columna.
+grade_grid = np.full((z_coords.size, y_coords.size, x_coords.size), np.nan)
+grade_grid[
+    np.searchsorted(z_coords, blocks["Z"]),
+    np.searchsorted(y_coords, blocks["Y"]),
+    np.searchsorted(x_coords, blocks["X"]),
+] = blocks["Cu"]
+print(f"Bloques: {len(blocks)}, grilla de {grade_grid.shape}")
+```
+
+La @fig-modelo-bloques muestra el yacimiento en una planta y en la sección vertical que usaremos:
+
+```{python}
+#| echo: false
+# Seleccionamos un banco y la sección vertical central, y fijamos una escala logarítmica.
+bench_level = np.searchsorted(z_coords, 200)
+section_row = y_coords.size // 2
+grade_norm = mpl.colors.LogNorm(vmin=0.05, vmax=3)
+```
+
+```{python}
+#| label: fig-modelo-bloques
+#| fig-cap: "El modelo de bloques de <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>. (a) Planta del banco de cota 200 m. (b) Sección vertical este–oeste por el centro del modelo, indicada con la línea discontinua en (a), que usaremos para calcular el pit final. Los colores muestran la ley de cobre de cada bloque en escala logarítmica; los bloques en blanco no forman parte del inventario."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.2),
+    width_ratios=[1, 1.25],
+    layout="constrained",
+)
+image = axes[0].imshow(
+    grade_grid[bench_level],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, y_coords[0] - 5, y_coords[-1] + 5],
+    cmap="viridis",
+    norm=grade_norm,
+)
+axes[0].axhline(
+    y_coords[section_row],
+    color="white",
+    linestyle="--",
+    linewidth=1,
+)
+axes[0].set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+axes[0].set_title("(a) Planta, cota 200 m", loc="left")
+axes[1].imshow(
+    grade_grid[:, section_row, :],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, z_coords[0] - 8, z_coords[-1] + 8],
+    cmap="viridis",
+    norm=grade_norm,
+    aspect="auto",
+)
+axes[1].set_xlabel("Este [m]")
+axes[1].set_ylabel("Cota [m]")
+axes[1].set_title("(b) Sección este–oeste", loc="left")
+for ax_i in axes:
+    ax_i.tick_params(axis="x", rotation=30)
+fig.colorbar(
+    image,
+    ax=axes,
+    orientation="horizontal",
+    location="bottom",
+    shrink=0.6,
+    label="Ley de cobre [%]",
+)
+plt.show()
+```
+
+**Ejemplo 7.11 – El pit final de una sección:** Trabajaremos con la sección central del modelo, para que el problema sea pequeño y fácil de visualizar. Calculamos el valor de cada bloque como en la clase de <strong><font color='darkmagenta'>Seaborn</font></strong>: Un bloque se procesa sólo si su ingreso supera su costo de proceso, y siempre hay que pagar su extracción. En la sección, un bloque de 10 m de ancho y 16 m de alto exige extraer antes los tres bloques que lo cubren en el banco superior, lo que corresponde a un ángulo de talud de unos 58°. Seleccionamos los bloques de la sección y calculamos sus índices de banco y columna:
+
+```{python}
+# Seleccionamos los bloques de la sección central y calculamos su valor económico.
+inventory = (
+    blocks[blocks["Y"] == y_coords[section_row]]
+    .assign(
+        value=lambda df: np.maximum(df["revenue"] - df["plant_cost"], 0) - df["mine_cost"],
+        bench=lambda df: np.searchsorted(z_coords, df["Z"]),
+        column=lambda df: np.searchsorted(x_coords, df["X"]),
+    )
+)
+n_positive = (inventory["value"] > 0).sum()
+print(f"Bloques de la sección: {len(inventory)}, con valor positivo: {n_positive}")
+```
+
+Ojo con un detalle de los datos. La @fig-modelo-bloques muestra que el inventario no cubre toda la roca: Fuera del cuerpo mineralizado, con forma de cuña, no hay bloques, y en la cota 280 m hay una franja sin bloques dentro de él. Esas celdas no son aire, sino roca que no se estimó porque no tiene interés económico. Si las ignoramos, los bloques que están bajo ellas quedan sin precedencias, y el pit podría extraerlos sin retirar la roca que los cubre. Por eso completamos la sección: Toda celda vacía que esté bajo el bloque más alto de su columna se trata como un bloque de estéril, con el costo de extracción del estéril del modelo, 8.448 kUS\$, y sin ingreso. Las celdas sobre el bloque más alto de cada columna sí se consideran aire:
+
+```{python}
+# Enumeramos todas las celdas bajo el bloque más alto de cada columna.
+column_tops = inventory.groupby("column")["bench"].max()
+cells = pd.DataFrame(
+    [
+        (bench_j, column_i)
+        for column_i, top_i in column_tops.items()
+        for bench_j in range(top_i + 1)
+    ],
+    columns=["bench", "column"],
+)
+
+# Completamos las celdas sin inventario como bloques de estéril.
+waste_mine_cost = 8.448
+section = (
+    cells
+    .merge(
+        inventory[["bench", "column", "value", "revenue", "plant_cost", "mine_cost"]],
+        how="left",
+        on=["bench", "column"],
+    )
+    .assign(filled=lambda df: df["value"].isna())
+    .fillna(
+        {
+            "value": -waste_mine_cost,
+            "revenue": 0.0,
+            "plant_cost": 0.0,
+            "mine_cost": waste_mine_cost,
+        }
+    )
+)
+n_filled = section["filled"].sum()
+print(f"Celdas de la sección completa: {len(section)}, de ellas {n_filled} de estéril agregado")
+```
+
+Para construir la matriz de precedencias necesitamos, para cada bloque, el número de fila de cada uno de los bloques que lo cubren. Guardamos el índice de cada bloque en un diccionario cuyas llaves son los pares de banco y columna, y recorremos los tres vecinos superiores de cada bloque:
+
+```{python}
+# Asociamos cada par de banco y columna con el número de fila del bloque.
+block_index = {
+    (bench_i, column_i): i
+    for i, (bench_i, column_i) in enumerate(zip(section["bench"], section["column"]))
+}
+
+# Construimos los pares de precedencia: Cada bloque exige los tres bloques que lo cubren.
+precedence_pairs = [
+    (i, block_index[(bench_i + 1, column_i + offset_j)])
+    for i, (bench_i, column_i) in enumerate(zip(section["bench"], section["column"]))
+    for offset_j in (-1, 0, 1)
+    if (bench_i + 1, column_i + offset_j) in block_index
+]
+
+# Escribimos cada par como una fila de la matriz con un +1 y un -1.
+n_pairs = len(precedence_pairs)
+pair_rows = np.repeat(np.arange(n_pairs), 2)
+pair_cols = np.array(precedence_pairs).ravel()
+pair_data = np.tile([1.0, -1.0], n_pairs)
+precedence_matrix = sparse.csr_array(
+    (pair_data, (pair_rows, pair_cols)),
+    shape=(n_pairs, len(section)),
+)
+print(f"Pares de precedencia: {n_pairs}")
+```
+
+La matriz tiene una fila por par y una columna por bloque, con apenas dos elementos distintos de cero por fila, así que la guardamos en formato CSR. Resolvemos el programa entero con `milp()` y su relajación lineal con `linprog()`, y comparamos:
+
+```{python}
+# Resolvemos el pit final como un programa binario.
+block_value = section["value"].to_numpy()
+start = time.perf_counter()
+pit_milp = optimize.milp(
+    -block_value,
+    constraints=optimize.LinearConstraint(precedence_matrix, -np.inf, 0),
+    integrality=np.ones(len(section)),
+    bounds=optimize.Bounds(0, 1),
+)
+milp_seconds = time.perf_counter() - start
+
+# Resolvemos la relajación lineal del mismo problema.
+pit_lp = optimize.linprog(
+    -block_value,
+    A_ub=precedence_matrix,
+    b_ub=np.zeros(n_pairs),
+    bounds=(0, 1),
+    method="highs",
+)
+
+for result_i in (pit_milp, pit_lp):
+    if not result_i.success:
+        raise RuntimeError(result_i.message)
+    assert np.all(precedence_matrix @ result_i.x <= 1e-7)
+np.testing.assert_allclose(pit_lp.fun, pit_milp.fun, rtol=1e-7)
+print(f"Programa entero: {pit_milp.x.sum():.0f} bloques, valor {-pit_milp.fun / 1000:.1f} MUS$")
+print(f"Relajación lineal: valor {-pit_lp.fun / 1000:.1f} MUS$")
+print(f"Valores distintos en la relajación: {np.unique(pit_lp.x.round(6))}")
+print(f"Tiempo del programa entero: {milp_seconds:.2f} s")
+```
+
+El pit final contiene 1137 bloques, de los cuales 1082 pertenecen al inventario, y vale 134.4 MUS\$. La relajación lineal entrega exactamente el mismo valor, y todas sus variables valen 0 o 1, como anticipaba la unimodularidad total. La sección es muy rica: Tres de cada cuatro bloques del inventario tienen valor positivo, y el pit sólo deja fuera los bloques de los bordes de la cuña, cuya extracción obligaría a retirar demasiado estéril.
+
+Para estudiar la sensibilidad al precio, multiplicamos los ingresos por un **factor de ingreso** menor que uno, que equivale a un precio más bajo, y calculamos el pit final de cada factor. Guardamos, para cada bloque, el menor factor cuyo pit lo contiene:
+
+```{python}
+# Calculamos el pit final para una serie de factores de ingreso.
+revenue_factors = [0.2, 0.25, 0.3, 0.4, 0.5, 0.7, 1.0]
+first_factor = np.full(len(section), np.nan)
+pit_summary = []
+for factor_i in reversed(revenue_factors):
+    value_i = (
+        np.maximum(factor_i * section["revenue"] - section["plant_cost"], 0)
+        - section["mine_cost"]
+    ).to_numpy()
+    pit_i = optimize.milp(
+        -value_i,
+        constraints=optimize.LinearConstraint(precedence_matrix, -np.inf, 0),
+        integrality=np.ones(len(section)),
+        bounds=optimize.Bounds(0, 1),
+    )
+    if not pit_i.success:
+        raise RuntimeError(pit_i.message)
+    mined_i = pit_i.x > 0.5
+    first_factor[mined_i] = factor_i
+    pit_summary.append((factor_i, mined_i.sum(), block_value[mined_i].sum() / 1000))
+
+pit_summary = pd.DataFrame(
+    pit_summary,
+    columns=["Factor de ingreso", "Bloques", "Valor a precio base [MUS$]"],
+).sort_values("Factor de ingreso")
+pit_summary.round({"Valor a precio base [MUS$]": 1})
+```
+
+Como recorremos los factores de mayor a menor, cada pit sobrescribe el factor de los bloques que contiene, y al final cada bloque guarda el menor factor que lo incluye. La columna de valor evalúa cada pit con los ingresos del precio base, como en una curva de Whittle. Ordenamos esos factores en una grilla para dibujar la sección:
+
+```{python}
+# Ordenamos el menor factor de ingreso de cada bloque en una grilla de la sección.
+factor_grid = np.full((z_coords.size, x_coords.size), np.nan)
+factor_grid[section["bench"], section["column"]] = first_factor
+
+# Marcamos las celdas de la sección que ningún pit extrae.
+outside_grid = np.full((z_coords.size, x_coords.size), np.nan)
+outside_grid[section["bench"], section["column"]] = np.where(
+    np.isnan(first_factor),
+    1.0,
+    np.nan,
+)
+```
+
+La figura muestra los pits anidados en la sección:
+
+```{python}
+#| label: fig-pits-anidados
+#| fig-cap: "Pits anidados en la sección central del modelo de bloques, calculados con un programa entero para siete factores de ingreso. Cada bloque se colorea según el menor factor cuyo pit final lo contiene; los bloques grises, del inventario o de estéril agregado, quedan fuera incluso con el precio base, y la zona blanca superior es aire."
+factor_cmap = mpl.colormaps["viridis_r"].resampled(len(revenue_factors))
+factor_norm = mpl.colors.BoundaryNorm(
+    np.r_[0.15, np.convolve(revenue_factors, [0.5, 0.5], mode="valid"), 1.1],
+    factor_cmap.N,
+)
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+section_extent = [x_coords[0] - 5, x_coords[-1] + 5, z_coords[0] - 8, z_coords[-1] + 8]
+image = ax.imshow(
+    factor_grid,
+    origin="lower",
+    extent=section_extent,
+    cmap=factor_cmap,
+    norm=factor_norm,
+    aspect="auto",
+)
+ax.imshow(
+    outside_grid,
+    origin="lower",
+    extent=section_extent,
+    cmap=mpl.colors.ListedColormap(["0.7"]),
+    aspect="auto",
+)
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Cota [m]")
+fig.colorbar(
+    image,
+    ax=ax,
+    ticks=revenue_factors,
+    label="Factor de ingreso",
+)
+plt.show()
+```
+
+En la @fig-pits-anidados, el pit más pequeño, de factor 0.2, se limita a dos núcleos de alta ley cerca de la superficie. Con un factor de 0.25 el pit ya baja hasta el fondo de la cuña mineralizada, y con factores mayores crece hacia sus flancos, a medida que el precio paga el estéril que hay que retirar para llegar a ellos. El salto más grande ocurre entre los factores 0.2 y 0.25, cuando el pit pasa de 83 a 610 bloques: A precios muy bajos, el rajo sólo se justifica en un núcleo pequeño, pero bastan unos puntos de precio para que se vuelva rentable extraer buena parte de la sección. Una sección vertical, sin embargo, ignora las precedencias en la dirección norte–sur, y su pit es más agresivo que el de un cálculo tridimensional. En la clase de <strong><font color='darkmagenta'>Seaborn</font></strong> hicimos el cálculo completo, con las nueve precedencias de cada bloque. ◼︎
+
+## Optimización global
+
+En el problema de la mezcla, la función objetivo y las restricciones eran lineales. Al estudiar el circuito de molienda utilizamos, en cambio, métodos de optimización **local** para un problema no lineal. Si tanto la función que minimizamos como la región factible son convexas, todo mínimo local es global. Cuando perdemos esta propiedad, dos puntos iniciales distintos pueden conducirnos a soluciones con valores diferentes de la función objetivo. Retomemos algunos de los procedimientos que estudiamos en el [apunte de optimización de tipo black-box](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-de-tipo-black-box/) y utilicemos las implementaciones de <strong><font color='darkmagenta'>Scipy</font></strong>.
+
+- **`differential_evolution()`:** La evolución diferencial de Storn y Price (1997). Mantiene una población de soluciones y genera candidatos combinando diferencias entre ellas. Es robusta y fácil de usar, pero necesita muchas evaluaciones.
+- **`dual_annealing()`:** El recocido dual de Xiang y otros (1997), una variante del recocido simulado que alterna saltos largos, aceptados con una probabilidad que disminuye con la temperatura, con búsquedas locales.
+- **`basinhopping()`:** Perturba la solución actual al azar, aplica un método local desde el punto perturbado y acepta o rechaza el nuevo mínimo con el criterio de Metropolis. Recorre así el paisaje de cuenca en cuenca.
+- **`shgo()`:** La optimización global por homología simplicial, que construye una triangulación del dominio para identificar todas las cuencas. Es determinista y muy eficiente en pocas dimensiones, pero su costo crece rápido con la dimensión.
+
+Con un presupuesto acotado de evaluaciones, la coincidencia entre los resultados de distintas búsquedas constituye una comprobación empírica. Para los métodos estocásticos podemos estudiar la dispersión de los resultados al variar la semilla. Para una búsqueda determinista basada en el muestreo del dominio podemos modificar el número de puntos evaluados.
+
+**Ejemplo 7.12 – La ubicación de cuatro pozos de drenaje:** En la [clase de matrices dispersas](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/) resolvimos el abatimiento producido por pozos de bombeo alrededor de un rajo, con los pozos en posiciones fijas. Ahora queremos elegir dónde perforarlos. Consideremos un acuífero confinado, homogéneo e isótropo, con una transmisividad de 50 m²/d, limitado por un borde circular de 900 m de radio donde la carga hidráulica se mantiene constante, por ejemplo un río o un lago. El fondo del rajo es un círculo de 150 m de radio, cuyo centro está a 220 m al este del centro del acuífero, de modo que el borde de carga constante queda más cerca por el este. Disponemos de cuatro pozos, cada uno con un caudal de 1100 m³/d, que deben perforarse en un anillo entre 170 y 320 m del centro del rajo, es decir, desde el pie de los taludes hacia afuera. Además, no se puede perforar en el sector de la rampa principal, entre 60° y 110° medidos desde el este en sentido antihorario. La geometría y los parámetros son ilustrativos. Maximizaremos el **abatimiento mínimo** entre los puntos de control que seleccionaremos en el fondo del rajo. En el modelo utilizaremos este valor como indicador hidráulico. El análisis de estabilidad de los taludes requeriría además un modelo geomecánico.
+
+En la clase de matrices dispersas obtuvimos el abatimiento resolviendo un sistema lineal. Aquí la geometría permite una fórmula cerrada. Para un pozo en el punto $\mathbf{w}$ dentro de un acuífero circular de radio $R$ con carga constante en su borde, el abatimiento en un punto $\mathbf{x}$ es
+
+::: {.eq-scroll}
+$$
+s(\mathbf{x}) = \frac{Q}{2\pi T} \ln\left(\frac{\lVert \mathbf{x} - \mathbf{w}^{\ast} \rVert\,\lVert \mathbf{w} \rVert}{R\,\lVert \mathbf{x} - \mathbf{w} \rVert}\right) \quad ;\quad \mathbf{w}^{\ast} = \frac{R^{2}}{\lVert \mathbf{w} \rVert^{2}}\,\mathbf{w}
+\tag{7.20}
+$$
+:::
+
+donde $Q$ es el caudal en m³/d, $T$ la transmisividad en m²/d y $\mathbf{w}^{\ast}$ es la **imagen** del pozo, un punto fuera del acuífero sobre la misma recta que une el pozo con el centro. Como la ecuación del flujo es lineal, el abatimiento de varios pozos es la suma de sus abatimientos individuales.
+
+::: {.callout-note}
+## El método de las imágenes
+
+¿De dónde sale la ecuación (7.20)? Un pozo aislado en un acuífero infinito produce un abatimiento proporcional a $-\ln \lVert \mathbf{x} - \mathbf{w} \rVert$, la solución de Thiem. Para imponer que el abatimiento sea nulo en el borde del círculo, se agrega un **pozo imagen** de inyección, con el mismo caudal y signo contrario, en el punto $\mathbf{w}^{\ast}$. Un resultado de la geometría plana, el **círculo de Apolonio**, asegura que el cociente de las distancias de cualquier punto del borde a $\mathbf{w}^{\ast}$ y a $\mathbf{w}$ es constante e igual a $R / \lVert \mathbf{w} \rVert$. Por eso el logaritmo de la ecuación (7.20) se anula en todo el borde. Como la solución cumple la ecuación del flujo dentro del círculo y la condición en su borde, es la solución del problema, por la unicidad de las soluciones de la ecuación de Laplace. Para un pozo en el centro, la imagen se va al infinito y la fórmula se reduce a la de Thiem, $s = \frac{Q}{2\pi T}\ln(R / r)$.
+:::
+
+Representamos el fondo del rajo con una malla de puntos de control: Su centro y ocho anillos de 48 puntos cada uno, con radios elegidos para que cada anillo represente la misma área. El problema de optimización es entonces
+
+::: {.eq-scroll}
+$$
+\max_{\mathbf{w}_{1}, \dots, \mathbf{w}_{4}} \; \min_{k} \; \sum_{j=1}^{4} s_{j}(\mathbf{x}_{k})
+\tag{7.21}
+$$
+:::
+
+donde $\mathbf{x}_{k}$ son los puntos de control y $s_{j}$ es el abatimiento del pozo $j$. La función objetivo es continua pero no diferenciable, porque el punto donde se alcanza el mínimo salta de un lugar a otro al mover los pozos, y tiene muchos máximos locales. Fijamos los parámetros y construimos los puntos de control:
+
+```{python}
+# Fijamos los parámetros del acuífero, del rajo y de los pozos.
+aquifer = {
+    "transmissivity_m2_d": 50.0,
+    "radius_m": 900.0,
+    "well_rate_m3_d": 1100.0,
+}
+pit_center = np.array([220.0, 0.0])
+pit_floor_radius = 150.0
+ring_radii = (170.0, 320.0)
+ramp_start, ramp_width = np.radians(60), np.radians(50)
+
+# Construimos los puntos de control: El centro y ocho anillos de igual área.
+control_radii = np.sqrt(np.linspace(0, 1, 9))[1:] * pit_floor_radius
+control_angles = np.linspace(
+    0,
+    2 * np.pi,
+    48,
+    endpoint=False,
+)
+control_points = pit_center + np.vstack(
+    [
+        [[0.0, 0.0]],
+        np.column_stack(
+            [
+                np.outer(control_radii, np.cos(control_angles)).ravel(),
+                np.outer(control_radii, np.sin(control_angles)).ravel(),
+            ]
+        ),
+    ]
+)
+print(f"Puntos de control: {len(control_points)}")
+```
+
+Para que los optimizadores trabajen con cotas simples, describimos cada pozo con su distancia al centro del rajo y un ángulo. El ángulo recorre un intervalo de 360° menos el ancho de la rampa, y al decodificarlo saltamos el sector prohibido. Así toda combinación de variables dentro de las cotas es una ubicación permitida:
+
+```{python}
+def well_drawdown(points, wells, rate, params):
+    """
+    Calcula el abatimiento de varios pozos en un acuífero circular con borde de carga constante.
+
+    Parámetros:
+    -----------
+    points : Coordenadas de los puntos de evaluación, en m, una fila por punto.
+    wells : Coordenadas de los pozos, en m, una fila por pozo.
+    rate : Caudal de cada pozo, en m³/d.
+    params : Diccionario con la transmisividad y el radio del acuífero.
+
+    Retorna:
+    --------
+    El abatimiento en cada punto, en m.
+    """
+    radius = params["radius_m"]
+    drawdown = np.zeros(len(points))
+    for well_i in wells:
+        well_norm_i = np.linalg.norm(well_i)
+        image_i = radius**2 / well_norm_i**2 * well_i
+        ratio_i = (
+            np.linalg.norm(points - image_i, axis=1)
+            * well_norm_i
+            / (radius * np.linalg.norm(points - well_i, axis=1))
+        )
+        drawdown += rate / (2 * np.pi * params["transmissivity_m2_d"]) * np.log(ratio_i)
+    return drawdown
+
+
+def decode_wells(z):
+    """
+    Convierte el vector de decisión en las coordenadas de los pozos.
+
+    Parámetros:
+    -----------
+    z : Vector con la distancia al centro del rajo, en m, y el ángulo, en radianes, de cada pozo.
+
+    Retorna:
+    --------
+    Las coordenadas de los pozos, en m, una fila por pozo.
+    """
+    distances = z[0::2]
+    angles = np.where(z[1::2] < ramp_start, z[1::2], z[1::2] + ramp_width)
+    return pit_center + np.column_stack(
+        [distances * np.cos(angles), distances * np.sin(angles)]
+    )
+
+
+def negative_min_drawdown(z):
+    """
+    Calcula el negativo del abatimiento mínimo bajo el fondo del rajo.
+
+    Parámetros:
+    -----------
+    z : Vector de decisión con las distancias y los ángulos de los pozos.
+
+    Retorna:
+    --------
+    El negativo del abatimiento mínimo en los puntos de control, en m.
+    """
+    drawdown = well_drawdown(
+        control_points,
+        decode_wells(z),
+        aquifer["well_rate_m3_d"],
+        aquifer,
+    )
+    return -drawdown.min()
+```
+
+La función `well_drawdown()` implementa la ecuación (7.20) para cualquier número de pozos, `decode_wells()` traduce el vector de decisión a coordenadas y `negative_min_drawdown()` es la función que minimizaremos. Antes de recurrir a los métodos globales, veamos qué tan lejos llega un método local. Lanzamos el método de Nelder–Mead, que no necesita derivadas, desde 20 puntos iniciales al azar:
+
+```{python}
+# Definimos las cotas de las variables: Distancia y ángulo de cada pozo.
+well_bounds = [ring_radii, (0.0, 2 * np.pi - ramp_width)] * 4
+
+# Lanzamos el método de Nelder-Mead desde 20 puntos iniciales al azar.
+local_results = []
+local_status = []
+for _ in range(20):
+    start_i = np.array([rng.uniform(*bound_j) for bound_j in well_bounds])
+    result_i = optimize.minimize(
+        negative_min_drawdown,
+        start_i,
+        method="Nelder-Mead",
+        bounds=well_bounds,
+        options={"maxfev": 3000},
+    )
+    local_status.append(result_i.success)
+    local_results.append(-result_i.fun)
+
+local_results = np.sort(local_results)
+print(f"Abatimiento mínimo de los arranques locales: {local_results.round(2)}")
+print(f"Arranques con convergencia informada: {sum(local_status)} de {len(local_status)}")
+```
+
+Los 20 arranques de Nelder–Mead satisfacen el criterio de término y entregan abatimientos mínimos comprendidos entre 17.60 y 20.74 m. Observemos que varios resultados coinciden al redondear a dos decimales. Para determinar si corresponden a una misma disposición tendríamos que comparar también las coordenadas de los pozos, teniendo presente que permutar sus índices no modifica el abatimiento. Consideremos como referencia una disposición con los cuatro pozos en el límite interior del anillo y fuera del sector de la rampa.
+
+```{python}
+# Evaluamos una disposición intuitiva: Cuatro pozos al pie del talud, separados por unos 90°.
+intuitive_layout = np.array(
+    [
+        ring_radii[0],
+        np.radians(0),
+        ring_radii[0],
+        np.radians(140) - ramp_width,
+        ring_radii[0],
+        np.radians(220) - ramp_width,
+        ring_radii[0],
+        np.radians(300) - ramp_width,
+    ]
+)
+print(f"Disposición intuitiva: {-negative_min_drawdown(intuitive_layout):.2f} m")
+```
+
+Para la disposición de referencia, con los pozos en 0°, 140°, 220° y 300°, obtenemos un abatimiento mínimo de 17.86 m. Comparemos este resultado con los valores ordenados de los 20 arranques. Algunos terminan en las proximidades de la disposición de referencia e incluso obtenemos un valor cercano a 17.6 m, inferior al de dicha disposición. Para interpretar la dispersión de los resultados debemos considerar tanto el punto inicial como el límite de 3000 evaluaciones que fijamos en cada ejecución. ◼︎
+
+**Ejemplo 7.13 – Comparación de los métodos globales:** Resolvamos el problema con `differential_evolution()`, `dual_annealing()` y `basinhopping()`, midiendo el tiempo y el número de evaluaciones de cada uno. El método `basinhopping()` necesita un punto inicial y un método local, que fijamos en `"L-BFGS-B"` para que respete las cotas:
+
+```{python}
+# Definimos cada método global con sus argumentos.
+global_methods = {
+    "Evolución diferencial": lambda: optimize.differential_evolution(
+        negative_min_drawdown,
+        well_bounds,
+        seed=42,
+        tol=1e-7,
+    ),
+    "Recocido dual": lambda: optimize.dual_annealing(
+        negative_min_drawdown,
+        well_bounds,
+        seed=42,
+    ),
+    "Basin-hopping": lambda: optimize.basinhopping(
+        negative_min_drawdown,
+        intuitive_layout,
+        niter=60,
+        seed=42,
+        minimizer_kwargs={"method": "L-BFGS-B", "bounds": well_bounds},
+    ),
+}
+
+# Ejecutamos cada método y guardamos su resultado, su tiempo y sus evaluaciones.
+global_results = {}
+global_rows = []
+for name_i, method_i in global_methods.items():
+    start_i = time.perf_counter()
+    result_i = method_i()
+    seconds_i = time.perf_counter() - start_i
+    global_results[name_i] = result_i
+    global_rows.append((name_i, result_i.success, -result_i.fun, result_i.nfev, seconds_i))
+
+global_table = pd.DataFrame(
+    global_rows,
+    columns=["Método", "Convergencia", "Abatimiento mínimo [m]", "Evaluaciones", "Tiempo [s]"],
+).set_index("Método")
+global_table.round(2)
+```
+
+Con la semilla utilizada, los tres procedimientos entregan valores próximos a 20.8 m para el menor abatimiento entre los 385 puntos de control. En la tabla hemos incluido el estado de término y el número de evaluaciones de la función objetivo. Al comparar el costo con el de los arranques locales tendríamos que sumar las evaluaciones de los 20 arranques. Para estimar la frecuencia con que cada algoritmo alcanza un valor dado requeriríamos repetir las búsquedas con distintas semillas y presupuestos de evaluación comparables.
+
+Examinemos la disposición obtenida mediante evolución diferencial. Para determinar hasta qué punto el resultado depende de los puntos de control, evaluaremos además el abatimiento en posiciones intermedias del contorno sin volver a optimizar las coordenadas de los pozos.
+
+```{python}
+# Decodificamos la disposición obtenida mediante evolución diferencial.
+evolution_result = global_results["Evolución diferencial"]
+if not evolution_result.success:
+    print(evolution_result.message)
+assert np.isfinite(evolution_result.fun)
+assert all(lo <= x <= hi for x, (lo, hi) in zip(evolution_result.x, well_bounds))
+best_wells = decode_wells(evolution_result.x)
+best_offsets = best_wells - pit_center
+best_angles = np.degrees(np.arctan2(best_offsets[:, 1], best_offsets[:, 0])) % 360
+print(f"Distancias al centro del rajo: {np.hypot(*best_offsets.T).round(0)} m")
+print(f"Ángulos desde el este: {np.sort(best_angles).round(0)}°")
+
+# Aumentamos de 48 a 1440 el número de puntos del contorno.
+check_angles = np.linspace(0, 2 * np.pi, 1440, endpoint=False)
+rim = pit_center + pit_floor_radius * np.column_stack((np.cos(check_angles), np.sin(check_angles)))
+rim_min = well_drawdown(rim, best_wells, aquifer["well_rate_m3_d"], aquifer).min()
+print(f"Mínimo en los puntos originales: {-evolution_result.fun:.3f} m")
+print(f"Mínimo en el contorno refinado: {rim_min:.3f} m")
+```
+
+En el contorno original la separación angular era de $360°/48 = 7.5°$. Al utilizar 1440 puntos la hemos disminuido a 0.25°. De este modo podemos detectar un mínimo entre dos puntos consecutivos de la grilla original y cuantificar el efecto de la discretización para una misma disposición de pozos. Para la disposición obtenida mediante evolución diferencial, el menor abatimiento disminuye de 20.802 a 20.769 m al refinar el contorno. La diferencia de 0.033 m corresponde al efecto de cambiar los puntos de evaluación manteniendo fijas las coordenadas de los pozos.
+
+Los cuatro pozos se ubican a aproximadamente 170 m del centro del rajo. Los ángulos obtenidos son cercanos a 45°, 135°, 233° y 322°. El sector de la rampa, comprendido entre 60° y 110°, queda entre los dos primeros. Comparemos los mapas de abatimiento y marquemos en cada uno de ellos el punto de menor abatimiento entre los 385 puntos originales.
+
+```{python}
+# Evaluamos el abatimiento en una grilla alrededor del rajo.
+map_x = np.linspace(pit_center[0] - 380, pit_center[0] + 380, 161)
+map_y = np.linspace(-380, 380, 161)
+map_mesh_x, map_mesh_y = np.meshgrid(map_x, map_y)
+map_points = np.column_stack([map_mesh_x.ravel(), map_mesh_y.ravel()])
+layout_maps = {
+    "Evolución diferencial": well_drawdown(
+        map_points,
+        best_wells,
+        aquifer["well_rate_m3_d"],
+        aquifer,
+    ).reshape(map_mesh_x.shape),
+    "Intuitiva": well_drawdown(
+        map_points,
+        decode_wells(intuitive_layout),
+        aquifer["well_rate_m3_d"],
+        aquifer,
+    ).reshape(map_mesh_x.shape),
+}
+layout_wells = {"Evolución diferencial": best_wells, "Intuitiva": decode_wells(intuitive_layout)}
+layout_minimums = {
+    "Evolución diferencial": -evolution_result.fun,
+    "Intuitiva": -negative_min_drawdown(intuitive_layout),
+}
+
+# Ubicamos el punto de control con el menor abatimiento en cada disposición.
+worst_points = {
+    name_i: control_points[
+        np.argmin(well_drawdown(
+            control_points,
+            wells_i,
+            aquifer["well_rate_m3_d"],
+            aquifer,
+        ))
+    ]
+    for name_i, wells_i in layout_wells.items()
+}
+
+# Calculamos el contorno del fondo del rajo, del anillo permitido y del sector de la rampa.
+circle_angles = np.linspace(0, 2 * np.pi, 200)
+pit_outline = pit_center + pit_floor_radius * np.column_stack(
+    [np.cos(circle_angles), np.sin(circle_angles)]
+)
+ramp_angles = np.linspace(ramp_start, ramp_start + ramp_width, 30)
+ramp_polygon = pit_center + np.vstack(
+    [
+        ring_radii[0] * np.column_stack([np.cos(ramp_angles), np.sin(ramp_angles)]),
+        ring_radii[1] * np.column_stack([np.cos(ramp_angles), np.sin(ramp_angles)])[::-1],
+    ]
+)
+```
+
+La figura compara ambas disposiciones con la misma escala de colores:
+
+```{python}
+#| label: fig-pozos-drenaje
+#| fig-cap: "Abatimiento en régimen permanente para cuatro pozos de 1100 m³/d cada uno. (a) Disposición obtenida mediante evolución diferencial. (b) Disposición de referencia. La cruz indica el menor abatimiento de los puntos de control, el círculo negro delimita el fondo del rajo y el sector achurado corresponde a la rampa."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.6),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+drawdown_levels = np.arange(12, 31, 1)
+for ax_i, (name_i, map_i), letter_i in zip(axes, layout_maps.items(), "ab"):
+    filled_i = ax_i.contourf(
+        map_mesh_x,
+        map_mesh_y,
+        map_i,
+        levels=drawdown_levels,
+        cmap="Blues",
+        extend="both",
+    )
+    ax_i.plot(*pit_outline.T, color="black", linewidth=1.4)
+    for radius_j in ring_radii:
+        ax_i.add_patch(
+            mpl.patches.Circle(
+                pit_center,
+                radius_j,
+                fill=False,
+                edgecolor="0.45",
+                linestyle="--",
+                linewidth=0.9,
+            )
+        )
+    ax_i.add_patch(
+        mpl.patches.Polygon(
+            ramp_polygon,
+            facecolor="none",
+            edgecolor="0.3",
+            hatch="///",
+            linewidth=0.8,
+        )
+    )
+    ax_i.plot(
+        *layout_wells[name_i].T,
+        "o",
+        color=okabe_ito[1],
+        markersize=7,
+        markeredgecolor="black",
+    )
+    ax_i.plot(
+        *worst_points[name_i],
+        "X",
+        color="black",
+        markersize=9,
+    )
+    ax_i.set_title(
+        f"({letter_i}) {name_i}: mínimo {layout_minimums[name_i]:.1f} m",
+        loc="left",
+    )
+    ax_i.set_aspect("equal")
+    ax_i.set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+fig.colorbar(
+    filled_i,
+    ax=axes,
+    orientation="horizontal",
+    location="bottom",
+    shrink=0.6,
+    label="Abatimiento [m]",
+)
+plt.show()
+```
+
+En @fig-pozos-drenaje podemos observar que en la disposición de referencia hay una separación angular de 140° entre los dos pozos ubicados a ambos lados de la rampa. En la disposición obtenida mediante evolución diferencial dicha separación disminuye a aproximadamente 90°. Para un mismo caudal total de $4 \times 1100 = 4400$ m³/d, el abatimiento mínimo en los puntos de control aumenta de 17.86 a aproximadamente 20.8 m, es decir, alrededor de un 16%.
+
+Para efectuar esta comparación hemos mantenido constantes la transmisividad del acuífero, la carga en el borde circular y el caudal de cada pozo. Si la capacidad de extracción dependiese del sector en que perforamos, al trasladar un pozo tendríamos que modificar también su caudal admisible. Los resultados corresponden al modelo estacionario y a las disposiciones evaluadas durante la búsqueda. ◼︎
+
+## Más allá de <font color='darkmagenta'>Scipy</font>
+
+Hasta aquí hemos escrito cada problema en la forma que exige la función de <strong><font color='darkmagenta'>Scipy</font></strong> correspondiente: Un vector de costos y unas matrices para `linprog()` y `milp()`, o una función de Python y unos objetos de restricción para `minimize()`. Con problemas pequeños funciona bien, pero en problemas con miles de variables indexadas por bloque, período y destino, armar esas matrices a mano se vuelve tedioso y propenso a errores. Además, `scipy.optimize` no sabe nada de la estructura del problema: No distingue un programa convexo de uno que no lo es, ni puede elegir el mejor solver para cada caso.
+
+Las librerías de **modelamiento** resuelven ese problema. Permiten escribir las variables, las restricciones y el objetivo con una notación cercana a la matemática, y se encargan de traducir el modelo a la forma que espera un solver. En esta sección veremos tres de ellas, cada una con un propósito distinto:
+
+- **<strong><font color='darkmagenta'>Cvxpy</font></strong>:** Para programas convexos, con verificación automática de la convexidad.
+- **<strong><font color='darkmagenta'>Pyomo</font></strong>:** Para modelos algebraicos de cualquier tipo, lineales o no, continuos o enteros, con conjuntos indexados y conexión a muchos solvers.
+- **<strong><font color='darkmagenta'>DEAP</font></strong>:** Para algoritmos evolutivos, con piezas intercambiables para diseñar el algoritmo, incluidos los multiobjetivo.
+
+### Programas convexos con <font color='darkmagenta'>Cvxpy</font>
+
+En el [apunte de optimización aplicada a machine learning](/apuntes/calculo-incertidumbre-y-optimizacion/optimizacion-aplicada-al-aprendizaje-automatico/) usamos <strong><font color='darkmagenta'>Cvxpy</font></strong> para resolver el programa cuadrático de margen máximo. Recordemos su idea central. Un problema es **convexo** si minimiza una función convexa sobre un conjunto convexo, y en un problema convexo todo mínimo local es global, como vimos en el [apunte de introducción a la teoría de optimización](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/). Pero decidir si una función arbitraria es convexa es difícil. <strong><font color='darkmagenta'>Cvxpy</font></strong> evita ese problema con la **programación convexa disciplinada** (DCP, del inglés *disciplined convex programming*): Cada función elemental, o **átomo**, tiene una curvatura conocida, y unas reglas de composición permiten deducir la curvatura de una expresión a partir de la de sus partes. Por ejemplo, la suma de funciones convexas es convexa, y una función convexa y creciente de una función convexa también lo es. Si el problema cumple las reglas, la librería garantiza que es convexo y lo traduce a la forma estándar de un solver especializado. Si no las cumple, lo rechaza antes de intentar resolverlo.
+
+Importamos la librería con su alias habitual:
+
+```{python}
+# Importamos Cvxpy.
+import cvxpy as cp
+```
+
+**Ejemplo 7.14 – Mezcla de mínima varianza:** En el ejemplo (7.8) utilizamos una ley de cobre por fuente. Consideremos ahora la variación diaria de dichas leyes y supongamos conocidas tanto sus desviaciones estándar como las correlaciones entre ellas. Si $\mathbf{w}$ es el vector de proporciones de alimentación y $\boldsymbol{\Sigma}$ la matriz de covarianza de las leyes, la varianza de la ley de cabeza será $\mathbf{w}^{\top}\boldsymbol{\Sigma}\,\mathbf{w}$. Determinemos las proporciones que minimizan esta varianza para una ley media de alimentación mayor o igual a la exigida por el plan. Utilizaremos los mismos límites de disponibilidad, arsénico e índice de trabajo del ejemplo (7.8).
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{\mathbf{w}} \quad & \mathbf{w}^{\top}\boldsymbol{\Sigma}\,\mathbf{w} \\
+\text{s.a.:} \quad & \mathbf{g}^{\top}\mathbf{w} \geq \bar{g} \\
+& \textstyle\sum_{i} w_{i} = 1 \\
+& (\mathbf{a} - 250)^{\top}\mathbf{w} \leq 0 \\
+& (\mathbf{W}_{i} - 14)^{\top}\mathbf{w} \leq 0 \\
+& 0 \leq w_{i} \leq u_{i}
+\end{aligned}
+\tag{7.22}
+$$
+:::
+
+donde $\mathbf{g}$ es el vector de leyes medias, $\bar{g}$ la ley de cabeza que exige el plan, $u_{i}$ la disponibilidad de la fuente $i$ como fracción de la alimentación, $\mathbf{a}$ el vector de arsénico y $\mathbf{W}_{i}$ el de índices de trabajo. Como $\boldsymbol{\Sigma}$ es semidefinida positiva, la función objetivo es convexa, y las restricciones son lineales: Es un **programa cuadrático convexo**, el mismo tipo de problema que la selección de carteras de inversión de Markowitz (1952), donde se busca el menor riesgo para un retorno esperado. Construimos la matriz de covarianza a partir de las desviaciones estándar y de una matriz de correlación:
+
+```{python}
+# Definimos la desviación estándar de la ley diaria de cada fuente, en puntos porcentuales.
+grade_sd = np.array([0.30, 0.08, 0.18, 0.12, 0.25, 0.05])
+
+# Definimos las correlaciones entre las leyes de las fuentes.
+grade_corr = np.array(
+    [
+        [1.0, 0.2, 0.5, 0.1, 0.6, 0.0],
+        [0.2, 1.0, 0.3, 0.4, 0.1, 0.2],
+        [0.5, 0.3, 1.0, 0.2, 0.4, 0.0],
+        [0.1, 0.4, 0.2, 1.0, 0.1, 0.3],
+        [0.6, 0.1, 0.4, 0.1, 1.0, 0.0],
+        [0.0, 0.2, 0.0, 0.3, 0.0, 1.0],
+    ]
+)
+
+# Construimos la matriz de covarianza y verificamos que sea definida positiva.
+grade_cov = np.outer(grade_sd, grade_sd) * grade_corr
+print(f"Menor valor propio de la covarianza: {np.linalg.eigvalsh(grade_cov).min():.4f}")
+```
+
+El menor valor propio es positivo, así que la matriz es definida positiva y la forma cuadrática es estrictamente convexa. Ahora escribimos el modelo. Una `Variable` representa las incógnitas, y un `Parameter` representa un dato que podremos cambiar sin reconstruir el problema, en este caso la ley exigida. Las restricciones se escriben como una lista de comparaciones:
+
+```{python}
+# Definimos las proporciones de la mezcla y la ley de cabeza exigida.
+blend_weights = cp.Variable(len(sources))
+target_grade = cp.Parameter()
+
+# Escribimos el programa cuadrático de la ecuación (7.22).
+robust_blend = cp.Problem(
+    cp.Minimize(cp.quad_form(blend_weights, grade_cov)),
+    [
+        cp.sum(blend_weights) == 1,
+        blend_weights >= 0,
+        blend_weights <= sources["available_kt_d"].to_numpy() / plant_feed_kt_d,
+        sources["cu_pct"].to_numpy() @ blend_weights >= target_grade,
+        (sources["as_ppm"].to_numpy() - 250) @ blend_weights <= 0,
+        (sources["work_index_kwh_t"].to_numpy() - 14) @ blend_weights <= 0,
+    ],
+)
+print(f"¿Cumple las reglas DCP? {robust_blend.is_dcp()}")
+print(f"¿Cumple las reglas DPP? {robust_blend.is_dpp()}")
+```
+
+La función `is_dcp()` confirma que el problema cumple las reglas de convexidad. La función `is_dpp()` verifica una condición adicional, la **programación con parámetros disciplinada** (DPP), que garantiza que el problema depende de sus parámetros de una forma que permite reutilizar su traducción al solver. Así, resolverlo para muchas leyes exigidas es mucho más rápido que reconstruirlo cada vez. Recorramos una serie de leyes:
+
+```{python}
+# Resolvemos la mezcla de mínima varianza para una serie de leyes exigidas.
+frontier_rows = []
+for grade_i in np.arange(0.50, 0.851, 0.01):
+    target_grade.value = grade_i
+    robust_blend.solve()
+    if robust_blend.status == cp.OPTIMAL:
+        frontier_rows.append([grade_i, np.sqrt(robust_blend.value), *blend_weights.value])
+
+frontier = pd.DataFrame(
+    frontier_rows,
+    columns=["target", "head_sd", *sources.index],
+).set_index("target")
+print(f"Solver usado: {robust_blend.solver_stats.solver_name}")
+print(f"Mayor ley exigida factible en la grilla: {frontier.index.max():.2f} %")
+
+# Calculamos la desviación estándar de la mezcla de máximo valor del ejemplo (7.8).
+lp_weights = blend.x / plant_feed_kt_d
+lp_head_sd = np.sqrt(lp_weights @ grade_cov @ lp_weights)
+lp_head_grade = lp_weights @ sources["cu_pct"]
+print(f"Mezcla de máximo valor: ley {lp_head_grade:.3f} %, desviación {lp_head_sd:.3f}")
+```
+
+En la grilla que hemos utilizado, la mayor exigencia de ley para la cual obtuvimos una solución óptima es de 0.83%. Sin embargo, la mezcla del ejemplo (7.8) satisface las mismas restricciones y su ley es de 0.835%. Entre dos valores consecutivos de la grilla hay una diferencia de 0.01 puntos porcentuales. Para determinar la máxima ley factible podemos resolver directamente un programa lineal, utilizando las proporciones como variables y el negativo de la ley media como función objetivo.
+
+```{python}
+# Maximizamos la ley media con las mismas disponibilidades y límites de calidad.
+max_grade_result = optimize.linprog(
+    -sources["cu_pct"].to_numpy(),
+    A_ub=np.vstack([sources["as_ppm"] - 250, sources["work_index_kwh_t"] - 14]),
+    b_ub=np.zeros(2),
+    A_eq=np.ones((1, len(sources))),
+    b_eq=[1.0],
+    bounds=[(0, available / plant_feed_kt_d) for available in sources["available_kt_d"]],
+    method="highs",
+)
+if not max_grade_result.success:
+    raise RuntimeError(max_grade_result.message)
+max_grade = -max_grade_result.fun
+assert max_grade >= lp_head_grade - 1e-8
+print(f"Ley media máxima: {max_grade:.5f}%")
+print(f"Diferencia absoluta con la mezcla de máximo valor: {abs(max_grade - lp_head_grade):.5f} puntos")
+```
+
+Al maximizar directamente la ley media obtenemos 0.835%, valor que coincide con la ley de la mezcla de máximo valor económico del ejemplo (7.8). En este caso, por lo tanto, el límite superior se encuentra a medio camino entre las dos exigencias consecutivas de 0.83% y 0.84%. Para interpretar la curva de mínima varianza recordemos que en el eje de las ordenadas representaremos la ley mínima exigida. Si la restricción tiene holgura, la ley media de la solución puede ser mayor que dicha exigencia.
+
+```{python}
+#| label: fig-frontera-mezcla
+#| fig-cap: "Mezcla de mínima varianza con Cvxpy. (a) Desviación estándar mínima para cada exigencia de ley de cabeza y ubicación de la mezcla de máximo valor del ejemplo (7.8). (b) Proporción de alimentación de cada fuente."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.9),
+    layout="constrained",
+)
+axes[0].plot(frontier["head_sd"], frontier.index, color="black")
+axes[0].plot(
+    lp_head_sd,
+    lp_head_grade,
+    "o",
+    color=okabe_ito[1],
+    markersize=7,
+)
+axes[0].annotate(
+    "Mezcla de\nmáximo valor",
+    xy=(lp_head_sd, lp_head_grade),
+    xytext=(0.13, 0.72),
+    ha="center",
+    arrowprops=dict(arrowstyle="->", color="0.3"),
+)
+axes[0].set_xlabel("Desviación estándar de la ley [%]")
+axes[0].set_ylabel("Ley de cabeza exigida [%]")
+axes[0].set_title("(a) Frontera eficiente", loc="left")
+axes[1].stackplot(
+    frontier.index,
+    frontier[sources.index].clip(lower=0).T,
+    labels=sources.index,
+    colors=okabe_ito[:6],
+    alpha=0.85,
+)
+axes[1].set_xlim(frontier.index.min(), frontier.index.max())
+axes[1].set_ylim(0, 1)
+axes[1].set_xlabel("Ley de cabeza exigida [%]")
+axes[1].set_ylabel("Proporción de la mezcla")
+axes[1].set_title("(b) Composición", loc="left")
+fig.legend(
+    loc="outside right center",
+    title="Fuente",
+)
+plt.show()
+```
+
+En el panel (a) de @fig-frontera-mezcla podemos observar que al aumentar la ley mínima exigida la desviación estándar mínima se mantiene o aumenta. En efecto, toda mezcla que satisface una exigencia de 0.80% satisface también una de 0.75%. Por lo tanto, al aumentar la exigencia sólo podemos mantener o reducir el conjunto de mezclas factibles.
+
+En el panel (b) podemos identificar las fuentes que intervienen en cada solución. Al calcular la varianza, además de los términos $w_{i}^{2}\sigma_{i}^{2}$, tenemos los términos cruzados $2w_{i}w_{j}\operatorname{Cov}(G_{i},G_{j})$ para $i < j$. Dos fuentes con desviaciones estándar similares pueden contribuir de manera distinta a la variabilidad de la alimentación según su covarianza con las demás.
+
+La restricción de la ecuación (7.22) se aplica a la ley esperada de la mezcla. Para determinar la frecuencia con que la ley diaria quedaría por debajo de una especificación requeriríamos estudiar la distribución de dicha ley. En este ejemplo hemos supuesto conocida una matriz de covarianza ilustrativa. Podríamos estimarla a partir de los registros de alimentación de las distintas fases o de simulaciones geoestadísticas del modelo de bloques. ◼︎
+
+¿Qué pasa si escribimos un problema que no cumple las reglas? Intentemos **maximizar** la varianza de la mezcla, que es maximizar una función convexa y, por lo tanto, un problema no convexo. Como el error es esperado, encerramos la llamada en un bloque `try/except` que captura sólo la excepción `DCPError`:
+
+```{python}
+# Intentamos maximizar una función convexa, lo que viola las reglas DCP.
+try:
+    cp.Problem(
+        cp.Maximize(cp.quad_form(blend_weights, grade_cov)),
+        [cp.sum(blend_weights) == 1, blend_weights >= 0],
+    ).solve()
+except cp.error.DCPError as error:
+    print(f"{type(error).__name__}: {str(error).splitlines()[0]}")
+```
+
+En este caso, <strong><font color='darkmagenta'>Cvxpy</font></strong> detecta que la función objetivo que deseamos maximizar es convexa y que el problema incumple las reglas DCP. La excepción se genera al verificar la formulación, antes de solicitar una solución numérica. Podemos comprobar la diferencia con la ecuación (7.22) observando que hemos conservado la forma cuadrática y modificado el sentido de la optimización.
+
+### Modelos algebraicos con <font color='darkmagenta'>Pyomo</font>
+
+<strong><font color='darkmagenta'>Pyomo</font></strong> (Bynum y otros, 2021) es un **lenguaje de modelamiento algebraico** escrito en Python: Permite declarar conjuntos, parámetros, variables, restricciones y objetivos con una estructura que replica la de un modelo matemático escrito en papel, y luego envía el modelo a un solver externo. No resuelve nada por sí mismo; su valor está en la claridad del modelo y en la posibilidad de cambiar de solver sin reescribirlo. En esta clase usaremos HiGHS, el mismo solver que está detrás de `linprog()` y `milp()`, a través de la interfaz `appsi_highs` de <strong><font color='darkmagenta'>Pyomo</font></strong>.
+
+Los componentes básicos de un modelo concreto, es decir, uno cuyos datos se conocen al construirlo, son:
+
+- **`ConcreteModel`:** El contenedor del modelo.
+- **`Set`:** Un conjunto de índices, por ejemplo los bloques o los períodos.
+- **`Var`:** Una variable, posiblemente indexada por uno o más conjuntos, con su dominio: `NonNegativeReals`, `Binary` o `Integers`, entre otros.
+- **`Constraint`:** Una restricción, o una familia de restricciones indexada, definida mediante una función que recibe el modelo y los índices y devuelve una comparación.
+- **`Objective`:** La función objetivo, con su sentido, `minimize` o `maximize`.
+
+Importamos el módulo `pyomo.environ`, que reúne esos componentes, con el alias habitual `pyo`:
+
+```{python}
+# Importamos el entorno de modelamiento de Pyomo.
+import pyomo.environ as pyo
+```
+
+**Ejemplo 7.15 – El programa de producción de la sección:** En el ejemplo (7.11) calculamos qué bloques de la sección conviene extraer, pero no en qué orden. El orden importa por dos razones: La planta y la flota tienen capacidades limitadas, así que no se puede extraer todo el pit en un período, y el dinero vale más hoy que mañana, así que conviene adelantar los bloques de mayor valor. El **problema de programación de la producción** asigna cada bloque del pit a un período. Usaremos la formulación **acumulada**: La variable binaria $y_{b,t}$ vale uno si el bloque $b$ se ha extraído en el período $t$ o antes. Con esa convención, el bloque se extrae en el período $t$ cuando $y_{b,t} - y_{b,t-1} = 1$, y el modelo es
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\max_{\mathbf{y}} \quad & \sum_{t=1}^{N} \sum_{b} \frac{v_{b}}{(1 + r)^{t}}\,\big(y_{b,t} - y_{b,t-1}\big) \\
+\text{s.a.:} \quad & y_{b,t} \leq y_{a,t} \quad \text{para todo } (b, a) \in \mathcal{P} \text{ y todo } t \\
+& y_{b,t-1} \leq y_{b,t} \quad \text{para todo } b \text{ y todo } t \geq 2 \\
+& \textstyle\sum_{b} \big(y_{b,t} - y_{b,t-1}\big) \leq K_{\text{mina}} \quad \text{para todo } t \\
+& \textstyle\sum_{b \in \mathcal{M}} \big(y_{b,t} - y_{b,t-1}\big) \leq K_{\text{planta}} \quad \text{para todo } t \\
+& y_{b,0} = 0 \quad \text{para todo } b \\
+& y_{b,t} \in \{0, 1\}
+\end{aligned}
+\tag{7.23}
+$$
+:::
+
+donde $N$ es el número de períodos, $r$ la tasa de descuento, $\mathcal{M}$ el conjunto de bloques de mineral, es decir, los que se procesan, y $K_{\text{mina}}$ y $K_{\text{planta}}$ las capacidades de extracción y de proceso por período, medidas en bloques. La primera familia de restricciones impone las precedencias en cada período, la segunda dice que un bloque extraído no vuelve a la roca, y las de capacidad limitan lo que se extrae y lo que se procesa en cada período.
+
+Consideraremos 6 períodos, una tasa de descuento de 8% por período, y capacidades de 200 bloques por período en la mina y de 150 bloques de mineral en la planta. Restringimos el problema a los bloques del pit final, porque ningún bloque fuera de él conviene extraer, y preparamos los datos:
+
+```{python}
+# Seleccionamos los bloques del pit final y sus precedencias.
+pit_blocks = np.flatnonzero(pit_milp.x > 0.5)
+pit_position = {block_i: i for i, block_i in enumerate(pit_blocks)}
+pit_pairs = [
+    (pit_position[child_i], pit_position[parent_i])
+    for child_i, parent_i in precedence_pairs
+    if child_i in pit_position
+]
+
+# Guardamos el valor de cada bloque y marcamos los que se procesan.
+pit_value = block_value[pit_blocks]
+pit_is_ore = (
+    section["revenue"].to_numpy()[pit_blocks] > section["plant_cost"].to_numpy()[pit_blocks]
+)
+print(f"Bloques: {pit_blocks.size}, de mineral: {pit_is_ore.sum()}, pares: {len(pit_pairs)}")
+```
+
+Como el pit es una clausura del grafo de precedencias, todo predecesor de un bloque del pit también está en el pit, y basta con filtrar los pares por su primer elemento. Escribimos el modelo:
+
+```{python}
+# Fijamos los parámetros del programa de producción.
+n_periods = 6
+discount_rate = 0.08
+mine_capacity = 200
+plant_capacity = 150
+
+# Creamos el modelo, sus conjuntos y sus variables.
+schedule = pyo.ConcreteModel()
+schedule.blocks = pyo.Set(initialize=range(pit_blocks.size))
+schedule.periods = pyo.RangeSet(1, n_periods)
+schedule.pairs = pyo.Set(initialize=range(len(pit_pairs)))
+schedule.y = pyo.Var(schedule.blocks, schedule.periods, domain=pyo.Binary)
+
+
+def mined_in(model, block, period):
+    """
+    Expresa si un bloque se extrae exactamente en un período.
+
+    Parámetros:
+    -----------
+    model : Modelo de Pyomo con la variable acumulada y.
+    block : Índice del bloque.
+    period : Período, desde 1.
+
+    Retorna:
+    --------
+    La expresión y[block, period] - y[block, period - 1], con y[block, 0] = 0.
+    """
+    previous = model.y[block, period - 1] if period > 1 else 0
+    return model.y[block, period] - previous
+```
+
+La función `mined_in()` construye la expresión $y_{b,t} - y_{b,t-1}$, que usaremos en el objetivo y en las capacidades. Notemos que no devuelve un número sino una **expresión simbólica** de <strong><font color='darkmagenta'>Pyomo</font></strong>, igual que las expresiones de <strong><font color='darkmagenta'>Sympy</font></strong> de la primera clase de esta sección. Agregamos las restricciones y el objetivo, cada uno definido con una regla:
+
+```{python}
+# Agregamos las precedencias en cada período.
+schedule.precedence = pyo.Constraint(
+    schedule.pairs,
+    schedule.periods,
+    rule=lambda m, pair, t: m.y[pit_pairs[pair][0], t] <= m.y[pit_pairs[pair][1], t],
+)
+
+# Agregamos la condición de que un bloque extraído no vuelve a la roca.
+schedule.monotone = pyo.Constraint(
+    schedule.blocks,
+    schedule.periods,
+    rule=lambda m, b, t: pyo.Constraint.Skip if t == 1 else m.y[b, t - 1] <= m.y[b, t],
+)
+
+# Agregamos las capacidades de la mina y de la planta.
+schedule.mine_capacity = pyo.Constraint(
+    schedule.periods,
+    rule=lambda m, t: sum(mined_in(m, b, t) for b in m.blocks) <= mine_capacity,
+)
+schedule.plant_capacity = pyo.Constraint(
+    schedule.periods,
+    rule=lambda m, t: sum(mined_in(
+        m,
+        b,
+        t,
+    ) for b in m.blocks if pit_is_ore[b]) <= plant_capacity,
+)
+
+# Definimos el valor presente como objetivo.
+schedule.npv = pyo.Objective(
+    expr=sum(
+        pit_value[b] * mined_in(schedule, b, t) / (1 + discount_rate) ** t
+        for b in schedule.blocks
+        for t in schedule.periods
+    ),
+    sense=pyo.maximize,
+)
+print(f"Variables: {schedule.nvariables()}, restricciones: {schedule.nconstraints()}")
+```
+
+En cada familia de restricciones, la regla recibe el modelo y los índices correspondientes. Para el primer período hemos utilizado `Constraint.Skip` en la condición de monotonía, puesto que el estado inicial ya se encuentra fijado. Utilizaremos HiGHS con una brecha relativa de optimalidad de 0.5% y un límite de 120 s. Como el límite de tiempo podría alcanzarse antes de satisfacer la tolerancia, consultaremos la condición de término y verificaremos la factibilidad de la solución obtenida.
+
+```{python}
+# Configuramos el solver HiGHS y resolvemos el modelo.
+highs = pyo.SolverFactory("appsi_highs")
+highs.config.time_limit = 120
+highs.config.mip_gap = 0.005
+start = time.perf_counter()
+schedule_results = highs.solve(schedule)
+schedule_seconds = time.perf_counter() - start
+termination = schedule_results.solver.termination_condition
+if termination not in (pyo.TerminationCondition.optimal, pyo.TerminationCondition.maxTimeLimit):
+    raise RuntimeError(str(termination))
+
+# Leemos el período de extracción de cada bloque.
+cumulative = np.array(
+    [[pyo.value(schedule.y[b, t]) for t in schedule.periods] for b in schedule.blocks]
+)
+np.testing.assert_allclose(cumulative, np.rint(cumulative), atol=1e-5, rtol=0)
+cumulative = np.rint(cumulative).astype(int)
+assert np.isin(cumulative, [0, 1]).all()
+extracted = np.diff(cumulative, axis=1, prepend=0)
+assert np.all(extracted >= 0)
+assert np.all(extracted.sum(axis=0) <= mine_capacity)
+assert np.all(extracted[pit_is_ore].sum(axis=0) <= plant_capacity)
+assert all(np.all(cumulative[b] <= cumulative[p]) for b, p in pit_pairs)
+block_period = np.where(
+    cumulative.any(axis=1),
+    cumulative.argmax(axis=1) + 1,
+    0,
+)
+
+print(f"Terminación: {schedule_results.solver.termination_condition}")
+print(f"Tiempo: {schedule_seconds:.1f} s")
+print(f"Valor presente: {pyo.value(schedule.npv) / 1000:.1f} MUS$")
+print(f"Valor sin descontar del pit: {pit_value.sum() / 1000:.1f} MUS$")
+```
+
+La brecha de optimalidad que hemos especificado se refiere a la diferencia relativa entre el valor de una solución factible y la cota obtenida durante la búsqueda. Para interpretar el efecto del descuento necesitamos una comparación distinta. Calculemos el valor de los bloques efectivamente extraídos en cada período y actualicemos esos mismos flujos al inicio del proyecto. De este modo, si quedasen bloques sin extraer, podremos distinguir su efecto del correspondiente al descuento.
+
+```{python}
+# Resumimos los bloques extraídos y procesados en cada período.
+period_summary = pd.DataFrame(
+    {
+        "Extraídos": [(block_period == t).sum() for t in range(1, n_periods + 1)],
+        "Mineral": [((block_period == t) & pit_is_ore).sum() for t in range(1, n_periods + 1)],
+        "Valor [MUS$]": [
+            pit_value[block_period == t].sum() / 1000 for t in range(1, n_periods + 1)
+        ],
+    },
+    index=pd.Index(range(1, n_periods + 1), name="Período"),
+)
+period_summary["Valor presente [MUS$]"] = (
+    period_summary["Valor [MUS$]"] / (1 + discount_rate) ** period_summary.index.to_numpy()
+)
+np.testing.assert_allclose(
+    period_summary["Valor presente [MUS$]"].sum(), pyo.value(schedule.npv) / 1000, atol=1e-5
+)
+print(f"Bloques sin extraer: {np.count_nonzero(block_period == 0)}")
+
+# Ordenamos el período de extracción de cada bloque en la grilla de la sección.
+period_grid = np.full((z_coords.size, x_coords.size), np.nan)
+period_grid[
+    section["bench"].to_numpy()[pit_blocks],
+    section["column"].to_numpy()[pit_blocks],
+] = np.where(block_period > 0, block_period, np.nan)
+period_summary.round(1)
+```
+
+La figura muestra el programa sobre la sección y el valor que aporta cada período:
+
+```{python}
+#| label: fig-programa-produccion
+#| fig-cap: "Programa de producción de la sección central, calculado con Pyomo y HiGHS. (a) Período de extracción de cada bloque del pit final. (b) Valor sin descontar de los bloques extraídos en cada período."
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=1,
+    figsize=(9, 6.2),
+    height_ratios=[1.6, 1],
+    layout="constrained",
+)
+period_cmap = mpl.colormaps["viridis"].resampled(n_periods)
+period_image = axes[0].imshow(
+    period_grid,
+    origin="lower",
+    extent=section_extent,
+    cmap=period_cmap,
+    vmin=0.5,
+    vmax=n_periods + 0.5,
+    aspect="auto",
+)
+axes[0].set_xlabel("Este [m]")
+axes[0].set_ylabel("Cota [m]")
+axes[0].set_title("(a) Período de extracción", loc="left")
+fig.colorbar(
+    period_image,
+    ax=axes[0],
+    ticks=range(1, n_periods + 1),
+    label="Período",
+)
+axes[1].bar(
+    period_summary.index,
+    period_summary["Valor [MUS$]"],
+    color=[period_cmap(t - 1) for t in period_summary.index],
+    edgecolor="black",
+    linewidth=0.6,
+)
+axes[1].set_xlabel("Período")
+axes[1].set_ylabel("Valor [MUS$]")
+axes[1].set_title("(b) Valor extraído por período", loc="left")
+axes[1].minorticks_off()
+plt.show()
+```
+
+En la @fig-programa-produccion, el programa empieza por el núcleo de alta ley del centro de la cuña, que en el primer período se extrae hasta unos 200 m de cota, y avanza después por el flanco oriental en franjas paralelas al talud. El flanco occidental y el fondo del pit, donde hay más estéril por cada bloque de mineral, quedan para los dos últimos períodos. La tabla muestra qué capacidad limita el programa: En todos los períodos menos el último, la planta procesa exactamente 150 bloques de mineral, y desde el tercero la mina también extrae su máximo de 200 bloques.
+
+Las barras del panel (b) corresponden a los valores sin descontar. En particular, el cuarto período aporta aproximadamente 26.5 MUS\$ y el tercero, 21.5 MUS\$. Al calcular el valor presente multiplicamos cada uno de estos flujos por $(1+r)^{-t}$. Observemos que, para adelantar la extracción de un bloque de mineral, debemos disponer también de capacidad para extraer los bloques que lo preceden. De allí que el orden de extracción dependa conjuntamente del descuento, de las capacidades de la mina y de la planta y de las precedencias. En este ejercicio se extrajeron los 1137 bloques. Por lo tanto, podemos comparar directamente los 134.4 MUS\$ sin descontar con los 107.9 MUS\$ de valor presente calculados para los mismos bloques.
+
+Hemos expresado ambas capacidades en bloques por período. Si los tonelajes fuesen distintos, podríamos multiplicar cada diferencia $y_{b,t}-y_{b,t-1}$ por el tonelaje del bloque correspondiente antes de sumarla. Si incorporásemos un acopio, tendríamos que distinguir el período de extracción del de procesamiento y agregar un balance de inventario por período. ◼︎
+
+### Algoritmos evolutivos con <font color='darkmagenta'>DEAP</font>
+
+En el apunte de optimización de tipo black-box implementamos distintas formas de seleccionar, cruzar y mutar los individuos de una población. En esta oportunidad utilizaremos <strong><font color='darkmagenta'>DEAP</font></strong> (Fortin y otros, 2012), del inglés *Distributed Evolutionary Algorithms in Python*, para especificar la representación de cada individuo y combinar estos operadores en un algoritmo evolutivo.
+
+Consideremos un problema de **optimización multiobjetivo** en el cual nos interesa minimizar un caudal y maximizar una distancia. Diremos que una solución **domina** a otra si requiere un caudal menor o igual y alcanza una distancia mayor o igual, con al menos una desigualdad estricta. Los valores de las funciones objetivo correspondientes a las soluciones factibles no dominadas constituyen el **frente de Pareto**.
+
+Para aproximar este frente utilizaremos el algoritmo **NSGA-II** (Deb y otros, 2002). En primer lugar identificamos los individuos no dominados de la población. Si los retiramos y repetimos el procedimiento obtenemos un segundo nivel de dominancia y así sucesivamente. Cuando sólo podemos conservar parte de un nivel utilizamos la **distancia de hacinamiento** para favorecer a los individuos ubicados en sectores menos poblados del espacio de objetivos.
+
+Importamos los módulos de <strong><font color='darkmagenta'>DEAP</font></strong> y el módulo `random` de la biblioteca estándar, que la librería usa para sus operadores, y fijamos su semilla:
+
+```{python}
+# Importamos los módulos de DEAP y el generador aleatorio que usan sus operadores.
+import random
+
+from deap import algorithms, base, creator, tools
+
+random.seed(42)
+```
+
+**Ejemplo 7.16 – Un diseño de pozos con dos objetivos:** Volvamos al ejemplo (7.12). Hasta ahora mantuvimos constante el caudal por pozo y variamos las posiciones. Fijemos ahora un abatimiento de 20 m en los puntos de control y calculemos el caudal necesario para cada disposición. A fin de estudiar cómo cambia este caudal al alejar los pozos de la excavación, consideremos los dos objetivos siguientes.
+
+1. Minimizar el **caudal total** requerido para alcanzar un abatimiento de al menos 20 m en los 385 puntos de control.
+2. Maximizar la **distancia mínima** entre los pozos y el centro del rajo, como medida de qué tan lejos de la operación quedan.
+
+Ahora los pozos pueden ubicarse entre 170 y 450 m del centro del rajo, con la misma restricción de la rampa. Como el abatimiento es proporcional al caudal, el primer objetivo se calcula sin optimizar nada: Si con un caudal unitario por pozo el abatimiento mínimo es $s_{1}$, el caudal por pozo que logra 20 m es $20 / s_{1}$, y el caudal total es cuatro veces eso. En <strong><font color='darkmagenta'>DEAP</font></strong>, cada individuo será una lista de 8 números entre 0 y 1, que escalamos a distancias y ángulos al evaluarlo:
+
+```{python}
+# Fijamos los límites del nuevo anillo de perforación y el abatimiento objetivo.
+pareto_radii = (170.0, 450.0)
+target_drawdown = 20.0
+
+
+def decode_individual(genes):
+    """
+    Convierte un individuo con genes entre 0 y 1 en las coordenadas de los pozos.
+
+    Parámetros:
+    -----------
+    genes : Lista de 8 números entre 0 y 1, con la distancia y el ángulo escalados de cada pozo.
+
+    Retorna:
+    --------
+    Las coordenadas de los pozos, en m, y sus distancias al centro del rajo, en m.
+    """
+    genes = np.asarray(genes)
+    distances = pareto_radii[0] + genes[0::2] * (pareto_radii[1] - pareto_radii[0])
+    raw_angles = genes[1::2] * (2 * np.pi - ramp_width)
+    angles = np.where(
+        raw_angles < ramp_start,
+        raw_angles,
+        raw_angles + ramp_width,
+    )
+    wells = pit_center + np.column_stack([distances * np.cos(angles), distances * np.sin(angles)])
+    return wells, distances
+
+
+def evaluate_layout(genes):
+    """
+    Evalúa los dos objetivos de una disposición de pozos.
+
+    Parámetros:
+    -----------
+    genes : Lista de 8 números entre 0 y 1 que describe la disposición.
+
+    Retorna:
+    --------
+    Una tupla con el caudal total necesario, en m³/d, y la distancia mínima al centro, en m.
+    """
+    wells, distances = decode_individual(genes)
+    unit_drawdown = well_drawdown(
+        control_points,
+        wells,
+        1.0,
+        aquifer,
+    ).min()
+    return 4 * target_drawdown / unit_drawdown, distances.min()
+```
+
+Ahora armamos el algoritmo. El módulo `creator` crea clases nuevas: Una aptitud, o *fitness*, con dos objetivos y sus pesos, $-1$ para minimizar y $+1$ para maximizar, y un individuo, que es una lista con esa aptitud. El módulo `base` ofrece la **caja de herramientas** (`Toolbox`), donde registramos con un nombre cada pieza del algoritmo:
+
+```{python}
+# Creamos la clase de aptitud con dos objetivos y la clase de individuo.
+creator.create("FitnessWells", base.Fitness, weights=(-1.0, 1.0))
+creator.create("Individual", list, fitness=creator.FitnessWells)
+
+# Registramos en la caja de herramientas la creación de individuos y la población.
+toolbox = base.Toolbox()
+toolbox.register("gene", random.random)
+toolbox.register(
+    "individual",
+    tools.initRepeat,
+    creator.Individual,
+    toolbox.gene,
+    n=8,
+)
+toolbox.register(
+    "population",
+    tools.initRepeat,
+    list,
+    toolbox.individual,
+)
+
+# Registramos la evaluación, los operadores de variación y la selección de NSGA-II.
+toolbox.register("evaluate", evaluate_layout)
+toolbox.register(
+    "mate",
+    tools.cxSimulatedBinaryBounded,
+    low=0.0,
+    up=1.0,
+    eta=15.0,
+)
+toolbox.register(
+    "mutate",
+    tools.mutPolynomialBounded,
+    low=0.0,
+    up=1.0,
+    eta=20.0,
+    indpb=1 / 8,
+)
+toolbox.register("select", tools.selNSGA2)
+```
+
+El cruce binario simulado (`cxSimulatedBinaryBounded()`) y la mutación polinomial (`mutPolynomialBounded()`) son los operadores que propusieron los autores de NSGA-II para variables continuas, y sus versiones acotadas mantienen los genes entre 0 y 1. El parámetro `eta` controla qué tan parecidos a sus padres son los hijos: Mientras mayor, más locales son los cambios. Ejecutamos el algoritmo durante 400 generaciones con una población de 100 individuos. En cada generación, `varAnd()` produce los hijos aplicando cruce y mutación, y `selNSGA2()` elige a los 100 mejores entre padres e hijos:
+
+```{python}
+# Creamos y evaluamos la población inicial.
+population = toolbox.population(n=100)
+for individual_i in population:
+    individual_i.fitness.values = toolbox.evaluate(individual_i)
+population = toolbox.select(population, len(population))
+
+# Evolucionamos la población durante 400 generaciones.
+start = time.perf_counter()
+for _ in range(400):
+    offspring = algorithms.varAnd(
+        population,
+        toolbox,
+        cxpb=0.9,
+        mutpb=1.0,
+    )
+    for individual_i in offspring:
+        individual_i.fitness.values = toolbox.evaluate(individual_i)
+    population = toolbox.select(population + offspring, len(population))
+nsga_seconds = time.perf_counter() - start
+
+# Extraemos el frente de Pareto de la población final.
+pareto_front = tools.sortNondominated(
+    population,
+    len(population),
+    first_front_only=True,
+)[0]
+front_values = np.array(sorted(individual_i.fitness.values for individual_i in pareto_front))
+# Al ordenar por caudal creciente, la distancia mínima no puede disminuir.
+assert np.all(np.diff(front_values[:, 1]) >= -1e-9)
+print(f"Tiempo: {nsga_seconds:.1f} s, individuos en el frente: {len(pareto_front)}")
+print(f"Caudal total: de {front_values[0, 0]:.0f} a {front_values[-1, 0]:.0f} m³/d")
+print(f"Distancia mínima: de {front_values[0, 1]:.0f} a {front_values[-1, 1]:.0f} m")
+```
+
+Seleccionamos tres disposiciones del frente para compararlas: La de menor caudal, la más alejada y una intermedia:
+
+```{python}
+# Ordenamos el frente por caudal y elegimos tres disposiciones representativas.
+pareto_sorted = sorted(pareto_front, key=lambda individual: individual.fitness.values[0])
+chosen_layouts = {
+    "Menor caudal": pareto_sorted[0],
+    "Intermedia": pareto_sorted[len(pareto_sorted) // 2],
+    "Más alejada": pareto_sorted[-1],
+}
+chosen_wells = {
+    name_i: decode_individual(individual_i)[0]
+    for name_i, individual_i in chosen_layouts.items()
+}
+
+# Construimos el sector de la rampa en el nuevo anillo, para dibujarlo.
+pareto_ramp_polygon = pit_center + np.vstack(
+    [
+        pareto_radii[0] * np.column_stack([np.cos(ramp_angles), np.sin(ramp_angles)]),
+        pareto_radii[1] * np.column_stack([np.cos(ramp_angles), np.sin(ramp_angles)])[::-1],
+    ]
+)
+for name_i, individual_i in chosen_layouts.items():
+    pumping_i, distance_i = individual_i.fitness.values
+    print(f"{name_i}: {pumping_i:.0f} m³/d, distancia mínima {distance_i:.0f} m")
+```
+
+La figura muestra el frente y las tres disposiciones:
+
+```{python}
+#| label: fig-frente-pareto
+#| fig-cap: "Búsqueda multiobjetivo mediante NSGA-II en DEAP. (a) Frente no dominado de la población final para el caudal total requerido en los puntos de control y la distancia mínima al centro del rajo. (b) Tres disposiciones seleccionadas del frente."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.3),
+    layout="constrained",
+)
+markers = {"Menor caudal": "o", "Intermedia": "s", "Más alejada": "^"}
+colors = {"Menor caudal": okabe_ito[0], "Intermedia": okabe_ito[2], "Más alejada": okabe_ito[1]}
+axes[0].plot(
+    front_values[:, 1],
+    front_values[:, 0],
+    ".",
+    color="0.4",
+    markersize=5,
+)
+for name_i, individual_i in chosen_layouts.items():
+    pumping_i, distance_i = individual_i.fitness.values
+    axes[0].plot(
+        distance_i,
+        pumping_i,
+        markers[name_i],
+        color=colors[name_i],
+        markersize=9,
+        markeredgecolor="black",
+        label=name_i,
+    )
+axes[0].set_xlabel("Distancia mínima al centro del rajo [m]")
+axes[0].set_ylabel("Caudal total [m³/d]")
+axes[0].set_title("(a) Frente de Pareto", loc="left")
+axes[0].legend(loc="upper left")
+axes[1].plot(*pit_outline.T, color="black", linewidth=1.4)
+axes[1].add_patch(
+    mpl.patches.Polygon(
+        pareto_ramp_polygon,
+        facecolor="none",
+        edgecolor="0.3",
+        hatch="///",
+        linewidth=0.8,
+    )
+)
+for name_i, wells_i in chosen_wells.items():
+    axes[1].plot(
+        *wells_i.T,
+        markers[name_i],
+        color=colors[name_i],
+        markersize=8,
+        markeredgecolor="black",
+    )
+axes[1].set_aspect("equal")
+axes[1].set_xlim(pit_center[0] - 480, pit_center[0] + 480)
+axes[1].set_ylim(-480, 480)
+axes[1].set_xlabel("Este [m]")
+axes[1].set_ylabel("Norte [m]")
+axes[1].set_title("(b) Disposiciones", loc="left")
+plt.show()
+```
+
+En el panel (a) de @fig-frente-pareto podemos observar que, para las disposiciones obtenidas, al aumentar la distancia mínima desde aproximadamente 170 hasta 450 m aumenta también el caudal requerido de alrededor de 4300 a 10500 m³/d. En el panel (b) hemos representado las posiciones de los cuatro pozos para tres de estas soluciones. Recordemos que la distancia que hemos utilizado como segundo objetivo corresponde al pozo más próximo al centro del rajo.
+
+Al ordenar las soluciones por caudal creciente hemos verificado que la distancia mínima no disminuye. En efecto, si una segunda disposición requiriese un mayor caudal y además tuviese una menor distancia mínima, estaría dominada por la primera. Esta comparación se refiere a los individuos de la población final. Una nueva búsqueda podría encontrar disposiciones que dominasen a algunas de las que hemos representado.
+
+Para comparar económicamente dos de estas alternativas podríamos estimar el costo asociado al caudal adicional y contrastarlo con el costo de trasladar o reponer los pozos a medida que avanza la excavación. La distancia al centro del rajo es una variable geométrica que hemos utilizado en el ejercicio y por sí sola es insuficiente para estimar dichos costos. ◼︎
+
+## Comentarios finales
+
+Retomemos el problema que nos planteamos al inicio de la clase. Si consideramos únicamente la potencia disponible para molienda, obtenemos un tratamiento de 3179 t/h y un $P_{80}$ cercano a 200 µm. Al incorporar la capacidad de flotación y el efecto del tiempo de residencia obtuvimos un tratamiento de 3000 t/h y un $P_{80}$ de 184.4 µm. Para este último punto de operación pudimos estimar el efecto de incrementar la potencia en 100 kW y comparar el resultado con el obtenido al resolver nuevamente el problema.
+
+En el caso de la mezcla, la derivada del valor óptimo respecto del límite de arsénico nos permitió interpretar económicamente una restricción de calidad. Al mantener las restricciones y cambiar la función objetivo pudimos determinar la máxima ley media factible y calcular la mínima varianza para distintas exigencias de ley. Estos tres cálculos corresponden a decisiones distintas, aun cuando en todos ellos utilizamos las mismas fuentes de alimentación.
+
+En la planificación de la extracción utilizamos la estructura de la matriz de precedencias para justificar el empleo de la relajación lineal en el cálculo del pit final. Al incorporar las capacidades por período formulamos un programa entero mediante <strong><font color='darkmagenta'>Pyomo</font></strong> y verificamos las precedencias y las cantidades de bloques extraídos y procesados por período. Para la ubicación de los pozos, en cambio, comparamos las disposiciones evaluadas por los algoritmos de búsqueda y utilizamos <strong><font color='darkmagenta'>DEAP</font></strong> para estudiar conjuntamente el caudal requerido y la distancia mínima a la excavación.
+
+Varios de los modelos de esta clase descansan sobre ecuaciones diferenciales que resolvimos con fórmulas cerradas o con diferencias finitas en geometrías simples, como el abatimiento de los pozos. En la [próxima clase](/clases/data-analytics/computacion-cientifica-en-python/introduccion-al-modelamiento-por-elementos-finitos-con-fenics/) estudiaremos el método de los elementos finitos con <strong><font color='darkmagenta'>scikit-fem</font></strong>, que permite resolver esas ecuaciones en geometrías irregulares como las de una excavación real.

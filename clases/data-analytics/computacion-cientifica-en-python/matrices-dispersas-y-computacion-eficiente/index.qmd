@@ -1,37 +1,2516 @@
 ---
-title: "Matrices dispersas y computación eficiente"
-toc: false
+title: "Matrices dispersas con <strong><font color='darkmagenta'>Scipy</font></strong>"
+subtitle: "Tablas de contingencia, formatos de `scipy.sparse`, transformaciones de imágenes, variación de información y sistemas lineales dispersos, con aplicaciones al control de leyes, la fragmentación y el drenaje de un rajo"
+section_href: "/clases/data-analytics/computacion-cientifica-en-python/"
+toc: true
+toc-depth: 3
 page-layout: article
+jupyter: nerdyminer
+number-offset: 5
+resources:
+  - datasets/blocks_3d.csv
+  - datasets/blasted_muckpile_synthetic.png
+  - datasets/blasted_muckpile_labels.png
 ---
 
-::: {.construction-page}
+::: {.callout-important}
+## Idea central
 
-[← Volver a Computación científica en Python](/clases/data-analytics/computacion-cientifica-en-python/){.construction-back}
-
-::: {.construction-panel}
-
-::: {.construction-kicker}
-En construcción
+En la clase anterior construimos un grafo de 1481 superpíxeles y 3625 aristas. Si representásemos las relaciones de adyacencia mediante una matriz, tendríamos que reservar espacio para 2193361 elementos, de los cuales sólo 7250 serían iguales a 1. ¿Cómo podríamos efectuar un producto matriz-vector sin almacenar los restantes 2186111 ceros? Estudiaremos las representaciones de una **matriz dispersa** que nos proporciona `scipy.sparse` y las utilizaremos para construir tablas de contingencia, transformar imágenes, comparar segmentaciones y resolver un sistema de ecuaciones asociado al flujo de agua subterránea en torno a un rajo.
 :::
 
-## Esta clase está en preparación
-
-::: {.construction-lead}
-Estoy armando una entrada sobre matrices dispersas: Cómo representar estructuras con muchos ceros, reducir memoria y resolver operaciones algebraicas de forma más eficiente.
+::: {.class-keywords}
+[Scipy]{.class-keyword}
+[`scipy.sparse`]{.class-keyword}
+[Matrices dispersas]{.class-keyword}
+[Formatos COO, CSR y CSC]{.class-keyword}
+[Tablas de contingencia]{.class-keyword}
+[Matriz de confusión]{.class-keyword}
+[Control de leyes]{.class-keyword}
+[Homografías]{.class-keyword}
+[Entropía condicional]{.class-keyword}
+[Variación de información]{.class-keyword}
+[Sistemas lineales dispersos]{.class-keyword}
+[Laplaciano discreto]{.class-keyword}
 :::
 
-::: {.construction-list}
-- Matrices densas versus dispersas
-- Formatos CSR, CSC y COO
-- Operaciones algebraicas básicas
-- Sistemas lineales dispersos
-- Aplicaciones en grafos, señales y modelos numéricos
+## Introducción
+
+Retomemos el grafo de adyacencia de regiones que construimos en la [clase de procesamiento de imágenes](/clases/data-analytics/computacion-cientifica-en-python/procesamiento-y-manipulacion-de-imagenes/). De acuerdo con la definición (1.4) del apunte de [teoría de grafos](/apuntes/grafos-e-informacion/teoria-de-grafos/), si los superpíxeles $i$ y $j$ son adyacentes, en las posiciones $(i,j)$ y $(j,i)$ de la matriz de adyacencia tendremos un 1. Como el grafo es no dirigido y carece de lazos, cada una de las 3625 aristas da origen a dos elementos distintos de cero.
+
+Consideremos ahora un vector $\mathbf{x}$ de 1481 elementos, donde $x_{j}$ corresponde, por ejemplo, a la luminosidad media del superpíxel $j$. Al multiplicar la fila $i$ de la matriz de adyacencia por $\mathbf{x}$ obtendremos la suma de las luminosidades medias de los superpíxeles adyacentes a $i$. Para efectuar esta suma nos bastaría conocer los índices de dichos superpíxeles, en promedio $7250/1481 \approx 4.9$ índices por fila.
+
+En este ejemplo, el 99.7% de los elementos de la matriz es igual a cero. A una matriz en que una proporción elevada de sus elementos es nula la denominaremos **matriz dispersa**. Si las aristas tuviesen pesos distintos entre sí, además de los índices tendríamos que almacenar el peso asociado a cada uno de ellos. Esta es precisamente la información que utilizaremos más adelante al estudiar el formato de filas comprimidas.
+
+Recorreremos el tema siguiendo el capítulo de *Elegant SciPy* dedicado a las matrices dispersas, en este orden:
+
+1. **Tablas de contingencia:** Cómo contar los aciertos y errores de una clasificación, con el ejemplo del control de leyes de un rajo, y cuánto cuesta hacerlo con distintos algoritmos.
+2. **Formatos de `scipy.sparse`:** Cómo se guardan los formatos COO, CSR y CSC, para qué sirve cada uno y cómo se pasa de uno a otro.
+3. **Transformaciones de imágenes:** Cómo una rotación o una corrección de perspectiva de una fotografía se escribe como una multiplicación por una matriz dispersa.
+4. **De vuelta a las tablas de contingencia:** Cómo el formato COO construye una tabla de contingencia sin escribir ningún ciclo, y cómo reducir su consumo de memoria.
+5. **Tablas de contingencia en segmentación:** Cómo comparar dos segmentaciones de la pila tronada con una tabla de contingencia dispersa.
+6. **Teoría de la información en segmentación:** Qué es la variación de información, cómo se calcula con matrices dispersas y qué nos dice sobre los errores de una segmentación.
+7. **Sistemas lineales dispersos:** Discretización de la ecuación de flujo subterráneo en torno a un rajo y solución del sistema de 40000 ecuaciones resultante mediante un método directo y uno iterativo.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+Las primeras seis secciones siguen la estructura del capítulo 5 de *Elegant SciPy* (Nunez-Iglesias, van der Walt y Dashnow, 2017), dedicado a las tablas de contingencia con matrices dispersas, que recomendamos leer completo. Nuestra versión cambia sus ejemplos por casos mineros y conecta la variación de información con el apunte de [introducción a la teoría de la información](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/). La variación de información se debe a Meilă (2007). La última sección, sobre sistemas lineales dispersos, no está en el libro, y se basa en Saad (2003), en Davis (2006) y, para la representación de un pozo en la grilla, en Peaceman (1978). La referencia de la librería es la [documentación de `scipy.sparse`](https://docs.scipy.org/doc/scipy/reference/sparse.html).
 :::
 
-::: {.construction-note}
-El foco será desarrollar criterio para reconocer cuándo una representación dispersa cambia de verdad el costo computacional del problema.
+## Preparación del entorno
+
+Además de las librerías habituales, usaremos el subpaquete `scipy.sparse`, que contiene los formatos de matrices dispersas y sus operaciones, y su módulo `scipy.sparse.linalg`, con los algoritmos para resolver sistemas lineales dispersos. Volveremos a usar `scipy.ndimage`, <strong><font color='darkmagenta'>Scikit-Image</font></strong> y <strong><font color='darkmagenta'>NetworkX</font></strong>, que presentamos en la clase anterior. Importamos todas las dependencias:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+from time import perf_counter
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
+import pandas as pd
+from cycler import cycler
+from matplotlib import patches
+from scipy import ndimage as ndi
+from scipy import sparse
+from scipy.sparse import linalg as sparse_linalg
+from skimage import color, filters, graph, io, metrics, morphology, segmentation
+```
+
+Importamos `scipy.sparse` con su propio nombre, `sparse`, y su módulo de álgebra lineal como `sparse_linalg`, para que cada llamada deje claro de dónde viene. Las figuras siguen el esquema de publicación científica de la [clase de estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) de <strong><font color='darkmagenta'>Matplotlib</font></strong>:
+
+```{python}
+# Definimos la paleta de Okabe e Ito, que distingue bien los colores con daltonismo.
+okabe_ito = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#000000",
+]
+
+# Reunimos las convenciones de una figura para publicación en un diccionario de parámetros.
+paper_style = {
+    "figure.dpi": 90,
+    "figure.facecolor": "white",
+    "font.family": "serif",
+    "font.serif": ["STIXGeneral", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+    "font.size": 12,
+    "figure.titlesize": 14,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "figure.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "legend.title_fontsize": 10,
+    "axes.linewidth": 0.9,
+    "axes.grid": False,
+    "axes.prop_cycle": cycler(color=okabe_ito),
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 6),
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "ytick.minor.visible": True,
+    "xtick.major.size": 6,
+    "ytick.major.size": 6,
+    "xtick.minor.size": 3,
+    "ytick.minor.size": 3,
+    "xtick.major.width": 0.9,
+    "ytick.major.width": 0.9,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "lines.linewidth": 1.6,
+}
+
+# Aplicamos la hoja de estilo sobre el estilo de fábrica.
+plt.style.use(["default", paper_style])
+```
+
+Algunos ejemplos usan números aleatorios, así que fijamos un generador con una semilla:
+
+```{python}
+# Creamos un generador de números aleatorios con una semilla fija.
+rng = np.random.default_rng(42)
+```
+
+Varias comparaciones de la clase miden tiempos de ejecución, así que definimos una función que repite un cálculo y conserva el menor tiempo, en milisegundos:
+
+```{python}
+# Definimos una función que mide el menor tiempo de varias repeticiones, en milisegundos.
+def best_time_ms(function, repeats=3):
+    times = []
+    for _ in range(repeats):
+        start = perf_counter()
+        function()
+        times.append(perf_counter() - start)
+    return 1000 * min(times)
+```
+
+## Tablas de contingencia
+
+Consideremos un banco de un rajo en el cual hemos definido tres posibles destinos para el material que extraeremos. En función de la ley de cobre estimada para cada bloque podemos enviarlo directamente a la planta, disponerlo transitoriamente en un acopio de baja ley o enviarlo al botadero. Para tomar esta decisión contamos con la información del modelo de bloques del yacimiento y, a medida que avanza la explotación, podemos incorporar, entre otros antecedentes, los resultados de los análisis de las muestras obtenidas de los pozos de tronadura.
+
+Supongamos que, como resultado del **control de leyes**, hemos asignado al botadero un bloque cuya ley justificaba enviarlo a la planta. En este caso tendremos una **pérdida de mineral**. Si incorporamos a la alimentación de la planta un bloque de estéril con una ley inferior a la del mineral que procesaremos, disminuiremos la ley media de alimentación, efecto que conocemos como **dilución**. Observemos que un bloque clasificado como estéril puede contener cobre.
+
+A fin de cuantificar ambos efectos, construyamos una **tabla de contingencia** en la cual cruzaremos el destino de referencia de cada bloque con el que le asignaríamos de acuerdo con su ley estimada. En el contexto de un problema de clasificación supervisada, a esta tabla la denominamos **matriz de confusión**.
+
+Formalmente, si cada uno de $m$ elementos tiene una clase verdadera $y_{i} \in \{0, \dots, k-1\}$ y una clase estimada $\hat{y}_{i} \in \{0, \dots, k-1\}$, la tabla de contingencia es la matriz $\mathbf{C} \in \mathbb{N}^{k \times k}$ cuyo elemento de la fila $a$ y la columna $b$ cuenta los elementos de clase verdadera $a$ que se estimaron como $b$:
+
+::: {.eq-scroll}
+$$
+C_{ab} = \sum_{i=1}^{m} \mathbf{1}\left\{y_{i} = a\right\} \mathbf{1}\left\{\hat{y}_{i} = b\right\}
+\tag{5.1}
+$$
 :::
 
+donde $\mathbf{1}\{\cdot\}$ es la función indicatriz. La diagonal de $\mathbf{C}$ reúne los aciertos, y cada elemento fuera de ella, un tipo de error. Las sumas por fila dan cuántos elementos hay de cada clase verdadera, y las sumas por columna, cuántos se estimaron de cada clase.
+
+### El modelo de bloques y su estimación
+
+Usaremos el modelo de bloques de un pórfido de cobre que ya conocemos de la [clase de computación simbólica](/clases/data-analytics/computacion-cientifica-en-python/computacion-simbolica-y-algebra-con-sympy/). Cada fila del archivo es un bloque de 10 m $\times$ 10 m $\times$ 16 m, con sus coordenadas, su ley de cobre en porcentaje y algunas columnas económicas.
+
+::: {.dataset-download}
+<a class="dataset-download-btn" href="datasets/blocks_3d.csv" download="blocks_3d.csv">Descargar blocks_3d.csv</a>
 :::
 
+Leemos el archivo <strong><font color="forestgreen">`blocks_3d.csv`</font></strong>:
+
+```{python}
+# Leemos el modelo de bloques.
+blocks = pd.read_csv("datasets/blocks_3d.csv")
+
+print(f"Bloques: {len(blocks)}")
+blocks[["X", "Y", "Z", "Cu", "is_ore"]].head()
+```
+
+El modelo tiene unos 117 mil bloques. La columna `is_ore` indica si el bloque es mineral, y la usaremos para fijar la ley de corte. Para ubicar cada bloque en una grilla tridimensional, convertimos sus coordenadas en índices enteros de banco, fila y columna con `np.unique()`, cuyo argumento `return_inverse=True` devuelve, para cada bloque, la posición de su coordenada en la lista de valores únicos:
+
+```{python}
+# Convertimos las coordenadas en índices enteros de columna, fila y banco.
+x_coords, x_index = np.unique(blocks["X"], return_inverse=True)
+y_coords, y_index = np.unique(blocks["Y"], return_inverse=True)
+z_coords, z_index = np.unique(blocks["Z"], return_inverse=True)
+
+# Ubicamos la ley de cada bloque en una grilla tridimensional, con NaN fuera del inventario.
+grade_grid = np.full((z_coords.size, y_coords.size, x_coords.size), np.nan)
+grade_grid[z_index, y_index, x_index] = blocks["Cu"]
+
+print(f"Forma de la grilla: {grade_grid.shape}")
+print(f"Fracción de la grilla ocupada por bloques: {np.isfinite(grade_grid).mean():.1%}")
+```
+
+La grilla tiene 24 bancos, 162 filas y 111 columnas, y los bloques del inventario ocupan cerca de un 27% de ella: El resto queda fuera del rajo. La @fig-modelo-bloques muestra el yacimiento en una planta y en una sección vertical:
+
+```{python}
+#| echo: false
+# Seleccionamos un banco y una sección vertical central, y fijamos una escala logarítmica.
+bench_level = np.searchsorted(z_coords, 200)
+section_row = y_coords.size // 2
+grade_norm = mpl.colors.LogNorm(vmin=0.05, vmax=3)
+```
+
+```{python}
+#| label: fig-modelo-bloques
+#| fig-cap: "El modelo de bloques de <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>. (a) Planta del banco de cota 200 m. (b) Sección vertical este–oeste por el centro del modelo, indicada con la línea discontinua en (a). Los colores muestran la ley de cobre de cada bloque en escala logarítmica; los bloques en blanco no forman parte del inventario."
+#| echo: false
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.2),
+    width_ratios=[1, 1.25],
+    layout="constrained",
+)
+image = axes[0].imshow(
+    grade_grid[bench_level],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, y_coords[0] - 5, y_coords[-1] + 5],
+    cmap="viridis",
+    norm=grade_norm,
+)
+axes[0].axhline(
+    y_coords[section_row],
+    color="white",
+    linestyle="--",
+    linewidth=1,
+)
+axes[0].set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+axes[0].set_title("(a) Planta, cota 200 m", loc="left")
+axes[1].imshow(
+    grade_grid[:, section_row, :],
+    origin="lower",
+    extent=[x_coords[0] - 5, x_coords[-1] + 5, z_coords[0] - 8, z_coords[-1] + 8],
+    cmap="viridis",
+    norm=grade_norm,
+    aspect="auto",
+)
+axes[1].set_xlabel("Este [m]")
+axes[1].set_ylabel("Cota [m]")
+axes[1].set_title("(b) Sección este–oeste", loc="left")
+for ax_i in axes:
+    ax_i.tick_params(axis="x", rotation=30)
+fig.colorbar(
+    image,
+    ax=axes,
+    orientation="horizontal",
+    location="bottom",
+    shrink=0.6,
+    label="Ley de cobre [%]",
+)
+plt.show()
+```
+
+A fin de estudiar el efecto de los errores de estimación, utilizaremos la ley de la columna `Cu` como ley **verdadera** o de referencia de cada bloque. Generaremos una segunda variable, la ley **estimada**, mediante dos operaciones. En primer lugar, aplicaremos el filtro `ndi.uniform_filter()` que estudiamos en la clase anterior, utilizando una ventana de $3 \times 3$ bloques en cada banco. De este modo simularemos el **suavizado** de las leyes.
+
+A continuación multiplicaremos cada promedio por $e^{Z}$, donde $Z$ es una variable aleatoria Normal de media $-\sigma^{2}/2$ y desviación estándar $\sigma = 0.2$. Recordemos que $\mathrm{E}[e^{Z}] = \exp(-\sigma^{2}/2 + \sigma^{2}/2) = 1$. Por lo tanto, condicionalmente al promedio local, el valor esperado de la ley simulada coincide con dicho promedio. Tanto la ventana como la dispersión del error multiplicativo son parámetros que hemos escogido para este ejercicio.
+
+**Ejemplo 5.1 – Una estimación con error:** Promediemos la ley de cada bloque con la de sus vecinos del mismo banco, cuidando de no contar las posiciones fuera del inventario. Para eso promediamos por separado la grilla de leyes, con ceros fuera del inventario, y una grilla de unos y ceros que marca dónde hay bloques, y dividimos ambos promedios:
+
+```{python}
+# Marcamos con 1 las posiciones de la grilla que tienen un bloque.
+inventory = np.isfinite(grade_grid).astype(float)
+
+# Promediamos las leyes y la ocupación en ventanas de 3 x 3 bloques de cada banco.
+window = (1, 3, 3)
+grade_sum = ndi.uniform_filter(
+    np.nan_to_num(grade_grid),
+    size=window,
+    mode="constant",
+)
+inventory_sum = ndi.uniform_filter(inventory, size=window, mode="constant")
+smoothed_grid = grade_sum / np.where(inventory_sum > 0, inventory_sum, 1)
+
+# Agregamos un error multiplicativo lognormal de media 1.
+log_sigma = 0.2
+estimated_cu = smoothed_grid[z_index, y_index, x_index] * np.exp(
+    rng.normal(-(log_sigma**2) / 2, log_sigma, size=len(blocks))
+)
+true_cu = blocks["Cu"].to_numpy()
+
+# Comparamos la estimación con la ley verdadera.
+pd.DataFrame(
+    {
+        "Verdadera": pd.Series(true_cu).describe(),
+        "Estimada": pd.Series(estimated_cu).describe(),
+    }
+).round(3)
+```
+
+Si en una ventana tenemos cinco bloques, el primer filtro nos entrega la suma de sus leyes dividida por 9 y el segundo, $5/9$. Al dividir ambos resultados obtenemos el promedio de las cinco leyes. De este modo evitamos asignar una ley nula a las posiciones que se encuentran fuera del inventario.
+
+En la tabla podemos observar que la desviación estándar disminuye de 0.435 a 0.393 puntos porcentuales de cobre y que las medias son 0.493% y 0.492%, respectivamente. La proximidad entre ambas medias en este ejemplo no implica que el procedimiento conserve exactamente la media global. Un mismo bloque puede intervenir en promedios con distinto número de vecinos y el promedio de los factores lognormales de una realización puede diferir de 1. ◼︎
+
+Utilizaremos dos leyes de corte. La primera, de 0.24% de cobre, separa los bloques destinados al botadero de los que consideraremos mineral. La segunda, de 0.50%, distingue el mineral que acopiaremos de aquél que enviaremos directamente a la planta. Apliquemos ambos cortes a las leyes de referencia y a las estimadas mediante `np.digitize()`.
+
+```{python}
+# Definimos las leyes de corte y los nombres de los destinos.
+cutoffs = [0.24, 0.5]
+destinations = ["Botadero", "Acopio", "Planta"]
+
+# Asignamos el destino verdadero y el estimado de cada bloque.
+true_destination = np.digitize(true_cu, cutoffs)
+estimated_destination = np.digitize(estimated_cu, cutoffs)
+
+pd.DataFrame(
+    {
+        "Verdadero": np.bincount(true_destination),
+        "Estimado": np.bincount(estimated_destination),
+    },
+    index=destinations,
+)
+```
+
+Con los cortes ordenados en forma creciente y el argumento `right=False` que utiliza `np.digitize()` por omisión, obtenemos 0 para leyes inferiores a 0.24%, 1 para leyes mayores o iguales a 0.24% e inferiores a 0.50%, y 2 a partir de 0.50%, inclusive. De acuerdo con la tabla, enviaríamos a la planta 42857 bloques, 923 más que los 41934 de referencia. Para determinar cuántos de estos últimos efectivamente llegarían a la planta debemos identificar los bloques comunes a ambos conjuntos.
+
+### Tres formas de contar
+
+La ecuación (5.1) se puede calcular de varias maneras, y su costo cambia mucho de una a otra. La traducción más literal recorre todos los pares de clases y, para cada par, cuenta los elementos que cumplen ambas condiciones.
+
+**Ejemplo 5.2 – La complejidad computacional de una matriz de confusión:** Escribamos tres funciones que calculan la tabla de contingencia. La primera recorre los $k^{2}$ pares de clases y compara los $m$ elementos en cada uno. La segunda recorre los elementos una sola vez, con un ciclo de Python, y suma 1 en la celda que corresponde a cada uno. La tercera hace lo mismo que la segunda, pero sin ciclo, con la función `np.add.at()` de <strong><font color='darkmagenta'>Numpy</font></strong>:
+
+```{python}
+# Definimos la tabla de contingencia recorriendo todos los pares de clases.
+def contingency_pairs(true_labels, predicted_labels, n_classes):
+    table = np.zeros((n_classes, n_classes), dtype=int)
+    for a in range(n_classes):
+        for b in range(n_classes):
+            table[a, b] = np.sum((true_labels == a) & (predicted_labels == b))
+    return table
+
+
+# Definimos la tabla de contingencia recorriendo los elementos con un ciclo de Python.
+def contingency_loop(true_labels, predicted_labels, n_classes):
+    table = np.zeros((n_classes, n_classes), dtype=int)
+    for a_i, b_i in zip(true_labels, predicted_labels):
+        table[a_i, b_i] += 1
+    return table
+
+
+# Definimos la tabla de contingencia con una suma vectorizada sin almacenamiento intermedio.
+def contingency_add_at(true_labels, predicted_labels, n_classes):
+    table = np.zeros((n_classes, n_classes), dtype=int)
+    np.add.at(table, (true_labels, predicted_labels), 1)
+    return table
+```
+
+La función `np.add.at()` suma un valor en las posiciones indicadas por un par de arreglos de índices, y, a diferencia de la asignación `table[true_labels, predicted_labels] += 1`, acumula correctamente cuando una misma posición aparece varias veces. Esa diferencia es esencial: Con la asignación, cada celda terminaría valiendo 1, porque <strong><font color='darkmagenta'>Numpy</font></strong> no repite la suma para los índices duplicados. Comprobemos que las tres funciones dan la misma tabla y midamos sus tiempos:
+
+```{python}
+# Calculamos la tabla con cada método y medimos su tiempo.
+contingency_methods = {
+    "Pares de clases": contingency_pairs,
+    "Ciclo de Python": contingency_loop,
+    "np.add.at()": contingency_add_at,
+}
+method_tables = {}
+method_times = {}
+for name_i, method_i in contingency_methods.items():
+    method_tables[name_i] = method_i(true_destination, estimated_destination, 3)
+    method_times[name_i] = best_time_ms(
+        lambda: method_i(true_destination, estimated_destination, 3)
+    )
+
+reference_table = method_tables["np.add.at()"]
+all_equal = all(np.array_equal(t_i, reference_table) for t_i in method_tables.values())
+print(f"¿Tablas idénticas? {all_equal}")
+pd.Series(method_times, name="Tiempo con 3 clases [ms]").round(2)
+```
+
+Para tres destinos hemos recorrido los 117114 bloques nueve veces mediante `contingency_pairs()`. En general, si disponemos de $m$ observaciones y $k$ clases, efectuaremos $k^{2}$ recorridos, con un costo de orden $O(mk^{2})$. Al utilizar `np.add.at()` efectuamos $m$ incrementos, al igual que en el ciclo de Python de `contingency_loop()`. Ambos procedimientos requieren, además, inicializar los $k^{2}$ elementos de la tabla densa, de modo que su costo conjunto de inicialización y acumulación es de orden $O(k^{2} + m)$. Repitamos la medición para 20 clases definidas mediante percentiles de la ley de referencia.
+
+```{python}
+# Definimos 20 clases de ley con los percentiles de la ley verdadera.
+grade_class_cuts = np.quantile(true_cu, np.linspace(0, 1, 21)[1:-1])
+true_grade_class = np.digitize(true_cu, grade_class_cuts)
+estimated_grade_class = np.digitize(estimated_cu, grade_class_cuts)
+
+# Medimos el tiempo de los dos métodos vectorizados con 20 clases.
+pd.Series(
+    {
+        "Pares de clases": best_time_ms(
+            lambda: contingency_pairs(
+                true_grade_class,
+                estimated_grade_class,
+                20,
+            )
+        ),
+        "np.add.at()": best_time_ms(
+            lambda: contingency_add_at(
+                true_grade_class,
+                estimated_grade_class,
+                20,
+            )
+        ),
+    },
+    name="Tiempo con 20 clases [ms]",
+).round(2)
+```
+
+Al pasar de 3 a 20 clases hemos incrementado de 9 a 400 el número de recorridos de `contingency_pairs()`. Para `np.add.at()` seguimos efectuando 117114 incrementos. En este caso, inicializar 400 elementos representa una fracción pequeña del trabajo. Si tuviésemos tantas clases como bloques, sólo para inicializar la tabla requeriríamos escribir $117114^{2}$ valores aun cuando cada bloque contribuye a una sola celda. ◼︎
+
+### La matriz de confusión del control de leyes
+
+**Ejemplo 5.3 – Una matriz de confusión con tres destinos:** Calculemos la tabla de contingencia de los tres destinos y expresémosla en bloques y en porcentajes de cada destino verdadero:
+
+```{python}
+# Calculamos la tabla de contingencia de los destinos.
+destination_table = pd.DataFrame(
+    contingency_add_at(true_destination, estimated_destination, 3),
+    index=pd.Index(destinations, name="Destino verdadero"),
+    columns=pd.Index(destinations, name="Destino estimado"),
+)
+
+# Expresamos cada fila como porcentaje de su destino verdadero.
+destination_share = destination_table.div(destination_table.sum(axis=1), axis=0).mul(100)
+
+agreement = np.trace(destination_table) / destination_table.to_numpy().sum()
+print(f"Bloques bien clasificados: {agreement:.1%}")
+destination_table
+```
+
+El 78.4% de los bloques se ubica en la diagonal de la matriz de confusión. Volvamos al conteo de los bloques de planta. De los 41934 bloques de referencia, 35676 fueron asignados a la planta. A su vez, hemos incorporado $302 + 6879 = 7181$ bloques procedentes de las otras dos categorías y hemos excluido $51 + 6207 = 6258$. La diferencia entre ambos conteos corresponde precisamente a los 923 bloques adicionales que observamos al comparar los totales por destino. Dividamos ahora cada fila por su suma.
+
+```{python}
+# Mostramos los porcentajes de cada destino verdadero.
+destination_share.round(1)
+```
+
+Al calcular $35676/41934$ obtenemos que el 85.1% de los bloques que debíamos enviar a la planta fue asignado a dicho destino. Si nos interesase determinar qué proporción de los bloques que enviaremos a la planta cumple con la ley de corte de 0.50%, tendríamos que dividir por la suma de la columna correspondiente. En este caso obtenemos $35676/42857 \approx 83.2\%$. Son, respectivamente, la exhaustividad y la precisión para la clase “Planta”. ◼︎
+
+Consideremos dos bloques de igual tonelaje, con leyes de cobre de 0.52% y 2%, respectivamente. Si ambos fuesen asignados al acopio, cada uno contribuiría en una unidad a la misma celda de la matriz de confusión. Sin embargo, el segundo contiene aproximadamente $2/0.52 = 3.85$ veces el cobre del primero. Para incorporar esta diferencia utilizaremos una tabla de contingencia **ponderada**, reemplazando la contribución unitaria de la ecuación (5.1) por un peso asociado a cada bloque.
+
+::: {.eq-scroll}
+$$
+C_{ab}^{(w)} = \sum_{i=1}^{m} w_{i}\, \mathbf{1}\left\{y_{i} = a\right\} \mathbf{1}\left\{\hat{y}_{i} = b\right\}
+\tag{5.2}
+$$
 :::
+
+donde $w_{i}$ es el peso del elemento $i$. Con `np.add.at()` basta cambiar el 1 por el arreglo de pesos.
+
+**Ejemplo 5.4 – Distribución del cobre fino por destino:** Supongamos, como en la clase de computación simbólica, una densidad uniforme de 3.0 t/m³. El tonelaje de cada bloque es $10 \times 10 \times 16 \times 3.0 = 4800$ t. Para calcular su contenido de cobre fino multiplicaremos dicho tonelaje por la ley de referencia expresada como fracción en peso.
+
+```{python}
+# Calculamos el tonelaje y el cobre fino de cada bloque.
+block_tonnage = 10 * 10 * 16 * 3.0
+fine_copper_t = block_tonnage * true_cu / 100
+
+# Acumulamos el cobre fino en la celda de cada bloque.
+copper_table = np.zeros((3, 3))
+np.add.at(
+    copper_table,
+    (true_destination, estimated_destination),
+    fine_copper_t,
+)
+
+pd.DataFrame(
+    copper_table / 1000,
+    index=pd.Index(destinations, name="Destino verdadero"),
+    columns=pd.Index(destinations, name="Destino estimado"),
+).round(1)
+```
+
+Las cantidades de la tabla se encuentran expresadas en miles de toneladas de cobre fino. Por ejemplo, los 6207 bloques de planta que hemos asignado al acopio contienen aproximadamente 182600 t de cobre, en tanto que los 7480 bloques de botadero que hemos asignado al mismo destino contienen aproximadamente 68500 t. A pesar de haber enviado al acopio una menor cantidad de bloques de planta, su aporte de cobre es aproximadamente 2.7 veces el de los bloques de botadero.
+
+Los 51 bloques de planta asignados al botadero contienen aproximadamente 1500 t de cobre. Para estimar el valor económico asociado a esta pérdida de mineral requeriríamos incorporar, entre otras variables, la recuperación metalúrgica, el precio del cobre y los costos de procesar dichos bloques. En el caso del acopio también intervendría la fecha en que se procesaría el material. ◼︎
+
+## Formatos de `scipy.sparse`
+
+En nuestra matriz de confusión tenemos tres destinos y las nueve celdas contienen observaciones. Consideremos ahora la tabla que obtendríamos al cruzar las etiquetas de los 158 fragmentos de la clase anterior con las de las 219 regiones que identificamos al segmentar la imagen. Para que la celda $(i,j)$ tenga un valor positivo debe existir al menos un píxel que pertenezca simultáneamente al fragmento $i$ y a la región $j$. Dos regiones ubicadas en extremos opuestos de la imagen difícilmente satisfarán esta condición.
+
+Mediante `scipy.sparse` podemos representar las posiciones que no hemos almacenado asignándoles implícitamente el valor 0. Estudiaremos tres formas de organizar los valores almacenados y sus índices, conocidas por las siglas COO, CSR y CSC. Como veremos a continuación, también podemos almacenar explícitamente un cero.
+
+::: {.callout-note}
+## Arreglos dispersos y matrices dispersas
+`scipy.sparse` tiene dos familias de clases con los mismos formatos: Las **matrices dispersas**, como `coo_matrix` o `csr_matrix`, que imitan a la antigua clase `np.matrix`, y los **arreglos dispersos**, como `coo_array` o `csr_array`, que se comportan como los arreglos de <strong><font color='darkmagenta'>Numpy</font></strong>. La diferencia más visible está en el operador `*`: Con las matrices dispersas es el producto matricial, y con los arreglos dispersos, el producto elemento a elemento, igual que en <strong><font color='darkmagenta'>Numpy</font></strong>. La documentación de <strong><font color='darkmagenta'>Scipy</font></strong> recomienda los arreglos dispersos en el código nuevo, y son los que usaremos, con `@` para el producto matricial.
+:::
+
+### El formato COO
+
+En el formato de **coordenadas** (COO, del inglés *coordinate format*) utilizamos tres arreglos de igual longitud para representar una matriz. En `data[k]` almacenamos una contribución a la posición `(row[k], col[k])`. A las posiciones que no figuran en los arreglos de coordenadas les asignamos implícitamente el valor 0.
+
+**Ejemplo 5.5 – Una matriz en formato COO:** Construyamos una matriz de 4 $\times$ 5 con cinco valores distintos de cero, escribiendo sus tres arreglos a mano, y convirtámosla en un arreglo denso para verla:
+
+```{python}
+# Escribimos los valores distintos de cero y sus coordenadas.
+coo_data = np.array([6.0, 1.0, 3.0, 4.0, 5.0])
+coo_row = np.array([0, 0, 1, 3, 3])
+coo_col = np.array([2, 4, 0, 1, 4])
+
+# Construimos el arreglo disperso en formato COO.
+small_coo = sparse.coo_array((coo_data, (coo_row, coo_col)), shape=(4, 5))
+
+print(small_coo)
+print(small_coo.toarray())
+```
+
+El constructor recibe una tupla con los valores y un par de arreglos de coordenadas, y el argumento `shape` fija el tamaño de la matriz, que no se puede deducir de las coordenadas si la última fila o columna está vacía. Al imprimir el arreglo disperso vemos sus coordenadas y valores, y el método `toarray()` lo convierte en un arreglo denso de <strong><font color='darkmagenta'>Numpy</font></strong>. La fila 2, que no aparece en `coo_row`, queda completamente en cero. ◼︎
+
+El formato COO tiene una propiedad que será clave para las tablas de contingencia: Admite **coordenadas repetidas**. Si dos elementos tienen la misma fila y la misma columna, sus valores se suman al convertir el arreglo a otro formato o a un arreglo denso.
+
+**Ejemplo 5.6 – La representación COO de una matriz:** Recorramos el camino inverso: Partamos de una matriz densa, obtengamos su representación COO con `np.nonzero()`, y comprobemos qué pasa con las coordenadas repetidas:
+
+```{python}
+# Definimos una matriz densa pequeña.
+dense_matrix = np.array(
+    [
+        [0, 0, 2, 0],
+        [1, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 3, 0, 4],
+    ]
+)
+
+# Obtenemos las coordenadas y los valores distintos de cero.
+nonzero_row, nonzero_col = np.nonzero(dense_matrix)
+nonzero_data = dense_matrix[nonzero_row, nonzero_col]
+
+print(f"Filas: {nonzero_row}")
+print(f"Columnas: {nonzero_col}")
+print(f"Valores: {nonzero_data}")
+```
+
+La función `np.nonzero()` devuelve, para cada eje, los índices de las posiciones distintas de cero, en orden de filas. Con esos tres arreglos podemos reconstruir la matriz. Agreguemos ahora dos veces más el valor 1 en la posición (1, 0) y veamos el resultado:
+
+```{python}
+# Agregamos dos valores repetidos en la posición (1, 0).
+repeated_coo = sparse.coo_array(
+    (
+        np.concatenate([nonzero_data, [1, 1]]),
+        (np.concatenate([nonzero_row, [1, 1]]), np.concatenate([nonzero_col, [0, 0]])),
+    ),
+    shape=dense_matrix.shape,
+)
+
+print(f"Valores guardados: {repeated_coo.nnz}")
+print(repeated_coo.toarray())
+```
+
+En el arreglo COO tenemos seis valores almacenados y sólo cuatro coordenadas distintas. En particular, la posición $(1,0)$ aparece tres veces y al convertir el arreglo a su representación densa obtenemos $1 + 1 + 1 = 3$ en dicha posición. El atributo `nnz` nos entrega el número de entradas almacenadas.
+
+Supongamos ahora que las dos contribuciones a una misma posición se anulan. Comparemos el efecto de sumar los duplicados mediante `sum_duplicates()` con el de eliminar los ceros explícitos mediante `eliminate_zeros()`.
+
+```{python}
+# Sumamos las contribuciones de una coordenada repetida y eliminamos los ceros.
+cancelled = sparse.coo_array(([2, -2, 5], ([0, 0, 1], [1, 1, 0])), shape=(2, 2))
+print(f"Entradas originales: {cancelled.nnz}")
+cancelled.sum_duplicates()
+print(f"Después de sumar: {cancelled.nnz}, valores: {cancelled.data}")
+cancelled.eliminate_zeros()
+print(f"Después de eliminar ceros: {cancelled.nnz}, valores: {cancelled.data}")
+```
+
+En las tres representaciones el único elemento distinto de cero es el 5 ubicado en la posición $(1,0)$. El número de entradas almacenadas disminuyó de 3 a 2 y, finalmente, a 1. Utilizaremos ambas operaciones al calcular entropías a partir de una tabla de contingencia dispersa. ◼︎
+
+### El formato CSR
+
+Consideremos nuevamente la matriz de adyacencia de la introducción. A fin de obtener los vecinos de un superpíxel a partir de las coordenadas COO podríamos seleccionar todos los índices $k$ para los cuales `row[k]` coincide con el índice del superpíxel. Si ordenásemos previamente las entradas por fila, nos bastaría conocer la posición inicial y final de cada grupo. En esta observación se basa el formato de **filas comprimidas** (CSR, del inglés *compressed sparse row*).
+
+El formato CSR utiliza tres arreglos. En `data` almacenamos los valores agrupados por fila y en `indices`, las columnas correspondientes. El arreglo `indptr` contiene tantos elementos como filas tiene la matriz más uno. Para la fila $i$, los valores se encuentran en `data[indptr[i]:indptr[i + 1]]` y sus columnas en `indices[indptr[i]:indptr[i + 1]]`. Al multiplicar una matriz $\mathbf{A}$ por un vector $\mathbf{x}$, sólo requerimos los elementos de $\mathbf{x}$ correspondientes a estas columnas.
+
+::: {.eq-scroll}
+$$
+y_{i} = \sum_{k = p_{i}}^{p_{i+1} - 1} d_{k}\, x_{c_{k}}
+\tag{5.3}
+$$
+:::
+
+donde $d_{k}$, $c_{k}$ y $p_{i}$ son los elementos de `data`, `indices` e `indptr`. Cada fila cuesta tantas operaciones como valores distintos de cero tiene, y el producto completo cuesta $O(\text{nnz})$ en vez del $O(n^{2})$ de una matriz densa de $n \times n$.
+
+**Ejemplo 5.7 – Dentro del formato CSR:** Convirtamos la matriz del ejemplo (5.5) al formato CSR con el método `tocsr()` y revisemos sus tres arreglos:
+
+```{python}
+# Convertimos la matriz al formato CSR.
+small_csr = small_coo.tocsr()
+
+print(f"data: {small_csr.data}")
+print(f"indices: {small_csr.indices}")
+print(f"indptr: {small_csr.indptr}")
+```
+
+El arreglo `indptr` vale `[0, 2, 3, 3, 5]`. La fila 0 tiene los valores entre las posiciones 0 y 2 de `data`, es decir, 6 y 1, en las columnas 2 y 4. La fila 1 tiene un solo valor, el 3 de la posición 2. La fila 2 empieza y termina en la posición 3: Está vacía. Y la fila 3 tiene los dos últimos valores. Implementemos la ecuación (5.3) con un ciclo sobre las filas y comparemos con el operador `@`:
+
+```{python}
+# Definimos el producto de una matriz CSR por un vector, recorriendo las filas.
+def csr_matvec(matrix, vector):
+    result = np.zeros(matrix.shape[0])
+    for i in range(matrix.shape[0]):
+        start_i, end_i = matrix.indptr[i], matrix.indptr[i + 1]
+        values_i = matrix.data[start_i:end_i]
+        columns_i = matrix.indices[start_i:end_i]
+        result[i] = np.dot(values_i, vector[columns_i])
+    return result
+```
+
+La función recorre cada fila, toma sus valores y sus columnas con las rebanadas de `indptr`, y calcula el producto punto con los elementos correspondientes del vector. Comparemos con el producto matricial de <strong><font color='darkmagenta'>Scipy</font></strong>:
+
+```{python}
+# Comparamos nuestro producto con el operador @.
+test_vector = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+
+print(f"Nuestro producto: {csr_matvec(small_csr, test_vector)}")
+print(f"Operador @: {small_csr @ test_vector}")
+```
+
+Observemos en particular el tercer elemento del producto. Como `indptr[2]` e `indptr[3]` son ambos iguales a 3, la rebanada correspondiente a la fila de índice 2 está vacía. La suma de sus contribuciones es igual a 0, tal como obtuvimos al utilizar el operador `@`. ◼︎
+
+El formato de **columnas comprimidas**, o CSC por *compressed sparse column*, es el mismo esquema con los papeles de filas y columnas intercambiados: Ordena los valores por columna, y su `indptr` marca dónde empieza cada columna. Es el formato preferido para extraer columnas y el que usan internamente muchos algoritmos que resuelven sistemas lineales, como veremos al final de la clase. Ambos formatos comprimidos se convierten entre sí, y con el formato COO, con los métodos `tocsr()`, `tocsc()` y `tocoo()`. La @tbl-formatos-dispersos resume para qué sirve cada uno:
+
+| Formato | Organización | Fortalezas | Debilidades |
+|---|---|---|---|
+| COO | Tres arreglos de valores, filas y columnas | Construcción rápida; admite coordenadas repetidas, que se suman | No permite indexar ni extraer filas o columnas |
+| CSR | Valores y columnas ordenados por fila, con punteros de inicio de fila | Productos por un vector; extracción de filas; aritmética | Cambiar su estructura, agregando valores, es costoso |
+| CSC | Valores y filas ordenados por columna, con punteros de inicio de columna | Extracción de columnas; factorizaciones para resolver sistemas | Cambiar su estructura es costoso |
+| LIL y DOK | Listas por fila o diccionario de coordenadas | Construcción incremental, valor por valor | Lentos para operar; se convierten a CSR antes de calcular |
+
+: Los formatos principales de `scipy.sparse` y sus usos. {#tbl-formatos-dispersos}
+
+La receta habitual es construir la matriz en formato COO, convertirla a CSR o CSC una sola vez, y operar con ella en ese formato.
+
+### Cuánto se ahorra
+
+Consideremos una matriz de $n \times n$ con $z$ entradas almacenadas en formato CSR. Si utilizamos 8 bytes por valor y 4 bytes por índice, requeriremos $8z + 4z + 4(n+1)$ bytes. El último término corresponde a `indptr`. En forma densa requeriríamos $8n^{2}$ bytes. Por lo tanto, para que la representación CSR ocupe menos memoria debe cumplirse $z/n^{2} < 2/3 - (n+1)/(3n^{2})$. Si hemos sumado los duplicados y eliminado los ceros explícitos, el cociente $z/n^{2}$ corresponde a la **densidad** $\rho$ de la matriz.
+
+Si los índices ocupasen 8 bytes, el costo aumentaría a $16z + 8(n+1)$ bytes y el límite para $\rho$ se aproximaría a $1/2$ al aumentar $n$. Podemos consultar el número de bytes por elemento mediante el atributo `itemsize` de cada arreglo.
+
+**Ejemplo 5.8 – Memoria y tiempo de un producto disperso:** Para medir la memoria de un arreglo disperso, escribamos una función que sume los bytes de sus arreglos internos:
+
+```{python}
+# Definimos la memoria de un arreglo disperso como la suma de sus arreglos internos.
+def sparse_megabytes(matrix):
+    if matrix.format == "coo":
+        arrays = [matrix.data, *matrix.coords]
+    else:
+        arrays = [matrix.data, matrix.indices, matrix.indptr]
+    return sum(array_i.nbytes for array_i in arrays) / 1e6
+```
+
+En las versiones recientes de <strong><font color='darkmagenta'>Scipy</font></strong>, el formato COO guarda sus coordenadas en el atributo `coords`, una tupla con un arreglo por eje. Generemos ahora una matriz aleatoria de 4000 $\times$ 4000 con una densidad de 0.1%, con la función `sparse.random_array()`, y sus versiones densa y COO:
+
+```{python}
+# Generamos una matriz dispersa aleatoria con una densidad de 0.1%.
+random_sparse = sparse.random_array(
+    (4000, 4000),
+    density=0.001,
+    format="csr",
+    rng=rng,
+)
+random_dense = random_sparse.toarray()
+random_coo = random_sparse.tocoo()
+random_vector = rng.normal(size=4000)
+
+print(f"Valores distintos de cero: {random_sparse.nnz}")
+print(f"Bytes por valor e índice: {random_sparse.data.itemsize} y {random_sparse.indices.itemsize}")
+np.testing.assert_allclose(random_sparse @ random_vector, random_dense @ random_vector, atol=1e-12)
+```
+
+Comparamos la memoria y el tiempo de un producto por un vector en los tres formatos:
+
+```{python}
+# Comparamos la memoria y el tiempo de un producto por un vector en cada formato.
+pd.DataFrame(
+    {
+        "Memoria [MB]": {
+            "Denso": random_dense.nbytes / 1e6,
+            "COO": sparse_megabytes(random_coo),
+            "CSR": sparse_megabytes(random_sparse),
+        },
+        "Producto por un vector [ms]": {
+            "Denso": best_time_ms(lambda: random_dense @ random_vector),
+            "COO": best_time_ms(lambda: random_coo @ random_vector),
+            "CSR": best_time_ms(lambda: random_sparse @ random_vector),
+        },
+    }
+).round(3)
+```
+
+Para el arreglo denso tenemos $4000^{2} \times 8 = 128000000$ bytes. En CSR, con 16000 valores de 8 bytes e índices de 4 bytes, obtenemos $16000 \times 12 + 4001 \times 4 = 208004$ bytes. Para COO requerimos dos índices por valor, es decir, $16000 \times (8 + 2 \times 4) = 256000$ bytes. Estos cálculos consideran los arreglos que contienen los datos e índices, sin incluir los objetos auxiliares de Python.
+
+Supongamos que aumentamos la dimensión a 100000, manteniendo la densidad de 0.1%. Tendríamos $10^{7}$ valores que almacenar. Con índices de 4 bytes, el arreglo CSR ocuparía aproximadamente 120.4 MB y el denso, 80 GB. Para comparar los tiempos del producto matriz-vector debemos considerar, además, el orden en que accedemos a las componentes del vector y la distribución de los elementos entre las filas. ◼︎
+
+## Transformaciones de imágenes con matrices dispersas
+
+Dejemos por un momento las tablas de contingencia y veamos una aplicación en que las matrices dispersas aparecen de forma menos evidente. En la clase anterior vimos que una imagen es un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong>. Si aplanamos ese arreglo, una imagen de $m$ filas y $n$ columnas se convierte en un vector de $mn$ intensidades. Muchas transformaciones geométricas de una imagen, como rotarla, cambiarle la escala o corregir su perspectiva, tienen una propiedad que nos interesa: **La intensidad de cada píxel de la imagen transformada es una combinación lineal de unos pocos píxeles de la imagen original**. Por lo tanto, la transformación completa es un producto de una matriz por un vector, y esa matriz tiene a lo más unos pocos valores distintos de cero por fila.
+
+Volvamos a la fotografía de la pila tronada de la clase anterior. @fig-esquema-fotografia-pila recuerda la situación física: Una cámara en un trípode fotografía la superficie de la pila, y cada píxel representa 0.5 cm del terreno.
+
+
+```{python}
+#| label: fig-esquema-fotografia-pila
+#| fig-cap: "Situación física de la fotografía. Una cámara montada en un trípode fotografía la superficie de una pila de material tronado (tramo azul grueso). El campo de visión cubre 4.8 m $\\times$ 3.2 m, y la imagen tiene 960 $\\times$ 640 píxeles, de modo que cada píxel representa 0.5 cm del terreno."
+#| echo: false
+# Creamos un generador propio para el dibujo, sin alterar el generador de la clase.
+sketch_rng = np.random.default_rng(7)
+
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+
+# Dibujamos el perfil de la pila tronada como un polígono irregular.
+pile_x = np.array([3.0, 4.0, 5.5, 7.0, 8.5, 10.0, 11.5, 12.5])
+pile_y = np.array([0.0, 1.6, 2.9, 3.6, 3.4, 2.6, 1.2, 0.0])
+ax.fill(
+    pile_x,
+    pile_y,
+    color="#C8B9A6",
+    edgecolor="black",
+    linewidth=1.0,
+)
+for k_i in range(40):
+    x_i = sketch_rng.uniform(4.0, 11.5)
+    y_max_i = np.interp(x_i, pile_x, pile_y)
+    y_i = sketch_rng.uniform(0.2, max(y_max_i - 0.25, 0.3))
+    ax.add_patch(
+        patches.RegularPolygon(
+            (x_i, y_i),
+            numVertices=int(sketch_rng.integers(5, 8)),
+            radius=sketch_rng.uniform(0.08, 0.22),
+            orientation=sketch_rng.uniform(0, np.pi),
+            facecolor="#8C7B6B",
+            edgecolor="black",
+            linewidth=0.5,
+        )
+    )
+
+# Dibujamos el trípode, la cámara y el campo de visión.
+ax.plot(
+    [0.6, 0.9, 1.2],
+    [0.0, 2.4, 0.0],
+    color="black",
+    linewidth=1.4,
+)
+ax.add_patch(patches.Rectangle(
+    (0.65, 2.4),
+    0.5,
+    0.35,
+    facecolor="0.3",
+    edgecolor="black",
+))
+face_low = (4.3, np.interp(4.3, pile_x, pile_y))
+face_high = (6.4, np.interp(6.4, pile_x, pile_y))
+for point_i in [face_low, face_high]:
+    ax.plot(
+        [1.15, point_i[0]],
+        [2.57, point_i[1]],
+        color=okabe_ito[0],
+        linestyle="--",
+        linewidth=1.0,
+    )
+ax.plot(
+    [face_low[0], 5.5, face_high[0]],
+    [face_low[1], 2.9, face_high[1]],
+    color=okabe_ito[0],
+    linewidth=4,
+    solid_capstyle="butt",
+)
+ax.text(
+    2.3,
+    3.6,
+    "Campo de visión:\n3.2 m sobre la superficie",
+    color=okabe_ito[0],
+    va="center",
+)
+
+# Rotulamos los elementos del esquema.
+ax.text(
+    0.9,
+    3.0,
+    "Cámara",
+    ha="center",
+)
+ax.text(
+    10.3,
+    3.4,
+    "Pila de material tronado",
+    ha="left",
+)
+ax.plot(
+    [0, 13.5],
+    [0, 0],
+    color="black",
+    linewidth=1.0,
+)
+ax.set_xlim(0, 13.5)
+ax.set_ylim(-0.2, 4.8)
+ax.set_aspect("equal")
+ax.set_axis_off()
+
+plt.show()
+```
+
+La fotografía y su mapa de etiquetas están disponibles para descarga:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/blasted_muckpile_synthetic.png" download="blasted_muckpile_synthetic.png">Descargar blasted_muckpile_synthetic.png</a>
+  <a class="dataset-download-btn" href="datasets/blasted_muckpile_labels.png" download="blasted_muckpile_labels.png">Descargar blasted_muckpile_labels.png</a>
+</div>
+
+El archivo <strong><font color="forestgreen">`blasted_muckpile_synthetic.png`</font></strong> es una fotografía sintética de 960 $\times$ 640 píxeles, generada a partir de fragmentos con tamaños conocidos. El archivo <strong><font color="forestgreen">`blasted_muckpile_labels.png`</font></strong> es su mapa de etiquetas: Cada píxel vale el número del fragmento al que pertenece, o 0 si es material fino. Usaremos la fotografía en esta sección y el mapa de etiquetas más adelante, cuando volvamos a las tablas de contingencia. Leemos la fotografía y obtenemos su versión en escala de grises:
+
+```{python}
+# Leemos la fotografía de la pila tronada.
+muckpile = io.imread("datasets/blasted_muckpile_synthetic.png")
+
+# Obtenemos la versión en escala de grises, con valores entre 0 y 1.
+muckpile_gray = color.rgb2gray(muckpile)
+
+print(f"Forma de la fotografía: {muckpile.shape}, tipo de dato: {muckpile.dtype}")
+print(f"Píxeles por canal: {muckpile_gray.size}")
+```
+
+La imagen en escala de grises tiene 614400 píxeles. Una matriz que la transforme tendría, en principio, 614400 $\times$ 614400 elementos, es decir, unos 377 mil millones de números. Veremos que casi todos son cero.
+
+### Coordenadas homogéneas
+
+Para describir una transformación geométrica, usaremos las coordenadas de cada píxel: $x$ para la columna y $y$ para la fila, con el origen en la esquina superior izquierda de la imagen. Una rotación o un cambio de escala se escriben como el producto de una matriz de 2 $\times$ 2 por el vector $(x, y)$, pero una traslación no: Sumar un desplazamiento no es un producto por una matriz. El recurso habitual para tratar todas estas transformaciones de la misma forma es agregar una tercera coordenada igual a 1. Las **coordenadas homogéneas** de un punto $(x, y)$ son el vector $(x, y, 1)$, y una transformación queda descrita por una matriz $\mathbf{H}$ de 3 $\times$ 3, llamada **homografía**:
+
+::: {.eq-scroll}
+$$
+\begin{pmatrix} x' \\ y' \\ w' \end{pmatrix} = \mathbf{H} \begin{pmatrix} x \\ y \\ 1 \end{pmatrix} = \begin{pmatrix} h_{11} & h_{12} & h_{13} \\ h_{21} & h_{22} & h_{23} \\ h_{31} & h_{32} & h_{33} \end{pmatrix} \begin{pmatrix} x \\ y \\ 1 \end{pmatrix}
+\tag{5.4}
+$$
+:::
+
+El punto transformado es $(x'/w', y'/w')$. Si la última fila de $\mathbf{H}$ es $(0, 0, 1)$, entonces $w' = 1$, y la transformación es **afín**: Conserva las rectas paralelas, como una rotación, un cambio de escala o una traslación. La columna $(h_{13}, h_{23})$ es la traslación. Si la última fila es otra, la división por $w'$ produce una **transformación proyectiva**, que es la que hace la lente de una cámara cuando fotografía un plano en forma oblicua: Las rectas siguen siendo rectas, pero las paralelas pueden converger.
+
+La ventaja de las coordenadas homogéneas es que componer transformaciones es multiplicar sus matrices. Por ejemplo, para rotar la imagen un ángulo $\theta$ en torno a su centro $(c_{x}, c_{y})$, trasladamos el centro al origen, rotamos y devolvemos el centro a su lugar:
+
+::: {.eq-scroll}
+$$
+\mathbf{H} = \begin{pmatrix} 1 & 0 & c_{x} \\ 0 & 1 & c_{y} \\ 0 & 0 & 1 \end{pmatrix} \begin{pmatrix} \cos\theta & -\mathrm{sen}\,\theta & 0 \\ \mathrm{sen}\,\theta & \cos\theta & 0 \\ 0 & 0 & 1 \end{pmatrix} \begin{pmatrix} 1 & 0 & -c_{x} \\ 0 & 1 & -c_{y} \\ 0 & 0 & 1 \end{pmatrix}
+\tag{5.5}
+$$
+:::
+
+Las matrices se aplican de derecha a izquierda: Primero la traslación $-\mathbf{c}$, luego la rotación y al final la traslación $+\mathbf{c}$. Como el eje $y$ de la imagen apunta hacia abajo, un ángulo positivo gira la imagen en sentido horario en la pantalla.
+
+### De la homografía a una matriz dispersa
+
+Para construir la imagen transformada no conviene recorrer los píxeles de la imagen original y enviarlos a su nueva posición, porque las posiciones de destino casi nunca son números enteros, y quedarían píxeles de la imagen nueva sin valor. Se hace al revés, con el **mapeo inverso**: Para cada píxel $(x', y')$ de la imagen nueva, calculamos con $\mathbf{H}^{-1}$ de qué punto $(x, y)$ de la imagen original proviene, y estimamos la intensidad en ese punto a partir de sus vecinos.
+
+El punto $(x, y)$ cae, en general, entre cuatro píxeles. Escribamos $x = x_{0} + f_{x}$ y $y = y_{0} + f_{y}$, donde $x_{0}$ y $y_{0}$ son las partes enteras y $f_{x}, f_{y} \in [0, 1)$ las fraccionarias. La **interpolación bilineal** estima la intensidad $I(x, y)$ como un promedio ponderado de los cuatro píxeles vecinos, con pesos mayores para los más cercanos:
+
+::: {.eq-scroll}
+$$
+I(x, y) \approx (1 - f_{x})(1 - f_{y})\, I_{y_{0}, x_{0}} + f_{x}(1 - f_{y})\, I_{y_{0}, x_{0}+1} + (1 - f_{x}) f_{y}\, I_{y_{0}+1, x_{0}} + f_{x} f_{y}\, I_{y_{0}+1, x_{0}+1}
+\tag{5.6}
+$$
+:::
+
+Los cuatro pesos son positivos y suman 1. Si el punto coincide con un píxel, $f_{x} = f_{y} = 0$ y el peso de ese píxel es 1; si cae en el centro de los cuatro, cada uno pesa 0.25.
+
+Si almacenamos las filas de la imagen original una a continuación de la otra, el píxel de la fila $r$ y columna $c$ ocupará la posición $rn+c$ del vector $\mathbf{u}$, donde $n$ corresponde al número de columnas. Para calcular el elemento $k$ del vector de salida $\mathbf{v}$, en la ecuación (5.6) utilizamos a lo más cuatro elementos de $\mathbf{u}$. En consecuencia, podemos escribir $\mathbf{v} = \mathbf{A}\mathbf{u}$, ubicando los pesos de la interpolación en la fila $k$ de $\mathbf{A}$ y en las columnas correspondientes a los índices de los vecinos.
+
+Supongamos que la abscisa de origen es $x=-0.25$ y que la ordenada corresponde a una fila de la imagen. Los pesos de las columnas $-1$ y 0 son 0.25 y 0.75, respectivamente. Si extendemos la imagen con ceros, el píxel de la columna 0 aún contribuye con el 75% de su intensidad. Sólo cuando todos los vecinos con peso positivo quedan fuera de la imagen obtendremos una fila vacía. Para una imagen de entrada de $m \times n$ píxeles, la densidad de la matriz está acotada superiormente por $4/(mn)$.
+
+Construyamos la matriz en formato COO, indicando para cada contribución el índice del píxel de salida, el índice del píxel de entrada y el peso que le asignaremos. Al convertirla a CSR eliminaremos los pesos nulos que se obtienen cuando alguna de las coordenadas coincide con un entero.
+
+**Ejemplo 5.9 – El operador disperso de una homografía:** Escribamos una función que reciba una homografía $\mathbf{H}$, la forma de la imagen de salida y la forma de la imagen de entrada, y devuelva la matriz $\mathbf{A}$ en formato CSR. En lugar de recorrer los píxeles con un ciclo, calculamos el mapeo inverso de todos a la vez, y sólo recorremos los cuatro vecinos de la ecuación (5.6):
+
+```{python}
+# Definimos una función que construye el operador disperso de una homografía.
+def homography_operator(homography, output_shape, input_shape):
+    """
+    Construye la matriz dispersa que aplica una homografía con interpolación bilineal.
+
+    Parámetros:
+    -----------
+    homography : Matriz de 3 x 3 que lleva las coordenadas (x, y) de la imagen
+        de entrada a las de la imagen de salida.
+    output_shape : Número de filas y de columnas de la imagen de salida.
+    input_shape : Número de filas y de columnas de la imagen de entrada.
+
+    Retorna:
+    --------
+    Matriz dispersa en formato CSR, que multiplica a la imagen de entrada aplanada.
+    """
+    # Construimos las coordenadas homogéneas de todos los píxeles de salida.
+    rows, columns = np.indices(output_shape)
+    output_points = np.stack(
+        [columns.ravel(), rows.ravel(), np.ones(rows.size)]
+    )
+
+    # Aplicamos el mapeo inverso y dividimos por la tercera coordenada.
+    source = np.linalg.inv(homography) @ output_points
+    x = source[0] / source[2]
+    y = source[1] / source[2]
+
+    # Separamos las partes enteras y fraccionarias de las coordenadas de origen.
+    x0 = np.floor(x).astype(int)
+    y0 = np.floor(y).astype(int)
+    fx = x - x0
+    fy = y - y0
+
+    # Definimos los cuatro vecinos y sus pesos bilineales.
+    neighbors = [
+        (0, 0, (1 - fx) * (1 - fy)),
+        (0, 1, fx * (1 - fy)),
+        (1, 0, (1 - fx) * fy),
+        (1, 1, fx * fy),
+    ]
+
+    # Reunimos las filas, columnas y pesos de los vecinos que caen dentro de la imagen.
+    output_index = np.arange(rows.size)
+    row_parts, column_parts, weight_parts = [], [], []
+    for dy_i, dx_i, weight_i in neighbors:
+        x_i = x0 + dx_i
+        y_i = y0 + dy_i
+        inside_i = (x_i >= 0) & (x_i < input_shape[1]) & (y_i >= 0) & (y_i < input_shape[0])
+        row_parts.append(output_index[inside_i])
+        column_parts.append(y_i[inside_i] * input_shape[1] + x_i[inside_i])
+        weight_parts.append(weight_i[inside_i])
+
+    # Construimos la matriz en formato COO y la convertimos a CSR.
+    operator = sparse.coo_array(
+        (
+            np.concatenate(weight_parts),
+            (np.concatenate(row_parts), np.concatenate(column_parts)),
+        ),
+        shape=(rows.size, input_shape[0] * input_shape[1]),
+    )
+    operator = operator.tocsr()
+    operator.eliminate_zeros()
+    return operator
+```
+
+La función `np.indices()` entrega dos arreglos con el número de fila y de columna de cada píxel de salida, y con ellos formamos una matriz de 3 $\times$ $mn$ con las coordenadas homogéneas de todos los píxeles. Un solo producto por $\mathbf{H}^{-1}$ calcula el mapeo inverso de los 614400 píxeles. El ciclo `for` tiene sólo cuatro vueltas, una por vecino, y en cada una la máscara `inside_i` descarta los vecinos que caen fuera de la imagen de entrada. Ahora construimos la homografía de la ecuación (5.5) para una rotación de 30° en torno al centro de la fotografía:
+
+```{python}
+# Fijamos el ángulo de rotación y el centro de la imagen.
+angle = np.deg2rad(30)
+center_y, center_x = (np.array(muckpile_gray.shape) - 1) / 2
+
+# Construimos las tres matrices de la ecuación (5.5) y las componemos.
+to_center = np.array(
+    [
+        [1, 0, center_x],
+        [0, 1, center_y],
+        [0, 0, 1],
+    ]
+)
+rotation = np.array(
+    [
+        [np.cos(angle), -np.sin(angle), 0],
+        [np.sin(angle), np.cos(angle), 0],
+        [0, 0, 1],
+    ]
+)
+from_center = np.array(
+    [
+        [1, 0, -center_x],
+        [0, 1, -center_y],
+        [0, 0, 1],
+    ]
+)
+rotation_homography = to_center @ rotation @ from_center
+
+print(rotation_homography.round(3))
+```
+
+El centro de una imagen de 960 columnas está en $x = 479.5$, porque las columnas van de 0 a 959. La homografía resultante tiene el bloque de rotación arriba a la izquierda y una traslación en la última columna, que compensa el desplazamiento del centro al rotar. Construimos el operador, medimos cuánto tardan su construcción y su aplicación, y lo aplicamos a la fotografía en escala de grises:
+
+```{python}
+# Construimos el operador disperso de la rotación y medimos el tiempo.
+start = perf_counter()
+rotation_operator = homography_operator(
+    rotation_homography,
+    muckpile_gray.shape,
+    muckpile_gray.shape,
+)
+build_ms = 1000 * (perf_counter() - start)
+
+# Aplicamos el operador a la imagen aplanada y recuperamos su forma.
+rotated_sparse = (rotation_operator @ muckpile_gray.ravel()).reshape(muckpile_gray.shape)
+apply_ms = best_time_ms(lambda: rotation_operator @ muckpile_gray.ravel())
+
+# Calculamos la memoria de la matriz en forma densa y dispersa.
+dense_tb = rotation_operator.shape[0] * rotation_operator.shape[1] * 8 / 1e12
+
+print(f"Forma del operador: {rotation_operator.shape}")
+print(f"Valores distintos de cero: {rotation_operator.nnz}")
+print(f"Densidad: {rotation_operator.nnz / np.prod(rotation_operator.shape):.2e}")
+print(f"Memoria en forma densa: {dense_tb:.1f} TB")
+print(f"Memoria en formato CSR: {sparse_megabytes(rotation_operator):.1f} MB")
+print(f"Construcción: {build_ms:.0f} ms, aplicación: {apply_ms:.1f} ms")
+```
+
+Dividiendo el número de elementos distintos de cero por el número de filas obtenemos aproximadamente 3.28 contribuciones por píxel de salida. En el cálculo de la densidad, en cambio, dividimos por $614400^{2}$ y obtenemos $5.34 \times 10^{-6}$. Para almacenar la matriz densa con 8 bytes por elemento requeriríamos aproximadamente 3.02 TB. El arreglo CSR ocupa alrededor de 37 MB. Observemos que este último valor corresponde al operador ya construido. Durante su construcción hemos utilizado, además, arreglos auxiliares de coordenadas, índices y pesos.
+
+Graficamos la fotografía original y la rotada:
+
+```{python}
+#| label: fig-rotacion-dispersa
+#| fig-cap: "Rotación de la fotografía con un operador disperso. (a) La fotografía de la pila en escala de grises. (b) La misma fotografía rotada 30° en torno a su centro, calculada como el producto de una matriz dispersa de 614400 $\\times$ 614400 por la imagen aplanada. Las esquinas negras corresponden a píxeles cuyo punto de origen cae fuera de la fotografía, que quedan como filas vacías de la matriz."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.2),
+    layout="constrained",
+)
+
+# Dibujamos la fotografía original y la rotada.
+for ax_i, image_i, title_i in zip(
+    axes,
+    [muckpile_gray, rotated_sparse],
+    ["(a) Original", "(b) Rotada 30°"],
+):
+    ax_i.imshow(
+        image_i,
+        cmap="gray",
+        vmin=0,
+        vmax=1,
+    )
+    ax_i.set_title(title_i, loc="left")
+    ax_i.set_axis_off()
+
+plt.show()
+```
+
+En @fig-rotacion-dispersa podemos observar que el centro de la imagen permanece fijo y que parte de los fragmentos ubicados en los extremos queda fuera del rectángulo de salida. Las esquinas negras corresponden a posiciones para las cuales ninguno de los píxeles de la imagen de entrada contribuye a la interpolación. ◼︎
+
+### La comparación con `scipy.ndimage`
+
+En la clase anterior usamos `scipy.ndimage` para filtrar imágenes. Ese módulo también tiene una función para transformaciones afines, `ndi.affine_transform()`, que hace el mapeo inverso internamente. Recibe una matriz de 2 $\times$ 2 y un desplazamiento que llevan las coordenadas de la imagen de salida a las de la imagen de entrada, es decir, el equivalente de $\mathbf{H}^{-1}$. Ojo con un detalle: `scipy.ndimage` trabaja con las coordenadas en el orden de los ejes del arreglo, (fila, columna), mientras que nuestra homografía usa $(x, y)$, es decir, (columna, fila). Por eso hay que intercambiar las filas y las columnas de la parte lineal y los dos elementos del desplazamiento.
+
+**Ejemplo 5.10 – El mismo resultado por dos caminos:** Calculemos la rotación con `ndi.affine_transform()`, con interpolación bilineal (`order=1`), y comparemos el resultado y el tiempo con los del operador disperso. Primero traducimos $\mathbf{H}^{-1}$ al orden (fila, columna):
+
+```{python}
+# Invertimos la homografía para obtener el mapeo de la salida a la entrada.
+inverse_homography = np.linalg.inv(rotation_homography)
+
+# Reordenamos la parte lineal y el desplazamiento al orden (fila, columna).
+ndi_matrix = np.array(
+    [
+        [inverse_homography[1, 1], inverse_homography[1, 0]],
+        [inverse_homography[0, 1], inverse_homography[0, 0]],
+    ]
+)
+ndi_offset = np.array([inverse_homography[1, 2], inverse_homography[0, 2]])
+
+# Rotamos la imagen con scipy.ndimage.
+rotated_ndi = ndi.affine_transform(
+    muckpile_gray,
+    ndi_matrix,
+    offset=ndi_offset,
+    order=1,
+    mode="grid-constant",
+    cval=0.0,
+)
+```
+
+A fin de comparar ambos procedimientos hemos utilizado `mode="grid-constant"` y `cval=0.0`. De esta forma los valores exteriores a la imagen se consideran iguales a cero al efectuar la interpolación, tal como hicimos al construir el operador disperso. Con `mode="constant"`, para la abscisa $-0.25$ del ejemplo (5.9) obtendríamos directamente el valor de relleno.
+
+Verifiquemos por separado el resultado en el interior y en la imagen completa. Para lo primero seleccionaremos las filas cuyos pesos suman aproximadamente 1 y erosionaremos la máscara dos píxeles. Para lo segundo incluiremos también los píxeles que reciben una contribución parcial.
+
+```{python}
+# Seleccionamos una zona interior alejada del borde de la imagen transformada.
+weight_sums = rotation_operator.sum(axis=1).reshape(muckpile_gray.shape)
+interior = ndi.binary_erosion(weight_sums > 0.999, iterations=2)
+
+# Comparamos ambos resultados en el interior y medimos el tiempo de scipy.ndimage.
+max_difference = np.abs(rotated_sparse - rotated_ndi)[interior].max()
+ndi_ms = best_time_ms(
+    lambda: ndi.affine_transform(
+        muckpile_gray,
+        ndi_matrix,
+        offset=ndi_offset,
+        order=1,
+        mode="grid-constant",
+        cval=0.0,
+    )
+)
+
+print(f"Diferencia máxima en el interior: {max_difference:.1e}")
+print(f"Diferencia máxima global: {np.max(np.abs(rotated_sparse - rotated_ndi)):.1e}")
+np.testing.assert_allclose(rotated_sparse, rotated_ndi, rtol=0, atol=1e-10)
+print(f"Operador disperso: {apply_ms:.1f} ms, scipy.ndimage: {ndi_ms:.1f} ms")
+```
+
+Al comparar los $640 \times 960$ píxeles hemos obtenido diferencias del orden del error de redondeo. Consideremos ahora los tiempos de ejecución. Si denominamos $t_{c}$ al tiempo de construcción del operador, $t_{p}$ al de un producto matriz-vector y $t_{a}$ al de una llamada a `ndi.affine_transform()`, para $k$ imágenes tendremos que comparar $t_{c}+kt_{p}$ con $kt_{a}$. Si $t_{a} > t_{p}$, el primer procedimiento requerirá menos tiempo para $k > t_{c}/(t_{a}-t_{p})$, bajo el supuesto de que los tiempos por imagen se mantienen constantes. ◼︎
+
+Consideremos una cámara fija ubicada sobre una correa transportadora a la salida del chancador primario. Si mantenemos la resolución de las imágenes y la posición de la cámara respecto de la correa, podemos reutilizar los índices y los pesos de interpolación para cada cuadro adquirido. Adicionalmente, si disponemos de varios cuadros en memoria, podemos almacenar cada uno de ellos en una columna de una matriz $\mathbf{U}$ y calcular el producto $\mathbf{A}\mathbf{U}$.
+
+### Corregir la perspectiva de una cámara oblicua
+
+Una cámara de vigilancia rara vez mira la pila desde arriba. Si fotografía la superficie en forma oblicua, el sector más lejano aparece más pequeño, y un píxel ya no representa la misma distancia en toda la imagen: Una roca de 30 cm se ve más chica en el fondo que en el primer plano. Para medir tamaños de fragmentos, hay que **rectificar** la imagen, es decir, transformarla de modo que cada píxel vuelva a representar la misma superficie del terreno. Como la superficie es aproximadamente un plano, la transformación que hay que deshacer es una homografía proyectiva de la ecuación (5.4).
+
+¿Cómo se obtiene esa homografía? Con puntos de referencia. Se instalan en el terreno cuatro marcas cuyas posiciones reales se conocen, por ejemplo las esquinas de un rectángulo medido con huincha, y se identifica su posición en la fotografía. Cada par formado por un punto $(x, y)$ y su imagen $(u, v)$ debe cumplir las ecuaciones (5.4), con $h_{33} = 1$ porque la homografía está definida salvo por un factor de escala:
+
+::: {.eq-scroll}
+$$
+u = \frac{h_{11}x + h_{12}y + h_{13}}{h_{31}x + h_{32}y + 1} \quad ;\quad v = \frac{h_{21}x + h_{22}y + h_{23}}{h_{31}x + h_{32}y + 1}
+\tag{5.7}
+$$
+:::
+
+Si multiplicamos ambas ecuaciones por el denominador, obtenemos dos ecuaciones **lineales** en los ocho coeficientes desconocidos:
+
+::: {.eq-scroll}
+$$
+h_{11}x + h_{12}y + h_{13} - h_{31}xu - h_{32}yu = u \quad ;\quad h_{21}x + h_{22}y + h_{23} - h_{31}xv - h_{32}yv = v
+\tag{5.8}
+$$
+:::
+
+Al fijar el último coeficiente de la homografía en 1 hemos supuesto que éste es distinto de cero antes de normalizarla. En estas condiciones, cuatro correspondencias nos entregan ocho ecuaciones para las ocho incógnitas restantes. Si los puntos están en posición general, sin ternas de puntos colineales en ninguno de los dos planos, podemos resolver el sistema mediante `np.linalg.solve()`. Este planteamiento está relacionado con la **transformación lineal directa** (del inglés *direct linear transformation*, DLT). En la formulación homogénea de la DLT se conservan los nueve coeficientes y se determina una solución salvo un factor de escala. Con más de cuatro correspondencias podemos ajustar el sistema sobredeterminado por mínimos cuadrados y evaluar el error al proyectar los puntos.
+
+**Ejemplo 5.11 – Rectificar una vista oblicua:** Simulemos primero la vista de una cámara oblicua: Llevemos las cuatro esquinas de la fotografía a un trapecio cuyo lado superior, el más lejano, mide 600 píxeles en lugar de 960. Después supongamos que sólo conocemos la vista oblicua y las posiciones de las cuatro esquinas en ella, y rectifiquemos. Definimos una función que arma y resuelve el sistema de las ecuaciones (5.8):
+
+```{python}
+# Definimos una función que estima una homografía a partir de cuatro correspondencias.
+def homography_from_points(source_points, target_points):
+    """
+    Estima la homografía que lleva cuatro puntos a otros cuatro puntos.
+
+    Parámetros:
+    -----------
+    source_points : Coordenadas (x, y) de los cuatro puntos de partida.
+    target_points : Coordenadas (u, v) de los cuatro puntos de llegada.
+
+    Retorna:
+    --------
+    Matriz de 3 x 3 de la homografía, con el elemento inferior derecho igual a 1.
+    """
+    # Armamos las dos ecuaciones lineales de cada correspondencia.
+    equations = []
+    right_side = []
+    for (x_i, y_i), (u_i, v_i) in zip(source_points, target_points):
+        equations.append([x_i, y_i, 1, 0, 0, 0, -u_i * x_i, -u_i * y_i])
+        equations.append([0, 0, 0, x_i, y_i, 1, -v_i * x_i, -v_i * y_i])
+        right_side.extend([u_i, v_i])
+
+    # Resolvemos el sistema de 8 x 8 y agregamos el coeficiente h33 = 1.
+    coefficients = np.linalg.solve(
+        np.array(equations, dtype=float),
+        np.array(right_side, dtype=float),
+    )
+    return np.append(coefficients, 1).reshape(3, 3)
+```
+
+Cada vuelta del ciclo agrega las dos filas de la ecuación (5.8) para una correspondencia. Ahora definimos las esquinas de la fotografía y del trapecio, estimamos la homografía de la vista oblicua y la aplicamos a los tres canales de color a la vez:
+
+```{python}
+# Definimos las esquinas de la fotografía y las del trapecio de la vista oblicua.
+photo_corners = [(0, 0), (959, 0), (959, 639), (0, 639)]
+oblique_corners = [(180, 40), (780, 40), (959, 639), (0, 639)]
+
+# Estimamos la homografía de la vista oblicua y construimos su operador.
+oblique_homography = homography_from_points(photo_corners, oblique_corners)
+oblique_operator = homography_operator(
+    oblique_homography,
+    muckpile_gray.shape,
+    muckpile_gray.shape,
+)
+
+# Aplicamos el operador a los tres canales, cada uno como una columna.
+muckpile_columns = muckpile.reshape(-1, 3).astype(float)
+oblique_view = (oblique_operator @ muckpile_columns).reshape(muckpile.shape)
+
+print(oblique_homography.round(5))
+```
+
+La última fila de la homografía ya no es $(0, 0, 1)$: El coeficiente $h_{32}$ es negativo, y hace que el denominador de la ecuación (5.7) cambie con la fila. Por eso el factor de escala varía de arriba hacia abajo, como en una fotografía oblicua. El producto `oblique_operator @ muckpile_columns` multiplica la matriz dispersa por una matriz de 614400 $\times$ 3, una columna por canal, y transforma la imagen en color en una sola operación.
+
+Ahora nos ponemos en el lugar de quien sólo tiene la vista oblicua. Conoce la posición de las cuatro marcas en la fotografía, que son las esquinas del trapecio, y sabe que en el terreno forman un rectángulo. Estimamos la homografía en el sentido contrario, del trapecio al rectángulo, y rectificamos:
+
+```{python}
+# Estimamos la homografía de rectificación, del trapecio al rectángulo.
+rectifying_homography = homography_from_points(oblique_corners, photo_corners)
+rectifying_operator = homography_operator(
+    rectifying_homography,
+    muckpile_gray.shape,
+    muckpile_gray.shape,
+)
+
+# Rectificamos la vista oblicua.
+rectified_view = (rectifying_operator @ oblique_view.reshape(-1, 3)).reshape(muckpile.shape)
+
+# Comparamos la composición de ambas homografías con la identidad.
+composition = rectifying_homography @ oblique_homography
+print((composition / composition[2, 2]).round(6))
+
+# Calculamos el error medio por franja de la imagen rectificada.
+absolute_error = np.abs(rectified_view - muckpile).mean(axis=2)
+print(f"Error medio en las 100 filas superiores: {absolute_error[:100].mean():.2f}")
+print(f"Error medio en las 100 filas inferiores: {absolute_error[-100:].mean():.2f}")
+```
+
+Al normalizar la matriz resultante por su elemento de la posición $(2,2)$ recuperamos la identidad, salvo errores de redondeo. Ahora bien, hemos aplicado sucesivamente dos interpolaciones. Los pesos utilizados para calcular cada píxel de la vista oblicua dependen de su posición respecto de la grilla original y, al rectificar, volvemos a combinar intensidades ya interpoladas. Por lo tanto, la composición de los operadores de interpolación puede diferir de la identidad aun cuando las dos homografías sean inversas entre sí.
+
+En las 100 filas superiores obtenemos una diferencia absoluta media de 2.68 niveles de intensidad, en una escala de 0 a 255, y en las 100 inferiores obtenemos 1.71. Recordemos que al generar la vista oblicua redujimos el ancho del lado superior del rectángulo de 960 a aproximadamente 600 píxeles.
+
+Graficamos las tres imágenes y el error de la rectificación en cada píxel:
+
+```{python}
+#| label: fig-rectificacion-perspectiva
+#| fig-cap: "Corrección de perspectiva con dos operadores dispersos. (a) La fotografía de la pila, tomada desde arriba. (b) La vista oblicua simulada, en que el fondo de la pila aparece más estrecho; los puntos azules son las cuatro marcas de referencia. (c) La vista rectificada con la homografía estimada a partir de las cuatro marcas, que recupera la geometría de (a). (d) El error absoluto medio de los tres canales entre (c) y (a), que se concentra en los bordes de las rocas y crece hacia la franja superior, donde la vista oblicua tenía menos píxeles."
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=2,
+    figsize=(9, 6.9),
+    layout="constrained",
+)
+
+# Dibujamos la fotografía original, la vista oblicua y la rectificada.
+for ax_i, image_i, title_i in zip(
+    axes.flat,
+    [muckpile, oblique_view, rectified_view],
+    ["(a) Fotografía desde arriba", "(b) Vista oblicua", "(c) Vista rectificada"],
+):
+    ax_i.imshow(np.clip(image_i, 0, 255).astype(np.uint8))
+    ax_i.set_title(title_i, loc="left")
+
+# Dibujamos el error de la rectificación en cada píxel.
+error_image = axes[1, 1].imshow(
+    absolute_error,
+    cmap="magma",
+    vmin=0,
+    vmax=12,
+)
+axes[1, 1].set_title("(d) Error de la rectificación", loc="left")
+fig.colorbar(
+    error_image,
+    ax=axes[1, :],
+    location="bottom",
+    shrink=0.5,
+    extend="max",
+    label="Error absoluto medio [niveles de intensidad]",
+)
+for ax_i in axes.flat:
+    ax_i.set_axis_off()
+
+# Marcamos las cuatro referencias en la vista oblicua.
+axes[0, 1].scatter(
+    *np.array(oblique_corners).T,
+    s=60,
+    color=okabe_ito[4],
+    edgecolor="black",
+    zorder=3,
+    clip_on=False,
+)
+
+plt.show()
+```
+
+En el panel (c) de @fig-rectificacion-perspectiva, las rocas recuperan sus formas y proporciones del panel (a). El panel (d) muestra dónde está el error: Casi todo el interior de las rocas queda cerca de cero, y el error aparece en los bordes, donde la intensidad cambia bruscamente y la interpolación de una imagen con menos detalle no alcanza a reproducirlo. Esos bordes se ven más marcados en la franja superior. En una aplicación real, las cuatro marcas deben quedar lo más separadas posible dentro de la imagen, porque un error de un píxel al marcarlas pesa menos en las homografías estimadas con puntos lejanos. Además, la rectificación sólo es exacta si la superficie es plana: Una pila tiene relieve, y los fragmentos que sobresalen del plano de referencia quedan algo desplazados. ◼︎
+
+**Ejemplo 5.12 – Un operador para muchos cuadros:** Midamos cuánto se gana cuando la misma transformación se aplica a una secuencia de imágenes. Simulemos 30 cuadros de una cámara fija, cada uno con un ruido distinto, como si la iluminación y el polvo cambiaran de un cuadro a otro, y apilémoslos como las columnas de una matriz:
+
+```{python}
+# Simulamos 30 cuadros en escala de grises con un ruido distinto en cada uno.
+frame_count = 30
+frame_noise = rng.normal(
+    0,
+    0.02,
+    size=(muckpile_gray.size, frame_count),
+)
+frames = np.clip(muckpile_gray.ravel()[:, None] + frame_noise, 0, 1)
+
+print(f"Forma de la matriz de cuadros: {frames.shape}")
+```
+
+Para comparar los tiempos de ejecución utilizaremos la rotación de 30° del ejemplo (5.10), puesto que `ndi.affine_transform()` admite transformaciones afines. Mantendremos la misma interpolación y el mismo tratamiento de los bordes en los tres casos. En las dos primeras mediciones reutilizaremos el operador disperso, efectuando un producto matriz-matriz o bien un producto matriz-vector por cada cuadro.
+
+```{python}
+# Medimos el tiempo de los tres métodos para rotar los 30 cuadros.
+frame_images = frames.T.reshape(frame_count, *muckpile_gray.shape)
+frame_times = pd.Series(
+    {
+        "Un producto por la matriz de cuadros": best_time_ms(lambda: rotation_operator @ frames),
+        "Un producto por cuadro": best_time_ms(
+            lambda: [rotation_operator @ frame_i.ravel() for frame_i in frame_images]
+        ),
+        "scipy.ndimage cuadro a cuadro": best_time_ms(
+            lambda: [
+                ndi.affine_transform(
+                    frame_i,
+                    ndi_matrix,
+                    offset=ndi_offset,
+                    order=1,
+                    mode="grid-constant",
+                    cval=0.0,
+                )
+                for frame_i in frame_images
+            ]
+        ),
+    },
+    name="Tiempo para 30 cuadros [ms]",
+)
+
+frame_times.round(1)
+```
+
+
+En el primer caso hemos utilizado una matriz de $614400 \times 30$ elementos. Sólo para almacenar los cuadros de entrada en doble precisión requerimos $614400 \times 30 \times 8 = 147456000$ bytes, a los que debemos agregar el espacio destinado al resultado. La ventaja de trabajar por columnas es que, al recorrer una fila del operador, podemos aplicar los mismos pesos a los 30 cuadros.
+
+Si adquiriésemos las imágenes una a una y necesitásemos disponer del resultado antes de recibir el cuadro siguiente, tendríamos que considerar el tiempo de un producto matriz-vector. En cambio, para procesar imágenes ya almacenadas podemos variar el número de columnas de $\mathbf{U}$ y comparar el tiempo medio por cuadro con la memoria requerida en cada caso. ◼︎
+
+## De vuelta a las tablas de contingencia
+
+Volvamos al problema con que empezamos. Una tabla de contingencia acumula un 1 en la celda $(y_{i}, \hat{y}_{i})$ por cada elemento $i$. Ahora bien, eso es exactamente lo que hace el formato COO cuando recibe coordenadas repetidas: Las guarda todas, y al convertir la matriz a CSR, o al pedir su versión densa, **suma los valores de las coordenadas repetidas**. Lo vimos en el ejemplo (5.6). Por lo tanto, si construimos una matriz COO con un 1 por cada elemento, con la clase verdadera como fila y la clase estimada como columna, obtenemos la tabla de contingencia de la ecuación (5.1) en una sola llamada.
+
+**Ejemplo 5.13 – Una tabla de contingencia en una línea:** Construyamos la tabla de los destinos del control de leyes con `sparse.coo_array()` y comparémosla con la del ejemplo (5.3):
+
+```{python}
+# Construimos la tabla de contingencia con un 1 por cada bloque.
+destination_coo = sparse.coo_array(
+    (np.ones(true_destination.size), (true_destination, estimated_destination)),
+    shape=(3, 3),
+)
+
+# Convertimos la tabla a CSR, lo que suma las coordenadas repetidas.
+destination_csr = destination_coo.tocsr()
+
+print(f"Valores guardados en COO: {destination_coo.nnz}")
+print(f"Valores guardados en CSR: {destination_csr.nnz}")
+same_as_before = np.array_equal(destination_csr.toarray(), destination_table)
+print(f"¿Igual a la tabla del ejemplo 5.3? {same_as_before}")
+```
+
+Mientras la matriz está en formato COO, guarda los 117114 unos por separado, uno por bloque: La suma de las coordenadas repetidas todavía no ocurre. Al convertirla a CSR, los unos que comparten coordenadas se suman, y quedan sólo los 9 valores de la tabla, idénticos a los del ejemplo (5.3). Comparemos el tiempo de este método con el de `np.add.at()`, con 3 y con 20 clases:
+
+```{python}
+# Medimos el tiempo de np.add.at() y del formato COO con 3 y con 20 clases.
+pd.DataFrame(
+    {
+        "3 clases [ms]": {
+            "np.add.at()": best_time_ms(
+                lambda: contingency_add_at(
+                    true_destination,
+                    estimated_destination,
+                    3,
+                )
+            ),
+            "COO a CSR": best_time_ms(
+                lambda: sparse.coo_array(
+                    (np.ones(true_destination.size), (true_destination, estimated_destination)),
+                    shape=(3, 3),
+                ).tocsr()
+            ),
+        },
+        "20 clases [ms]": {
+            "np.add.at()": best_time_ms(
+                lambda: contingency_add_at(
+                    true_grade_class,
+                    estimated_grade_class,
+                    20,
+                )
+            ),
+            "COO a CSR": best_time_ms(
+                lambda: sparse.coo_array(
+                    (np.ones(true_grade_class.size), (true_grade_class, estimated_grade_class)),
+                    shape=(20, 20),
+                ).tocsr()
+            ),
+        },
+    }
+).round(2)
+```
+
+Para tres destinos, al pasar de COO a CSR hemos acumulado 117114 contribuciones en sólo nueve posiciones. Al tiempo de construir los arreglos de coordenadas debemos agregar el de agrupar las contribuciones correspondientes a una misma posición. En este ejemplo podemos efectuar directamente las sumas sobre una tabla densa mediante `np.add.at()`. Al comparar las etiquetas de dos imágenes veremos un caso en que reservar espacio para todas las combinaciones posibles de clases representa la mayor parte del requerimiento de memoria. ◼︎
+
+Si omitimos `shape`, <strong><font color='darkmagenta'>Scipy</font></strong> infiere la dimensión de cada eje sumando 1 al mayor índice observado en dicho eje. Consideremos los códigos 0, 1 y 2 que hemos utilizado para los tres destinos. Si no enviásemos ningún bloque al botadero, pero sí a la planta, el mayor índice de columna seguiría siendo 2 y la tabla conservaría las tres columnas. En cambio, si sólo enviásemos bloques al botadero y al acopio, el mayor índice sería 1. Al especificar `shape=(3, 3)` conservamos también la columna vacía correspondiente a la planta.
+
+### La memoria de los unos
+
+Hay un detalle que *Elegant SciPy* propone como ejercicio. Para construir la tabla, hemos creado un arreglo `np.ones(m)` de 117 mil unos sólo para decirle a <strong><font color='darkmagenta'>Scipy</font></strong> que cada elemento cuenta 1. En este problema son menos de un megabyte, pero una fotografía de 12 megapíxeles necesitaría 96 MB de unos, todos iguales. <strong><font color='darkmagenta'>Numpy</font></strong> ofrece una alternativa: La función `np.broadcast_to()` crea un arreglo que **parece** tener $m$ elementos, pero que en realidad guarda un solo número y lo repite. Lo logra con un **paso** (*stride*) igual a cero: El paso de un eje es el número de bytes que hay que avanzar en la memoria para pasar de un elemento al siguiente, y si es cero, todos los elementos apuntan al mismo lugar.
+
+**Ejemplo 5.14 – Reducir la huella de memoria:** Comparemos el arreglo de unos de `np.ones()` con el de `np.broadcast_to()`:
+
+```{python}
+# Creamos los unos de dos formas: Un arreglo completo y uno con paso cero.
+full_ones = np.ones(true_destination.size)
+broadcast_ones = np.broadcast_to(1.0, true_destination.size)
+
+print(f"Forma: {full_ones.shape} y {broadcast_ones.shape}")
+print(f"Paso en bytes: {full_ones.strides} y {broadcast_ones.strides}")
+print(f"Memoria que reporta nbytes: {full_ones.nbytes} y {broadcast_ones.nbytes} bytes")
+print(f"Memoria realmente reservada: {full_ones.nbytes} y {broadcast_ones.base.nbytes} bytes")
+print(f"¿Se puede escribir en él? {full_ones.flags.writeable} y {broadcast_ones.flags.writeable}")
+```
+
+Ambos arreglos tienen la misma forma, pero el de `np.broadcast_to()` tiene paso 0. El atributo `nbytes` multiplica el número de elementos por su tamaño y reporta lo mismo en ambos casos, aunque el arreglo con paso cero sólo reservó 8 bytes: Los de su arreglo base, un único número de punto flotante, al que se llega con el atributo `base`. Además, es de sólo lectura, porque escribir en un elemento cambiaría todos. Para nuestro uso no es un problema, porque el formato COO sólo lee los valores. Construimos la tabla con los unos de paso cero:
+
+```{python}
+# Construimos la tabla de contingencia con los unos de paso cero.
+destination_from_broadcast = sparse.coo_array(
+    (broadcast_ones, (true_destination, estimated_destination)),
+    shape=(3, 3),
+).tocsr()
+
+same_as_before = np.array_equal(destination_from_broadcast.toarray(), destination_table)
+print(f"¿Igual a la tabla anterior? {same_as_before}")
+```
+
+Los 117114 elementos del arreglo de unos ocupan $117114 \times 8 = 936912$ bytes si reservamos espacio para cada uno de ellos. En la vista que hemos construido todos los índices hacen referencia a los mismos 8 bytes. Esta diferencia corresponde al almacenamiento de los pesos unitarios que le entregamos al constructor. Para estimar la memoria máxima requerida durante la conversión a CSR tendríamos que considerar también los índices y los arreglos auxiliares que se crean al sumar las contribuciones repetidas. ◼︎
+
+La versión ponderada de la ecuación (5.2) es igual de directa: Basta pasar los pesos en lugar de los unos. Con el cobre fino de cada bloque, la tabla del ejemplo (5.4) se obtiene así:
+
+```{python}
+# Construimos la tabla ponderada por el cobre fino de cada bloque.
+copper_csr = sparse.coo_array(
+    (fine_copper_t, (true_destination, estimated_destination)),
+    shape=(3, 3),
+).tocsr()
+
+print(f"¿Igual a la tabla del ejemplo 5.4? {np.allclose(copper_csr.toarray(), copper_table)}")
+```
+
+## Tablas de contingencia en segmentación
+
+En la clase anterior segmentamos la fotografía de la pila: Agrupamos sus píxeles en regiones, una por fragmento, con superpíxeles y un grafo de adyacencia. Para evaluar el resultado, lo comparamos con el mapa de etiquetas verdadero mediante el error de Rand. Hay otra forma de mirar esa comparación, y es con una tabla de contingencia: Las filas son los fragmentos verdaderos, las columnas son las regiones de la segmentación, y la celda $(a, b)$ cuenta los píxeles que pertenecen al fragmento $a$ y quedaron en la región $b$. En una segmentación perfecta, cada fila y cada columna tendría un solo valor distinto de cero. Una fila con varios valores es un fragmento **dividido** en varias regiones, y una columna con varios valores es una región que **fusiona** varios fragmentos.
+
+Esta tabla tiene una característica que la de los destinos no tenía: Es muy dispersa. Cada fragmento toca a lo más unas pocas regiones, así que casi todas las celdas son cero. Es el caso ideal para el formato COO.
+
+Para reproducir la segmentación, repetimos los pasos de la [clase de procesamiento de imágenes](/clases/data-analytics/computacion-cientifica-en-python/procesamiento-y-manipulacion-de-imagenes/), sin detenernos en cada uno. Definimos una función que, a partir del grafo de regiones, corta las aristas cuya diferencia de color supera un umbral y devuelve el mapa de regiones, con la etiqueta 0 reservada para el material fino:
+
+```{python}
+# Definimos una función que segmenta la fotografía con un umbral de diferencia de color.
+def segment_muckpile(superpixels, region_graph, rock_mask, threshold):
+    """
+    Segmenta la fotografía cortando las aristas pesadas del grafo de regiones.
+
+    Parámetros:
+    -----------
+    superpixels : Mapa de superpíxeles de la fotografía.
+    region_graph : Grafo de adyacencia de los superpíxeles, con la diferencia de
+        color media como peso de cada arista.
+    rock_mask : Máscara Booleana de los píxeles de roca.
+    threshold : Umbral de la diferencia de color en CIELAB.
+
+    Retorna:
+    --------
+    Mapa de regiones, con la etiqueta 0 para el material fino.
+    """
+    # Cortamos las aristas pesadas sobre una copia, para no modificar el grafo original.
+    regions = graph.cut_threshold(superpixels, region_graph.copy(), threshold)
+
+    # Reservamos la etiqueta 0 para el material fino.
+    return np.where(rock_mask, regions + 1, 0)
+```
+
+La función trabaja sobre una copia del grafo, porque `graph.cut_threshold()` elimina aristas del grafo que recibe, y queremos probar varios umbrales con el mismo grafo. Ahora repetimos el preprocesamiento: Filtro de mediana, conversión a CIELAB, máscara de las rocas por un umbral de luminosidad, superpíxeles y grafo de regiones. Luego leemos el mapa de etiquetas verdadero y segmentamos con el umbral $\tau = 4$ de la clase anterior:
+
+```{python}
+# Suavizamos la fotografía y la convertimos a CIELAB.
+smoothed = ndi.median_filter(muckpile, size=(3, 3, 1))
+smoothed_lab = color.rgb2lab(smoothed)
+lightness = smoothed_lab[..., 0]
+
+# Construimos la máscara de las rocas con un umbral de luminosidad.
+rock_mask = ndi.binary_fill_holes(
+    morphology.remove_small_objects(
+        lightness > filters.threshold_minimum(lightness),
+        max_size=40,
+    )
+)
+
+# Calculamos los superpíxeles y el grafo de adyacencia de regiones.
+superpixels = segmentation.slic(
+    smoothed,
+    n_segments=1500,
+    compactness=10,
+    start_label=1,
+    mask=rock_mask,
+)
+region_graph = graph.rag_mean_color(
+    smoothed_lab,
+    superpixels,
+    connectivity=1,
+)
+region_graph.remove_node(0)
+
+# Leemos el mapa de etiquetas verdadero y segmentamos con el umbral de 4.
+truth = io.imread("datasets/blasted_muckpile_labels.png").astype(int)
+segmented = segment_muckpile(
+    superpixels,
+    region_graph,
+    rock_mask,
+    threshold=4,
+)
+
+print(f"Superpíxeles: {superpixels.max()}")
+print(f"Fragmentos verdaderos: {truth.max()}, regiones segmentadas: {segmented.max()}")
+```
+
+Tenemos 158 fragmentos verdaderos y 219 regiones, más la etiqueta 0 del material fino en ambos mapas. Definimos ahora una función que construye la tabla de contingencia de dos mapas de etiquetas con los unos de paso cero:
+
+```{python}
+# Definimos una función que construye la tabla de contingencia de dos mapas de etiquetas.
+def contingency_table(labels_a, labels_b):
+    """
+    Construye la tabla de contingencia de dos mapas de etiquetas enteras.
+
+    Parámetros:
+    -----------
+    labels_a : Mapa de etiquetas de las filas, por ejemplo la referencia.
+    labels_b : Mapa de etiquetas de las columnas, con la misma forma que labels_a.
+
+    Retorna:
+    --------
+    Tabla de contingencia en formato CSR, con el número de píxeles de cada par.
+    """
+    ones = np.broadcast_to(1.0, labels_a.size)
+    return sparse.coo_array((ones, (labels_a.ravel(), labels_b.ravel()))).tocsr()
+```
+
+En este caso nos interesa incluir las etiquetas comprendidas entre 0 y el máximo observado en cada mapa. Si faltase un índice intermedio, la fila o columna correspondiente quedaría vacía. Veremos un ejemplo de esta situación al construir dos mapas de baldosas.
+
+**Ejemplo 5.15 – La tabla de una segmentación:** Construyamos la tabla de contingencia entre el mapa verdadero y la segmentación, y revisemos su forma y su densidad:
+
+```{python}
+# Construimos la tabla de contingencia entre la referencia y la segmentación.
+segmentation_table = contingency_table(truth, segmented)
+
+print(f"Forma: {segmentation_table.shape}")
+print(f"Celdas distintas de cero: {segmentation_table.nnz} de {np.prod(segmentation_table.shape)}")
+print(f"Densidad: {segmentation_table.nnz / np.prod(segmentation_table.shape):.1%}")
+print(f"Píxeles contados: {segmentation_table.sum():.0f}")
+```
+
+La tabla tiene 159 filas y 220 columnas, pero sólo 792 de sus casi 35 mil celdas son distintas de cero, una densidad de 2.3%. La suma de la tabla es el número de píxeles de la imagen, porque cada píxel cae en exactamente una celda.
+
+Recordemos que dos elementos consecutivos de `indptr` delimitan los valores almacenados en una fila de un arreglo CSR. En nuestra tabla hemos sumado los duplicados y todas las contribuciones son positivas. En consecuencia, mediante `np.diff()` podemos determinar en cuántas etiquetas de la segmentación se distribuyen los píxeles de cada fragmento. Para efectuar el cálculo por columna convertiremos la tabla al formato CSC.
+
+```{python}
+# Contamos las regiones que toca cada fragmento y los fragmentos que toca cada región.
+regions_per_fragment = np.diff(segmentation_table.indptr)[1:]
+fragments_per_region = np.diff(segmentation_table.tocsc().indptr)[1:]
+
+pd.DataFrame(
+    {
+        "Regiones por fragmento": pd.Series(regions_per_fragment).value_counts(),
+        "Fragmentos por región": pd.Series(fragments_per_region).value_counts(),
+    }
+).sort_index().fillna(0).astype(int).head(8)
+```
+
+Fijémonos en la posición de la rebanada `[1:]`. Al aplicarla después de `np.diff()` hemos omitido el conteo correspondiente a la fila 0 en el primer arreglo y a la columna 0 en el segundo. Si un fragmento de roca tiene algunos píxeles clasificados como material fino, la columna 0 sigue contribuyendo al número de etiquetas que recibe dicho fragmento. Análogamente, la fila 0 contribuye al conteo de una región que incluye píxeles de material fino.
+
+Sólo uno de los fragmentos tiene todos sus píxeles asociados a una única etiqueta. Para distinguir el efecto de unos pocos píxeles en el contorno de una división que afecte una fracción apreciable del área, contemos las intersecciones que representan al menos el 10% de la fila o de la columna, según corresponda.
+
+```{python}
+# Pasamos la tabla a forma densa, que en este caso es pequeña.
+full_dense = segmentation_table.toarray()
+
+# Calculamos la fracción de cada fila y de cada columna que representa cada celda.
+row_share = full_dense / full_dense.sum(axis=1, keepdims=True)
+column_share = full_dense / full_dense.sum(axis=0, keepdims=True)
+
+# Contamos los fragmentos y las regiones con dos o más intersecciones importantes.
+split_fragments = ((row_share[1:] >= 0.1).sum(axis=1) >= 2).sum()
+merging_regions = ((column_share[:, 1:] >= 0.1).sum(axis=0) >= 2).sum()
+
+print(f"Fragmentos divididos en dos o más regiones importantes: {split_fragments}")
+print(f"Regiones que fusionan dos o más fragmentos importantes: {merging_regions}")
+```
+
+Con ese criterio, 37 fragmentos quedan divididos y 34 regiones fusionan fragmentos, o un fragmento con material fino. El umbral de 10% es arbitrario, y con otro valor los conteos cambiarían. Necesitamos una medida que pondere cada intersección por su número de píxeles, sin un umbral que elegir. Esa medida viene de la teoría de la información, y la veremos en la próxima sección. Antes, veamos la estructura de la tabla en una figura. El método `spy()` de un panel de <strong><font color='darkmagenta'>Matplotlib</font></strong> dibuja un punto en cada celda distinta de cero de una matriz. Para ampliar las primeras 30 filas, extraemos las coordenadas y los píxeles de sus celdas distintas de cero, sin la fila y la columna del material fino:
+
+```{python}
+# Extraemos las celdas distintas de cero de las primeras 30 filas, sin el material fino.
+zoom_table = full_dense[1:31, 1:]
+zoom_rows, zoom_columns = np.nonzero(zoom_table)
+zoom_pixels = zoom_table[zoom_rows, zoom_columns]
+```
+
+Graficamos la tabla completa y la ampliación:
+
+```{python}
+#| label: fig-tabla-segmentacion
+#| fig-cap: "Estructura de la tabla de contingencia entre los 158 fragmentos verdaderos (filas) y las 219 regiones segmentadas (columnas), sin la fila y la columna del material fino. Cada punto es una celda distinta de cero. (a) La tabla completa: Casi todas las celdas son cero, y los valores se reparten en pocas celdas por fila y por columna, sin un orden reconocible, porque las dos numeraciones son independientes. (b) Los fragmentos 1 a 30, con el tamaño de cada punto proporcional al número de píxeles de la celda: En cada fila domina una celda, la región que corresponde al fragmento, y las demás son roces de pocos píxeles en los bordes."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 3.9),
+    width_ratios=[1.4, 1],
+    layout="constrained",
+)
+
+# Dibujamos la estructura completa de la tabla.
+axes[0].spy(
+    segmentation_table[1:, 1:],
+    markersize=1.5,
+    color=okabe_ito[0],
+)
+axes[0].tick_params(labeltop=False, labelbottom=True)
+axes[0].set_title("(a) Tabla completa", loc="left")
+axes[0].set_xlabel("Región segmentada")
+axes[0].set_ylabel("Fragmento verdadero")
+
+# Dibujamos las primeras 30 filas con puntos proporcionales a los píxeles.
+axes[1].scatter(
+    zoom_columns + 1,
+    zoom_rows + 1,
+    s=zoom_pixels / 60,
+    color=okabe_ito[0],
+    alpha=0.7,
+)
+axes[1].invert_yaxis()
+axes[1].set_title("(b) Fragmentos 1 a 30", loc="left")
+axes[1].set_xlabel("Región segmentada")
+axes[1].set_ylabel("Fragmento verdadero")
+
+plt.show()
+```
+
+Si permutásemos las etiquetas positivas de la segmentación, en el panel (a) de @fig-tabla-segmentacion cambiaría el orden de las columnas. Las sumas por fila y el número de intersecciones de cada fragmento permanecerían inalterados. En el panel (b) podemos observar que, en varias filas, una sola región concentra la mayor parte del área del fragmento y las intersecciones restantes representan unos pocos píxeles. ◼︎
+
+## Teoría de la información en breve
+
+En el [apunte de teoría de la información](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/) definimos la entropía de una variable aleatoria y varias medidas derivadas de ella. Repasemos sólo lo necesario para comparar dos segmentaciones. Sea $X$ una variable aleatoria discreta que toma el valor $x$ con probabilidad $p_{X}(x)$. Su **entropía** es
+
+::: {.eq-scroll}
+$$
+H(X) = -\sum_{x} p_{X}(x) \log_{2} p_{X}(x)
+\tag{5.9}
+$$
+:::
+
+que es la definición (3.2) del apunte, con el logaritmo en base 2. Con esa base, la entropía se mide en **bits**: Es el número promedio de preguntas de sí o no que necesitamos para adivinar el valor de $X$ con la mejor estrategia posible. Una moneda equilibrada tiene una entropía de 1 bit, y una variable con tres valores equiprobables, $\log_{2} 3 \approx 1.585$ bits. Si $X$ toma siempre el mismo valor, su entropía es cero: No hay nada que adivinar.
+
+Cuando observamos dos variables a la vez, $X$ e $Y$, con distribución conjunta $p_{XY}(x, y)$, la **entropía condicional** de $X$ dado $Y$ mide la incertidumbre que queda sobre $X$ después de conocer $Y$. Es la ecuación (3.60) del apunte, con los papeles de las variables intercambiados:
+
+::: {.eq-scroll}
+$$
+H(X \mid Y) = -\sum_{x} \sum_{y} p_{XY}(x, y) \log_{2} \frac{p_{XY}(x, y)}{p_{Y}(y)}
+\tag{5.10}
+$$
+:::
+
+El cociente dentro del logaritmo es la probabilidad condicional $p_{X \mid Y}(x \mid y)$, la probabilidad de que $X$ valga $x$ cuando sabemos que $Y$ vale $y$. Si conocer $Y$ determina $X$ por completo, cada cociente vale 0 o 1 y la entropía condicional es cero. Si $Y$ no dice nada sobre $X$, porque son independientes, entonces $H(X \mid Y) = H(X)$. La diferencia entre ambas, $I(X;Y) = H(X) - H(X \mid Y)$, es la **información mutua** de la definición (3.4) del apunte: Lo que aprendemos sobre $X$ al observar $Y$.
+
+Aquí aparece la conexión con las tablas de contingencia. Si dividimos una tabla de contingencia por su total, cada celda $C_{ab}/m$ es la frecuencia relativa con que un elemento tiene la clase $a$ en la primera variable y la clase $b$ en la segunda, es decir, una estimación de $p_{XY}(a, b)$. Las sumas de las filas y de las columnas estiman las distribuciones marginales $p_{X}$ y $p_{Y}$. **Todas las cantidades de la teoría de la información se calculan a partir de la tabla de contingencia**, y en la ecuación (5.10) sólo intervienen las celdas distintas de cero, porque el término $p \log p$ se anula cuando $p$ tiende a cero.
+
+**Ejemplo 5.16 – La incertidumbre que deja el control de leyes:** Calculemos cuánta incertidumbre queda sobre el destino verdadero de un bloque cuando conocemos su destino estimado. Escribamos primero una función que calcule las dos entropías condicionales de una tabla densa, la de las filas dadas las columnas y la de las columnas dadas las filas:
+
+```{python}
+# Definimos una función que calcula las dos entropías condicionales de una tabla densa.
+def conditional_entropies_dense(table):
+    """
+    Calcula las entropías condicionales de una tabla de contingencia densa, en bits.
+
+    Parámetros:
+    -----------
+    table : Tabla de contingencia, con las clases de X en las filas y las de Y en
+        las columnas.
+
+    Retorna:
+    --------
+    Tupla con H(X | Y) y H(Y | X).
+    """
+    # Estimamos la distribución conjunta y sus marginales.
+    joint = table / table.sum()
+    rows_marginal = np.broadcast_to(joint.sum(axis=1, keepdims=True), joint.shape)
+    columns_marginal = np.broadcast_to(joint.sum(axis=0, keepdims=True), joint.shape)
+
+    # Sumamos sólo sobre las celdas distintas de cero, como en la ecuación (5.10).
+    nonzero = joint > 0
+    h_rows_given_columns = -np.sum(
+        joint[nonzero] * np.log2(joint[nonzero] / columns_marginal[nonzero])
+    )
+    h_columns_given_rows = -np.sum(
+        joint[nonzero] * np.log2(joint[nonzero] / rows_marginal[nonzero])
+    )
+    return h_rows_given_columns, h_columns_given_rows
+```
+
+Las marginales tienen una fila o una columna, y `np.broadcast_to()` las extiende a la forma de la tabla sin copiar datos, el mismo recurso del ejemplo (5.14). La máscara `nonzero` evita evaluar el logaritmo de cero. Aplicamos la función a la tabla de los destinos y calculamos también la entropía del destino verdadero con la ecuación (5.9):
+
+```{python}
+# Calculamos las entropías condicionales de la tabla de los destinos.
+h_true_given_estimated, h_estimated_given_true = conditional_entropies_dense(
+    destination_table.to_numpy()
+)
+
+# Calculamos la entropía del destino verdadero y la información mutua.
+true_share = destination_table.sum(axis=1).to_numpy() / destination_table.to_numpy().sum()
+h_true = -np.sum(true_share * np.log2(true_share))
+mutual_information = h_true - h_true_given_estimated
+
+print(f"Entropía del destino verdadero: {h_true:.3f} bits")
+print(f"Entropía del destino verdadero dado el estimado: {h_true_given_estimated:.3f} bits")
+print(f"Información mutua: {mutual_information:.3f} bits")
+print(f"Entropía del destino estimado dado el verdadero: {h_estimated_given_true:.3f} bits")
+```
+
+Antes de observar el destino estimado, la entropía del destino de referencia es de 1.583 bits, próxima a $\log_{2} 3 \approx 1.585$ bits. Al condicionar por el destino estimado obtenemos 0.857 bits. La diferencia, $1.583 - 0.857 = 0.726$ bits, corresponde a la información mutua. Este resultado es un promedio sobre los tres destinos estimados. Para estudiar exclusivamente los bloques asignados a la planta utilizaríamos las proporciones de la última columna de la matriz de confusión, normalizadas por su suma.
+
+Supongamos que al codificar los destinos estimados intercambiásemos las etiquetas de planta y acopio. Cambiaría el número de aciertos de la diagonal, pero sólo habríamos permutado dos columnas de la tabla. Al sumar las contribuciones a la entropía condicional obtendríamos el mismo resultado y, por lo tanto, la misma información mutua. En control de leyes necesitamos conocer el significado de cada código. En la comparación de dos segmentaciones, en cambio, nos interesa precisamente que la medida sea invariante ante un cambio de numeración de las regiones. ◼︎
+
+## Variación de información
+
+Volvamos a la segmentación. Sea $X$ el fragmento verdadero de un píxel elegido al azar y $Y$ la región en que quedó. Las dos entropías condicionales tienen una interpretación directa en términos de los errores de una segmentación:
+
+- $H(X \mid Y)$ es la incertidumbre que queda sobre el fragmento verdadero cuando conocemos la región. Si cada región está contenida en un solo fragmento, conocer la región determina el fragmento, y $H(X \mid Y) = 0$. Esta entropía crece cuando las regiones **fusionan** fragmentos distintos.
+- $H(Y \mid X)$ es la incertidumbre que queda sobre la región cuando conocemos el fragmento. Si cada fragmento quedó en una sola región, vale cero. Esta entropía crece cuando los fragmentos se **dividen** en varias regiones.
+
+Su suma es la **variación de información** (Meilă, 2007):
+
+::: {.eq-scroll}
+$$
+\mathrm{VI}(X, Y) = H(X \mid Y) + H(Y \mid X) = H(X, Y) - I(X;Y)
+\tag{5.11}
+$$
+:::
+
+La segunda igualdad viene de la última identidad de la ecuación (3.61) del apunte, y muestra que la variación de información es la parte de la entropía conjunta que las dos variables no comparten. Meilă demostró que la variación de información es una **métrica** en el espacio de las particiones de un conjunto: Es cero sólo si las dos particiones son idénticas, salvo por la numeración de sus clases; es simétrica; y cumple la desigualdad triangular. Por eso se puede hablar de la distancia entre dos segmentaciones. Además, a diferencia de los conteos del ejemplo (5.15), pondera cada intersección por su número de píxeles, así que un roce de tres píxeles en un borde casi no aporta, y no necesita un umbral arbitrario. Tampoco depende de la numeración de las regiones, porque la tabla de contingencia sólo registra qué etiquetas comparten píxeles.
+
+### Del código denso al código disperso
+
+La función del ejemplo (5.16) trabaja sobre una tabla densa. Con la tabla de la segmentación funciona, porque tiene 35 mil celdas, pero el tamaño de una tabla densa crece con el producto de los números de etiquetas. Comparar dos sobresegmentaciones de una fotografía de alta resolución, cada una con cien mil superpíxeles, exigiría una tabla de diez mil millones de celdas, 80 GB en forma densa, aunque cada superpíxel toque sólo unos pocos del otro mapa. La solución es reescribir la función para que recorra sólo los valores guardados de una matriz dispersa.
+
+La traducción es directa en el formato COO, porque guarda cada celda distinta de cero con su fila y su columna. Para cada valor guardado $p_{ab}$, la ecuación (5.10) necesita la marginal de su columna, $p_{Y}(b)$, y la obtenemos indexando el arreglo de marginales con el arreglo de columnas, una indexación avanzada de <strong><font color='darkmagenta'>Numpy</font></strong>.
+
+**Ejemplo 5.17 – La variación de información con matrices dispersas:** Escribamos la versión dispersa de la función del ejemplo (5.16):
+
+```{python}
+# Definimos una función que calcula las dos entropías condicionales de una tabla dispersa.
+def conditional_entropies_sparse(table):
+    """
+    Calcula las entropías condicionales de una tabla de contingencia dispersa, en bits.
+
+    Parámetros:
+    -----------
+    table : Tabla de contingencia en un formato de scipy.sparse, con las clases de X
+        en las filas y las de Y en las columnas.
+
+    Retorna:
+    --------
+    Tupla con H(X | Y) y H(Y | X).
+    """
+    # Estimamos la distribución conjunta y sus marginales sin pasar a forma densa.
+    joint = sparse.coo_array(table, dtype=float, copy=True)
+    if not np.isfinite(joint.data).all() or np.any(joint.data < 0):
+        raise ValueError("Las frecuencias deben ser finitas y no negativas.")
+    joint.sum_duplicates()
+    joint.eliminate_zeros()
+    total = joint.data.sum()
+    if not np.isfinite(total) or total <= 0:
+        raise ValueError("La tabla debe tener una frecuencia total positiva y finita.")
+    joint.data /= total
+    rows_marginal = joint.sum(axis=1)
+    columns_marginal = joint.sum(axis=0)
+
+    # Recorremos sólo los valores guardados, cada uno con su fila y su columna.
+    values = joint.data
+    h_rows_given_columns = -np.sum(values * np.log2(values / columns_marginal[joint.col]))
+    h_columns_given_rows = -np.sum(values * np.log2(values / rows_marginal[joint.row]))
+    return h_rows_given_columns, h_columns_given_rows
+```
+
+Hemos efectuado las operaciones sobre una copia de la tabla a fin de conservar el arreglo original. Al calcular $p_{ab}\log_{2}(p_{ab}/p_{Y}(b))$ necesitamos la probabilidad conjunta de la celda $(a,b)$. Si dicha posición aparece dos veces, debemos sumar sus frecuencias antes de aplicar el logaritmo. Además, como la contribución de una celda de probabilidad nula se define por continuidad, podemos eliminar los ceros explícitos. En estas condiciones cada valor de `joint.data` es positivo y las marginales correspondientes también lo son.
+
+Comprobemos el procedimiento con una tabla de dos filas y tres columnas. En la primera fila registraremos dos contribuciones a la columna 0 y un cero explícito en la columna 1. La última columna quedará vacía. Incluyamos también el caso en que la frecuencia total es nula y capturemos la excepción correspondiente.
+
+```{python}
+# Comparamos dos representaciones de la misma tabla de frecuencias.
+test_table = sparse.coo_array(([1, 2, 0, 3], ([0, 0, 0, 1], [0, 0, 1, 1])), shape=(2, 3))
+np.testing.assert_allclose(
+    conditional_entropies_sparse(test_table),
+    conditional_entropies_dense(test_table.toarray()),
+)
+print(conditional_entropies_sparse(test_table))
+
+# Una tabla de frecuencia total nula no define una distribución de probabilidad.
+try:
+    conditional_entropies_sparse(sparse.csr_array((2, 3)))
+except ValueError as error:
+    print(error)
+```
+
+En las dos celdas ocupadas tenemos frecuencias iguales a 3. Conocida la fila podemos identificar la columna y viceversa, de modo que ambas entropías condicionales son nulas. La columna vacía no contribuye a ninguna de las sumas.
+
+Calculamos las entropías condicionales de la segmentación con ambas versiones, y las comparamos con la función `metrics.variation_of_information()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong>:
+
+```{python}
+# Calculamos las entropías condicionales con la versión densa y con la dispersa.
+dense_entropies = conditional_entropies_dense(segmentation_table.toarray())
+sparse_entropies = conditional_entropies_sparse(segmentation_table)
+
+# Calculamos las mismas entropías con Scikit-Image.
+skimage_entropies = metrics.variation_of_information(truth, segmented)
+np.testing.assert_allclose(dense_entropies, sparse_entropies)
+np.testing.assert_allclose(sparse_entropies, skimage_entropies[::-1])
+
+print(f"Versión densa: H(X|Y) = {dense_entropies[0]:.4f}, H(Y|X) = {dense_entropies[1]:.4f}")
+print(f"Versión dispersa: H(X|Y) = {sparse_entropies[0]:.4f}, H(Y|X) = {sparse_entropies[1]:.4f}")
+print(f"Scikit-Image: {skimage_entropies.round(4)}")
+print(f"Variación de información: {sum(sparse_entropies):.3f} bits")
+```
+
+En nuestra función hemos retornado primero $H(X \mid Y)$ y luego $H(Y \mid X)$. Al ejecutar `metrics.variation_of_information(truth, segmented)` obtenemos primero $H(Y \mid X)$, motivo por el cual hemos invertido el orden de los dos elementos antes de efectuar la comparación.
+
+Para $\tau = 4$, si conocemos la etiqueta del fragmento de referencia, la incertidumbre media respecto de la etiqueta asignada es de 0.7039 bits. En el sentido inverso obtenemos 0.3456 bits. La contribución de las divisiones a la variación de información es, por lo tanto, aproximadamente el doble de la de las fusiones. Recordemos que en este cálculo hemos incluido todos los píxeles de la imagen, incluso aquéllos con etiqueta de referencia 0. ◼︎
+
+**Ejemplo 5.18 – Entropía de dos mapas de baldosas:** Dividamos la imagen en baldosas de $4 \times 4$ píxeles y construyamos un segundo mapa desplazando los límites de las baldosas en dos píxeles en cada dirección. Cada una de las baldosas del primer mapa quedará repartida en cuatro grupos de $2 \times 2$ píxeles. Por lo tanto, si conocemos la etiqueta del primer mapa, tendremos cuatro etiquetas equiprobables en el segundo. Para efectuar el cálculo inverso debemos considerar las baldosas incompletas del segundo mapa ubicadas en los bordes de la imagen.
+
+```{python}
+# Construimos las coordenadas de fila y columna de cada píxel.
+pixel_rows, pixel_columns = np.indices(muckpile_gray.shape)
+
+# Construimos dos mapas de baldosas de 4 x 4 píxeles, el segundo desplazado dos píxeles.
+tiles_per_row = muckpile_gray.shape[1] // 4 + 1
+tiles_a = (pixel_rows // 4) * tiles_per_row + pixel_columns // 4
+tiles_b = ((pixel_rows + 2) // 4) * tiles_per_row + (pixel_columns + 2) // 4
+
+# Construimos su tabla de contingencia dispersa.
+tiles_table = contingency_table(tiles_a, tiles_b)
+dense_gb = np.prod(tiles_table.shape) * 8 / 1e9
+
+print(f"Forma de la tabla: {tiles_table.shape}")
+print(f"Celdas distintas de cero: {tiles_table.nnz}")
+print(f"Memoria en forma densa: {dense_gb:.1f} GB")
+print(f"Memoria en formato CSR: {sparse_megabytes(tiles_table):.1f} MB")
+```
+
+Hemos reservado una posición adicional por fila de baldosas a fin de numerar las del segundo mapa. Las etiquetas que no utilizamos dan origen a filas o columnas vacías en la tabla de contingencia. Para almacenarla en forma densa requeriríamos $38559 \times 38801 \times 8$ bytes, aproximadamente 12 GB, aun antes de calcular la distribución conjunta. En CSR almacenamos 153600 frecuencias y sus índices. Calculemos ambas entropías condicionales.
+
+```{python}
+# Calculamos las entropías condicionales de los dos mapas de baldosas.
+tiles_entropies = conditional_entropies_sparse(tiles_table)
+tiles_ms = best_time_ms(lambda: conditional_entropies_sparse(tiles_table))
+np.testing.assert_allclose(tiles_entropies, [2 - 4 / 640 - 4 / 960, 2])
+
+print(f"H(A|B) = {tiles_entropies[0]:.3f} bits, H(B|A) = {tiles_entropies[1]:.3f} bits")
+print(f"Tiempo: {tiles_ms:.1f} ms")
+```
+
+Para $H(B \mid A)$ obtenemos exactamente $\log_{2}4 = 2$ bits. Para calcular $H(A \mid B)$ podemos considerar cada dirección por separado. En la dirección vertical, las dos franjas extremas del segundo mapa abarcan en total 4 de las 640 filas. En dichas franjas conocemos la fila de baldosas del primer mapa. En las restantes hay dos posibilidades equiprobables. Análogamente, en la dirección horizontal las franjas extremas abarcan 4 de las 960 columnas. Como hemos seleccionado el píxel uniformemente en una grilla rectangular, obtenemos $(1 - 4/640) + (1 - 4/960) \approx 1.990$ bits, en concordancia con el resultado numérico. ◼︎
+
+### El umbral de la segmentación
+
+Para la imagen de la clase anterior, el menor error de Rand adaptado entre los siete umbrales ensayados se obtuvo con $\tau = 4$. Estudiemos cómo varía cada una de las dos entropías condicionales al modificar dicho umbral.
+
+**Ejemplo 5.19 – Divisiones y fusiones según el umbral:** Segmentemos la fotografía con varios umbrales y calculemos, para cada uno, las dos entropías condicionales y el error de Rand, que obtenemos con la función `metrics.adapted_rand_error()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong>:
+
+```{python}
+# Segmentamos con varios umbrales y calculamos las métricas de cada segmentación.
+thresholds = [2, 3, 4, 5, 6, 8, 10]
+threshold_rows = []
+for threshold_i in thresholds:
+    segmented_i = segment_muckpile(
+        superpixels,
+        region_graph,
+        rock_mask,
+        threshold_i,
+    )
+    merges_i, splits_i = conditional_entropies_sparse(contingency_table(truth, segmented_i))
+    threshold_rows.append(
+        {
+            "Umbral": threshold_i,
+            "Regiones": segmented_i.max(),
+            "H(X|Y), fusiones": merges_i,
+            "H(Y|X), divisiones": splits_i,
+            "VI": merges_i + splits_i,
+            "Error de Rand": metrics.adapted_rand_error(truth, segmented_i)[0],
+        }
+    )
+threshold_metrics = pd.DataFrame(threshold_rows).set_index("Umbral")
+
+threshold_metrics.round(3)
+```
+
+Para $\tau = 2$ obtenemos 493 regiones y una contribución de las divisiones de 1.727 bits. Al aumentar el umbral conservamos una mayor cantidad de aristas en el grafo. Para $\tau = 10$ obtenemos 99 regiones y la contribución de las fusiones aumenta de 0.204 a 1.567 bits. Grafiquemos ambas entropías condicionales y su suma en función de $\tau$.
+
+```{python}
+#| label: fig-variacion-informacion-umbral
+#| fig-cap: "Variación de información de la segmentación de la pila en función del umbral de diferencia de color $\\tau$. Al subir el umbral, la entropía condicional de las divisiones, $H(Y \\mid X)$, baja, y la de las fusiones, $H(X \\mid Y)$, sube. Su suma, la variación de información, alcanza su mínimo en $\\tau = 4$, el mismo umbral que minimizaba el error de Rand en la clase anterior."
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+
+# Dibujamos las dos entropías condicionales y su suma.
+ax.plot(
+    threshold_metrics.index,
+    threshold_metrics["H(Y|X), divisiones"],
+    marker="o",
+    label=r"Divisiones, $H(Y \mid X)$",
+)
+ax.plot(
+    threshold_metrics.index,
+    threshold_metrics["H(X|Y), fusiones"],
+    marker="s",
+    label=r"Fusiones, $H(X \mid Y)$",
+)
+ax.plot(
+    threshold_metrics.index,
+    threshold_metrics["VI"],
+    marker="D",
+    color="black",
+    label=r"Variación de información",
+)
+ax.set_xlabel(r"Umbral de diferencia de color, $\tau$")
+ax.set_ylabel("Entropía [bits]")
+ax.set_xticks(thresholds)
+ax.legend(loc="upper center")
+
+plt.show()
+```
+
+En @fig-variacion-informacion-umbral podemos observar que el mínimo de la variación de información se obtiene para $\tau = 4$, con 1.050 bits. Para este mismo umbral obtenemos un error de Rand adaptado de 0.125. Observemos que ambas medidas ponderan de manera distinta las intersecciones. Adicionalmente, en el cálculo del error de Rand adaptado hemos excluido por omisión los píxeles cuya etiqueta de referencia es 0, mientras que en la variación de información los hemos incluido.
+
+Comparemos estos resultados con los del ejemplo (4.28) de la clase anterior. Con $\tau = 4$ obtuvimos un $P_{80}$ de 56.0 cm y con $\tau = 3$, uno de 51.3 cm, para un valor de referencia de 50.8 cm. Si hubiésemos seleccionado el umbral minimizando el error absoluto del $P_{80}$ en esta imagen, habríamos escogido 3, aun cuando la variación de información aumenta a 1.242 bits. ◼︎
+
+En una aplicación de control de fragmentación podemos utilizar imágenes delineadas manualmente para comparar las particiones y mediciones granulométricas independientes para evaluar los percentiles estimados. Una vez seleccionado el umbral, requeriremos imágenes de otras tronaduras para estimar el error que obtendríamos al aplicar el procedimiento a nuevos datos.
+
+## Sistemas lineales dispersos
+
+Hasta aquí hemos usado las matrices dispersas para guardar y multiplicar. Su aplicación más importante en computación científica, sin embargo, es otra: **Resolver sistemas de ecuaciones lineales** $\mathbf{A}\mathbf{x} = \mathbf{b}$ en que la matriz $\mathbf{A}$ es enorme y casi toda cero. Estos sistemas aparecen cada vez que se discretiza una ecuación diferencial en el espacio, porque la derivada en un punto sólo depende de sus vecinos inmediatos. Veámoslo con un problema minero concreto.
+
+### El drenaje de un rajo
+
+Cuando un rajo profundiza por debajo del nivel freático, el agua subterránea fluye hacia la excavación. El agua en los poros de la roca reduce la resistencia de los taludes, inunda el fondo y complica la tronadura y el carguío. Por eso se perforan **pozos de bombeo** en torno al rajo, que extraen agua y abaten el nivel freático en su entorno. La pregunta de diseño es cuánto hay que bombear, y desde dónde, para que el nivel baje lo suficiente bajo todo el fondo del rajo. @fig-esquema-drenaje-rajo muestra la situación física en una sección vertical.
+
+```{python}
+#| label: fig-esquema-drenaje-rajo
+#| fig-cap: "Situación física del drenaje de un rajo, en una sección vertical que pasa por su centro. Los pozos de bombeo, a ambos lados del rajo, extraen agua del acuífero. El nivel freático original (línea discontinua) desciende en torno a los pozos y forma un cono de depresión (línea azul). El abatimiento $s$ es la diferencia entre ambos niveles, y el objetivo del bombeo es que sea suficiente bajo todo el fondo del rajo."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+
+# Dibujamos la superficie del terreno con el rajo en el centro.
+section_x = np.linspace(-500, 500, 801)
+inside_pit_section = np.abs(section_x) < 150
+terrain = 100 - np.where(
+    inside_pit_section,
+    0.55 * (150 - np.abs(section_x)),
+    0,
+)
+ax.fill_between(
+    section_x,
+    terrain,
+    -150,
+    color="#D9CBB5",
+    edgecolor="black",
+    linewidth=1.0,
+)
+
+# Dibujamos el nivel freático original y el cono de depresión de los dos pozos.
+original_level = 60.0
+well_distances = [np.maximum(np.abs(section_x - x_i), 8) for x_i in [-200, 200]]
+cone = sum(30 * np.log(1000 / distance_i) for distance_i in well_distances)
+lowered_level = original_level - (cone - cone[-1])
+ax.axhline(
+    original_level,
+    color=okabe_ito[0],
+    linestyle="--",
+    linewidth=1.2,
+)
+ax.plot(
+    section_x,
+    lowered_level,
+    color=okabe_ito[0],
+    linewidth=1.8,
+)
+
+# Dibujamos los dos pozos de bombeo.
+for well_x_i in [-200, 200]:
+    ax.plot(
+        [well_x_i, well_x_i],
+        [100, -110],
+        color="black",
+        linewidth=2.2,
+    )
+    ax.annotate(
+        "",
+        xy=(well_x_i, 125),
+        xytext=(well_x_i, 100),
+        arrowprops=dict(
+            arrowstyle="->",
+            color=okabe_ito[1],
+            linewidth=1.6,
+        ),
+    )
+
+# Rotulamos los elementos del esquema y el abatimiento en un punto.
+ax.text(
+    -200,
+    132,
+    "Pozo de bombeo",
+    ha="center",
+    va="bottom",
+)
+ax.text(
+    200,
+    132,
+    "Pozo de bombeo",
+    ha="center",
+    va="bottom",
+)
+ax.text(
+    0,
+    112,
+    "Rajo",
+    ha="center",
+)
+ax.text(
+    -490,
+    66,
+    "Nivel freático original",
+    color=okabe_ito[0],
+    va="bottom",
+)
+ax.text(
+    -330,
+    5,
+    "Cono de depresión",
+    color=okabe_ito[0],
+    va="top",
+    ha="center",
+)
+arrow_x = 380
+arrow_level = lowered_level[np.argmin(np.abs(section_x - arrow_x))]
+ax.annotate(
+    "",
+    xy=(arrow_x, arrow_level),
+    xytext=(arrow_x, original_level),
+    arrowprops=dict(
+        arrowstyle="<->",
+        color="black",
+        linewidth=1.0,
+    ),
+)
+ax.text(
+    arrow_x + 10,
+    (arrow_level + original_level) / 2,
+    "$s$",
+    va="center",
+)
+ax.text(
+    0,
+    -135,
+    "Acuífero",
+    ha="center",
+)
+ax.set_xlim(-500, 500)
+ax.set_ylim(-150, 160)
+ax.set_axis_off()
+
+plt.show()
+```
+
+Consideremos un acuífero confinado, homogéneo e isótropo, de espesor uniforme. Estudiaremos la solución en régimen permanente, suponiendo que el bombeo se mantiene constante y que la carga hidráulica ha dejado de variar en el tiempo. Si denotamos por $H_{0}(x,y)$ la carga previa al bombeo y por $H(x,y)$ la carga en estas condiciones, definiremos el **abatimiento** como $s(x,y) = H_{0}(x,y) - H(x,y)$, expresado en metros. Para una transmisividad constante y manteniendo las demás fuentes de agua, al aplicar la conservación de masa y la ley de Darcy obtenemos la siguiente **ecuación de Poisson**.
+
+::: {.eq-scroll}
+$$
+T \nabla^{2} s = T \left( \frac{\partial^{2} s}{\partial x^{2}} + \frac{\partial^{2} s}{\partial y^{2}} \right) = -q(x, y)
+\tag{5.12}
+$$
+:::
+
+donde $T$ es la **transmisividad** del acuífero en m²/d y $q$ es el caudal extraído por unidad de área, expresado en m³/d por m², es decir, en m/d. Como el abatimiento tiene unidades de longitud, cada una de sus segundas derivadas espaciales tiene unidades de m$^{-1}$. Por lo tanto, las unidades de $T\nabla^{2}s$ también son m/d.
+
+Fuera de los pozos tenemos $q = 0$. Observemos que la condición $\nabla^{2}s = 0$ establece que la suma de las segundas derivadas es nula. Una de ellas puede ser positiva y la otra negativa. Para completar el problema supondremos que la carga se mantiene en su valor inicial en el contorno de un cuadrado de 1 km de lado centrado en el rajo. En dicho contorno tendremos $s = 0$.
+
+### La discretización y el producto de Kronecker
+
+Para resolver la ecuación (5.12) en un computador, la reemplazamos por una grilla de $N \times N$ celdas cuadradas de lado $h$, y aproximamos las segundas derivadas con diferencias finitas. La segunda derivada en $x$ en la celda $(i, j)$, de fila $i$ y columna $j$, se aproxima con sus dos vecinas en la misma fila, y lo mismo en $y$ con las vecinas de la misma columna. El resultado es el **esquema de cinco puntos**:
+
+::: {.eq-scroll}
+$$
+\frac{s_{i, j+1} + s_{i, j-1} + s_{i+1, j} + s_{i-1, j} - 4 s_{i, j}}{h^{2}} = -\frac{q_{i, j}}{T}
+\tag{5.13}
+$$
+:::
+
+Con $N = 200$ tendremos $N^{2} = 40000$ incógnitas y $N^{4} = 1600000000$ posiciones en la matriz de coeficientes. Cada ecuación interior contiene cinco términos y en las filas correspondientes al contorno debemos especificar los valores exteriores a la grilla.
+
+En el esquema que implementaremos, los centros de las celdas extremas se encuentran a 497.5 m del centro en cada eje. Al conservar el coeficiente central $-4/h^{2}$ y omitir los vecinos exteriores, estamos fijando el abatimiento nulo en los centros ficticios ubicados a 502.5 m. La diferencia de medio paso respecto de los 500 m del problema continuo corresponde a la aproximación que hemos adoptado para representar el borde.
+
+Para construir esa matriz sin recorrer las celdas con un ciclo, usaremos una herramienta del álgebra lineal que no hemos presentado antes.
+
+::: {.callout-note}
+## El producto de Kronecker
+
+Sean $\mathbf{A}$ una matriz de $p \times q$ y $\mathbf{B}$ una de $r \times t$. Su **producto de Kronecker** $\mathbf{A} \otimes \mathbf{B}$ es la matriz de $pr \times qt$ que se obtiene reemplazando cada elemento $a_{ij}$ de $\mathbf{A}$ por el bloque $a_{ij}\mathbf{B}$. Por ejemplo, si $\mathbf{I}_{2}$ es la identidad de 2 $\times$ 2,
+
+::: {.eq-scroll}
+$$
+\mathbf{I}_{2} \otimes \mathbf{B} = \begin{pmatrix} \mathbf{B} & \mathbf{0} \\ \mathbf{0} & \mathbf{B} \end{pmatrix} \quad ;\quad \mathbf{B} \otimes \mathbf{I}_{2} = \begin{pmatrix} b_{11}\mathbf{I}_{2} & b_{12}\mathbf{I}_{2} \\ b_{21}\mathbf{I}_{2} & b_{22}\mathbf{I}_{2} \end{pmatrix}
+\tag{5.14}
+$$
+:::
+
+¿Por qué nos sirve? Aplanemos la grilla fila por fila, de modo que la celda $(i, j)$ ocupe la posición $iN + j$ del vector $\mathbf{s}$. Entonces $\mathbf{I}_{N} \otimes \mathbf{D}$ aplica la matriz $\mathbf{D}$ de $N \times N$ a cada fila de la grilla por separado, es decir, actúa a lo largo de $x$. En cambio, $\mathbf{D} \otimes \mathbf{I}_{N}$ combina celdas de filas distintas con la misma columna, es decir, actúa a lo largo de $y$. Si $\mathbf{A}$ y $\mathbf{B}$ son dispersas, su producto de Kronecker también lo es, y `sparse.kron()` lo calcula sin pasar por la forma densa.
+:::
+
+Sea $\mathbf{D}$ la matriz de $N \times N$ de la segunda derivada en una dimensión: Tiene $-2/h^{2}$ en la diagonal y $1/h^{2}$ en las dos diagonales vecinas. Aplicada a los valores de una fila, entrega en cada celda la diferencia finita $(s_{j+1} - 2s_{j} + s_{j-1})/h^{2}$, con ceros fuera de los extremos, que es justamente la condición de borde. Con el producto de Kronecker, la matriz del Laplaciano discreto en dos dimensiones es
+
+::: {.eq-scroll}
+$$
+\mathbf{L} = \mathbf{I}_{N} \otimes \mathbf{D} + \mathbf{D} \otimes \mathbf{I}_{N}
+\tag{5.15}
+$$
+:::
+
+y el sistema de la ecuación (5.13) queda $T\mathbf{L}\mathbf{s} = -\mathbf{q}$. La diagonal de $\mathbf{L}$ suma los dos $-2/h^{2}$, uno de cada término, y se obtiene el $-4/h^{2}$ del esquema de cinco puntos.
+
+**Ejemplo 5.20 – El Laplaciano de un acuífero:** Construyamos la matriz $\mathbf{L}$ para una grilla de 200 $\times$ 200 celdas de 5 m, que cubre un cuadrado de 1 km de lado centrado en el rajo. La función `sparse.diags_array()` construye una matriz a partir de sus diagonales, y `sparse.eye_array()`, la identidad dispersa:
+
+```{python}
+# Definimos la grilla del acuífero: 200 x 200 celdas de 5 m.
+cells_per_side = 200
+cell_size_m = 5.0
+
+# Construimos la matriz de la segunda derivada en una dimensión.
+ones_side = np.ones(cells_per_side)
+second_difference = sparse.diags_array(
+    [ones_side[:-1], -2 * ones_side, ones_side[:-1]],
+    offsets=[-1, 0, 1],
+) / cell_size_m**2
+
+# Construimos el Laplaciano discreto con la ecuación (5.15).
+identity_side = sparse.eye_array(cells_per_side)
+laplacian = (
+    sparse.kron(identity_side, second_difference)
+    + sparse.kron(second_difference, identity_side)
+).tocsr()
+
+# Calculamos la memoria del Laplaciano en forma densa y dispersa.
+laplacian_dense_gb = np.prod(laplacian.shape) * 8 / 1e9
+
+print(f"Forma: {laplacian.shape}, valores distintos de cero: {laplacian.nnz}")
+print(f"Memoria en forma densa: {laplacian_dense_gb:.1f} GB")
+print(f"Memoria en formato CSR: {sparse_megabytes(laplacian):.2f} MB")
+```
+
+Contemos los elementos distintos de cero de $\mathbf{L}$. Tenemos $N^{2}$ elementos en la diagonal y $N(N-1)$ pares de celdas contiguas en cada una de las dos direcciones. Cada par contribuye con dos elementos fuera de la diagonal. En consecuencia, obtenemos $N^{2} + 4N(N-1) = 5N^{2} - 4N = 199200$ elementos. Para esta grilla la representación densa ocuparía 12.8 GB y el arreglo CSR, aproximadamente 2.55 MB. Examinemos los coeficientes de una fila interior.
+
+```{python}
+# Elegimos una celda interior y revisamos su fila del Laplaciano.
+interior_cell = 100 * cells_per_side + 100
+interior_row = laplacian[[interior_cell], :].tocoo()
+
+print(f"Columnas: {interior_row.col - interior_cell}")
+print(f"Valores multiplicados por h²: {interior_row.data * cell_size_m**2}")
+```
+
+Restamos el índice de la celda a las columnas para ver las posiciones relativas: $-200$ y $+200$ son las vecinas de arriba y de abajo, en las filas contiguas de la grilla, y $-1$ y $+1$, las de la izquierda y la derecha. Multiplicados por $h^{2}$, los coeficientes son 1 para las vecinas y $-4$ para la celda, como en la ecuación (5.13). ◼︎
+
+### Un pozo y la solución de Thiem
+
+Antes de diseñar el drenaje, conviene validar el modelo con un caso que tenga solución conocida. Para un solo pozo que bombea un caudal $Q$, en m³/d, en un acuífero circular de radio $R$ con $s = 0$ en el borde, el abatimiento a una distancia $r$ del pozo es la **solución de Thiem**:
+
+::: {.eq-scroll}
+$$
+s(r) = \frac{Q}{2\pi T} \ln \frac{R}{r}
+\tag{5.16}
+$$
+:::
+
+Nuestro dominio es cuadrado y no circular, así que no hay un $R$ exacto con que comparar. Pero la diferencia de abatimiento entre dos distancias $r_{1}$ y $r_{2}$, $s(r_{1}) - s(r_{2}) = \frac{Q}{2\pi T}\ln(r_{2}/r_{1})$, no depende de $R$, y cerca del pozo el flujo es radial aunque el borde sea cuadrado. Ésa es la comparación que haremos.
+
+En la grilla, un pozo es una celda con extracción: El caudal $Q$ repartido en su área $h^{2}$, es decir, $q = Q/h^{2}$. Definimos una función que arma el vector $\mathbf{q}$ a partir de las coordenadas de los pozos:
+
+```{python}
+# Definimos una función que construye el vector de extracción de un conjunto de pozos.
+def pumping_vector(well_coordinates, pumping_rate, centers_m, cell_size):
+    """
+    Construye el vector de extracción por unidad de área de un conjunto de pozos.
+
+    Parámetros:
+    -----------
+    well_coordinates : Coordenadas (x, y) de cada pozo, en metros.
+    pumping_rate : Caudal de cada pozo, en m³/d.
+    centers_m : Coordenadas de los centros de las celdas a lo largo de un eje, en metros.
+    cell_size : Lado de cada celda, en metros.
+
+    Retorna:
+    --------
+    Vector aplanado con la extracción de cada celda, en m/d.
+    """
+    extraction = np.zeros((centers_m.size, centers_m.size))
+    for x_i, y_i in well_coordinates:
+        row_i = np.argmin(np.abs(centers_m - y_i))
+        column_i = np.argmin(np.abs(centers_m - x_i))
+        extraction[row_i, column_i] += pumping_rate / cell_size**2
+    return extraction.ravel()
+```
+
+Cada pozo se asigna a la celda cuyo centro se encuentra más próximo a sus coordenadas. En caso de empate, `np.argmin()` retorna el primer índice en que se alcanza el mínimo. Por ejemplo, para una coordenada igual a 0, los centros ubicados en $-2.5$ y 2.5 m se encuentran a la misma distancia. Como hemos ordenado las coordenadas en forma creciente, seleccionaremos el primero de ellos. Si dos pozos se asignan a la misma celda acumularemos sus caudales.
+
+**Ejemplo 5.21 – Comparación con la solución de Thiem:** Consideremos un pozo ubicado en el centro de la celda de coordenadas $(2.5,2.5)$ m, un caudal de 1500 m³/d y una transmisividad de 50 m²/d. Resolvamos el sistema de ecuaciones mediante el método directo implementado en `sparse_linalg.spsolve()`.
+
+```{python}
+# Fijamos los parámetros del acuífero y del bombeo.
+transmissivity = 50.0
+pumping_rate = 1500.0
+cell_centers_m = (np.arange(cells_per_side) + 0.5) * cell_size_m - 500
+
+# Resolvemos el sistema para un pozo en la celda más cercana al centro.
+single_well = [(2.5, 2.5)]
+single_drawdown = sparse_linalg.spsolve(
+    transmissivity * laplacian,
+    -pumping_vector(
+        single_well,
+        pumping_rate,
+        cell_centers_m,
+        cell_size_m,
+    ),
+).reshape(cells_per_side, cells_per_side)
+spsolve_ms = best_time_ms(
+    lambda: sparse_linalg.spsolve(
+        transmissivity * laplacian,
+        -pumping_vector(
+            single_well,
+            pumping_rate,
+            cell_centers_m,
+            cell_size_m,
+        ),
+    )
+)
+
+print(f"Abatimiento en la celda del pozo: {single_drawdown.max():.2f} m")
+print(f"Tiempo de solución: {spsolve_ms:.0f} ms")
+```
+
+Para la celda del pozo obtenemos un abatimiento cercano a 30.09 m. A fin de comparar nuestra solución con la de la ecuación (5.16), seleccionemos las celdas ubicadas 25 y 100 m al este del pozo, es decir, a 5 y 20 pasos de grilla, respectivamente. Al restar los abatimientos eliminamos el término que contiene el radio exterior de la solución de Thiem.
+
+```{python}
+# Extraemos el perfil de abatimiento hacia el este del pozo.
+well_index = np.argmin(np.abs(cell_centers_m - 2.5))
+profile_distance_m = cell_centers_m[well_index + 1:] - 2.5
+profile_drawdown = single_drawdown[well_index, well_index + 1:]
+
+# Comparamos la diferencia de abatimiento entre 25 m y 100 m con la solución de Thiem.
+drawdown_25 = profile_drawdown[np.argmin(np.abs(profile_distance_m - 25))]
+drawdown_100 = profile_drawdown[np.argmin(np.abs(profile_distance_m - 100))]
+thiem_difference = pumping_rate / (2 * np.pi * transmissivity) * np.log(100 / 25)
+
+print(f"Diferencia numérica: {drawdown_25 - drawdown_100:.2f} m")
+print(f"Diferencia de Thiem: {thiem_difference:.2f} m")
+```
+
+Hemos obtenido una diferencia de 6.64 m mediante el esquema de cinco puntos y de 6.62 m mediante la ecuación de Thiem. Esta comparación corresponde a dos posiciones de una misma fila. Para estudiar lo que ocurre a otras distancias, grafiquemos el perfil completo utilizando una escala logarítmica para el eje de las abscisas. Si utilizamos $\ln(r)$ como variable independiente, la pendiente de la recta de Thiem es $-Q/(2\pi T)$.
+
+```{python}
+#| label: fig-perfil-thiem
+#| fig-cap: "Abatimiento en régimen permanente a lo largo de una recta que sale de un pozo que bombea 1500 m³/d en un acuífero con una transmisividad de 50 m²/d, con la distancia en escala logarítmica. Los puntos son la solución del sistema disperso, y la recta es la solución de Thiem, ajustada para pasar por el valor numérico a 100 m. Cerca del pozo, el modelo sigue la recta de Thiem; lejos, se aparta hacia abajo, porque el borde de carga constante del dominio cuadrado está más cerca que en un acuífero circular equivalente."
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+
+# Dibujamos el perfil numérico y la recta de Thiem.
+ax.semilogx(
+    profile_distance_m,
+    profile_drawdown,
+    marker="o",
+    markersize=3,
+    linestyle="none",
+    label="Solución del sistema disperso",
+)
+ax.semilogx(
+    profile_distance_m,
+    drawdown_100 + pumping_rate / (2 * np.pi * transmissivity) * np.log(100 / profile_distance_m),
+    color="black",
+    label="Solución de Thiem",
+)
+ax.set_xlabel("Distancia al pozo [m]")
+ax.set_ylabel("Abatimiento, $s$ [m]")
+ax.set_ylim(bottom=0)
+ax.legend()
+
+plt.show()
+```
+
+En @fig-perfil-thiem podemos observar que el perfil numérico se aproxima a la recta de Thiem hasta alrededor de 200 m del pozo. Al aproximarnos al límite oriental de la grilla adquieren importancia la geometría del contorno, la posición del pozo respecto del centro y la forma en que hemos impuesto la condición de borde. Para separar el efecto del tamaño de celda del efecto de la geometría podríamos repetir el cálculo disminuyendo $h$ y manteniendo las dimensiones físicas del dominio.
+
+En la ecuación (5.16) el abatimiento aumenta sin cota al aproximarnos al eje del pozo. En la aproximación numérica hemos distribuido el caudal en una celda de 25 m² y hemos obtenido un valor finito. Siguiendo a Peaceman (1978), para una grilla cuadrada con el esquema de cinco puntos podemos asociar a dicho valor un **radio equivalente** cercano a $0.2h$. Estimemos este radio igualando la diferencia entre el abatimiento de la celda del pozo y el obtenido a 25 m con la diferencia correspondiente a la solución de Thiem.
+
+```{python}
+# Calculamos el radio en que la solución de Thiem iguala el abatimiento de la celda del pozo.
+equivalent_radius_m = 25 * np.exp(
+    -(single_drawdown.max() - drawdown_25) * 2 * np.pi * transmissivity / pumping_rate
+)
+
+print(f"Radio equivalente: {equivalent_radius_m:.2f} m")
+print(f"Radio equivalente en lados de celda: {equivalent_radius_m / cell_size_m:.3f} h")
+```
+
+Obtenemos $r_{e} \approx 1.00$ m, es decir, aproximadamente $0.199h$ antes de redondear el radio. En el modelo radial ideal, para pasar de $r_{e}$ a un radio de pozo $r_{w}$, agregaríamos al abatimiento de la celda el término $Q\ln(r_{e}/r_{w})/(2\pi T)$. Esta corrección depende del tamaño de la celda y omite las pérdidas de carga adicionales que podrían producirse en un pozo real. ◼︎
+
+### Cuatro pozos en torno al rajo
+
+Estudiemos ahora el caso de un rajo cuyo fondo representaremos mediante un círculo de 150 m de radio centrado en el origen. Consideraremos cuatro pozos de igual caudal, ubicados nominalmente a 200 m del centro en los cuatro puntos cardinales. En este ejercicio exigiremos un abatimiento de al menos 20 m en cada una de las celdas cuyo centro se encuentre dentro del círculo.
+
+Para una misma matriz $\mathbf{L}$ y una transmisividad $T$ constante, si $\mathbf{s}$ satisface $T\mathbf{L}\mathbf{s}=-\mathbf{q}$, entonces $T\mathbf{L}(\alpha\mathbf{s})=-\alpha\mathbf{q}$. De igual forma, podemos sumar las soluciones obtenidas para cada pozo por separado, propiedad conocida como **principio de superposición**. En nuestro caso mantendremos las ubicaciones de los pozos y multiplicaremos los cuatro caudales por el mismo factor.
+
+**Ejemplo 5.22 – El caudal necesario para drenar el rajo:** Resolvamos el sistema con los cuatro pozos bombeando 1500 m³/d cada uno, y revisemos el abatimiento bajo el rajo:
+
+```{python}
+# Ubicamos los cuatro pozos a 200 m del centro, en los cuatro puntos cardinales.
+pit_wells = [(200, 0), (-200, 0), (0, 200), (0, -200)]
+
+# Resolvemos el sistema con un caudal de prueba de 1500 m³/d por pozo.
+pit_drawdown = sparse_linalg.spsolve(
+    transmissivity * laplacian,
+    -pumping_vector(
+        pit_wells,
+        pumping_rate,
+        cell_centers_m,
+        cell_size_m,
+    ),
+).reshape(cells_per_side, cells_per_side)
+
+# Identificamos las celdas bajo el fondo del rajo.
+grid_x, grid_y = np.meshgrid(cell_centers_m, cell_centers_m)
+pit_radius_m = 150
+inside_pit = np.hypot(grid_x, grid_y) <= pit_radius_m
+
+print(f"Abatimiento mínimo bajo el rajo: {pit_drawdown[inside_pit].min():.1f} m")
+print(f"Abatimiento máximo bajo el rajo: {pit_drawdown[inside_pit].max():.1f} m")
+print(f"Fracción del rajo con al menos 20 m: {(pit_drawdown[inside_pit] >= 20).mean():.1%}")
+```
+
+Para un caudal de 1500 m³/d por pozo obtenemos abatimientos comprendidos entre 17.7 y 20.8 m y sólo el 4.3% de las celdas seleccionadas alcanza los 20 m. Puesto que hemos impuesto una condición sobre todas las celdas, utilizaremos como denominador el mínimo de los abatimientos calculados. A fin de evitar el efecto del redondeo, obtengamos dicho mínimo directamente del arreglo `pit_drawdown`.
+
+```{python}
+# Calculamos el caudal por pozo que lleva el abatimiento mínimo al objetivo.
+target_drawdown_m = 20
+scale_factor = target_drawdown_m / pit_drawdown[inside_pit].min()
+required_rate = pumping_rate * scale_factor
+design_drawdown = scale_factor * pit_drawdown
+
+print(f"Caudal necesario por pozo: {required_rate:.0f} m³/d")
+print(f"Caudal total: {4 * required_rate:.0f} m³/d")
+print(f"Abatimiento mínimo bajo el rajo con ese caudal: {design_drawdown[inside_pit].min():.1f} m")
+```
+
+Para las hipótesis del ejercicio obtenemos aproximadamente 1697 m³/d por pozo. El caudal total es de 6788 m³/d, equivalente a $6788 \times 1000/86400 \approx 78.6$ L/s. Comprobemos el resultado de dos formas. En primer lugar, al multiplicar cada extracción por el área de su celda y sumar, debemos recuperar el caudal total. En segundo lugar, al sustituir los abatimientos escalados en el sistema de la ecuación (5.13), debemos recuperar las extracciones por unidad de área.
+
+```{python}
+# Verificamos el caudal total y las ecuaciones de las celdas.
+design_extraction = pumping_vector(pit_wells, required_rate, cell_centers_m, cell_size_m)
+np.testing.assert_allclose(design_extraction.sum() * cell_size_m**2, len(pit_wells) * required_rate)
+np.testing.assert_allclose(
+    -transmissivity * (laplacian @ design_drawdown.ravel()), design_extraction, atol=1e-10
+)
+np.testing.assert_allclose(design_drawdown[inside_pit].min(), target_drawdown_m)
+
+# Recuperamos las posiciones de las celdas en que aplicamos las extracciones.
+well_rows, well_cols = np.nonzero(design_extraction.reshape(design_drawdown.shape))
+center_row = np.argmin(np.abs(cell_centers_m))
+assert np.count_nonzero(well_rows == center_row) == 2
+print(f"Coordenada norte de la sección: {cell_centers_m[center_row]} m")
+print(np.column_stack((cell_centers_m[well_cols], cell_centers_m[well_rows])))
+```
+
+Los pozos ubicados nominalmente al este y al oeste del rajo quedaron asignados a la fila de coordenada norte $-2.5$ m. Utilicemos dicha fila para graficar el perfil y los centros de las cuatro celdas de extracción para representar los pozos en planta.
+
+```{python}
+#| label: fig-abatimiento-rajo
+#| fig-cap: "Abatimiento calculado para cuatro pozos de igual caudal y una transmisividad de 50 m²/d. (a) Curvas de nivel cada 5 m, centros de las celdas de extracción y contorno del fondo del rajo. (b) Perfil este–oeste a lo largo de la fila de coordenada norte $-2.5$ m, con el intervalo correspondiente al rajo sombreado y el objetivo de 20 m indicado mediante una línea discontinua."
+fig, axes = plt.subplots(
+    nrows=1,
+    ncols=2,
+    figsize=(9, 4.2),
+    width_ratios=[1, 1.15],
+    layout="constrained",
+)
+
+# Dibujamos el abatimiento en planta con curvas de nivel.
+filled = axes[0].contourf(
+    grid_x,
+    grid_y,
+    design_drawdown,
+    levels=np.arange(0, 45, 5),
+    cmap="viridis_r",
+)
+axes[0].contour(
+    grid_x,
+    grid_y,
+    design_drawdown,
+    levels=np.arange(5, 45, 5),
+    colors="white",
+    linewidths=0.6,
+)
+axes[0].add_patch(
+    patches.Circle(
+        (0, 0),
+        pit_radius_m,
+        fill=False,
+        edgecolor="black",
+        linewidth=1.4,
+        linestyle="--",
+    )
+)
+axes[0].scatter(
+    cell_centers_m[well_cols],
+    cell_centers_m[well_rows],
+    marker="^",
+    s=50,
+    color=okabe_ito[1],
+    edgecolor="black",
+    zorder=3,
+)
+axes[0].set_aspect("equal")
+axes[0].set_title("(a) Planta", loc="left")
+axes[0].set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+fig.colorbar(
+    filled,
+    ax=axes[0],
+    location="bottom",
+    label="Abatimiento, $s$ [m]",
+)
+
+# Dibujamos el abatimiento en la sección este-oeste.
+section_radius = np.sqrt(pit_radius_m**2 - cell_centers_m[center_row]**2)
+axes[1].plot(
+    cell_centers_m,
+    design_drawdown[center_row],
+    color=okabe_ito[0],
+)
+axes[1].axhline(
+    target_drawdown_m,
+    color="black",
+    linestyle="--",
+    linewidth=1.0,
+    label="Objetivo de 20 m",
+)
+axes[1].axvspan(
+    -section_radius,
+    section_radius,
+    color="0.85",
+    label="Rajo",
+)
+axes[1].set_title("(b) Sección este–oeste", loc="left")
+axes[1].set_xlabel("Este [m]")
+axes[1].set_ylabel("Abatimiento, $s$ [m]")
+axes[1].set_xlim(-500, 500)
+axes[1].set_ylim(bottom=0)
+axes[1].legend(loc="upper right")
+
+plt.show()
+```
+
+En el panel (a) de @fig-abatimiento-rajo podemos observar la superposición de los cuatro conos de depresión. Las curvas de nivel se encuentran más próximas entre sí en torno a las celdas de extracción, donde el gradiente es mayor. El perfil del panel (b) atraviesa dos de dichas celdas. Si hubiésemos utilizado exclusivamente este perfil para determinar el caudal, habríamos omitido las celdas ubicadas cerca del contorno del rajo entre dos pozos consecutivos, donde se obtienen los menores abatimientos.
+
+Al calcular el factor de escala hemos mantenido fija la transmisividad, la ubicación de las extracciones y la condición de carga constante en el contorno. Si la transmisividad variase espacialmente, tendríamos que modificar los coeficientes del sistema para representar los flujos entre celdas contiguas. Si nos interesase determinar cuánto tiempo antes de profundizar el rajo debiéramos iniciar el bombeo, requeriríamos incorporar el almacenamiento de agua en el acuífero y resolver un problema transitorio. El caudal calculado corresponde al escenario estacionario que hemos definido para este ejercicio. ◼︎
+
+### Métodos directos y métodos iterativos
+
+La función `sparse_linalg.spsolve()` usa un **método directo**: Factoriza la matriz en un producto de matrices triangulares, como la eliminación de Gauss, y luego resuelve por sustitución. Para una matriz dispersa, el desafío es que la factorización puede llenar de valores distintos de cero posiciones que eran cero, y los algoritmos modernos reordenan las filas y columnas para minimizar ese relleno (Davis, 2006). En dos dimensiones el relleno es moderado y los métodos directos son muy eficientes, como acabamos de ver.
+
+En el **método del gradiente conjugado** (Saad, 2003) partimos de una aproximación $\mathbf{s}_{0}$ y calculamos el residuo $\mathbf{r}_{0} = \mathbf{q} - \mathbf{A}\mathbf{s}_{0}$, donde $\mathbf{A} = -T\mathbf{L}$. En cada iteración efectuamos un producto de la matriz por un vector, productos internos y actualizaciones de vectores. Para aplicar este método requerimos que $\mathbf{A}$ sea simétrica y definida positiva.
+
+La simetría se desprende de la ecuación (5.15). Para estudiar la segunda condición, consideremos la forma cuadrática $\mathbf{u}^{\mathsf{T}}\mathbf{A}\mathbf{u}$. Si extendemos $\mathbf{u}$ con ceros en los vecinos exteriores, al agrupar los términos correspondientes a cada par de celdas contiguas obtenemos $T/h^{2}$ veces la suma de los cuadrados de las diferencias entre vecinos, contando una vez cada par. Para que la suma se anule, todos los elementos de $\mathbf{u}$ deben ser iguales entre sí e iguales a los valores nulos del borde exterior. Por lo tanto, para $T > 0$ la forma cuadrática es positiva para todo $\mathbf{u} \ne \mathbf{0}$.
+
+**Ejemplo 5.23 – El gradiente conjugado:** Resolvamos el sistema de los cuatro pozos con la función `sparse_linalg.cg()`, que implementa el gradiente conjugado, y comparemos la solución y el tiempo con los de `spsolve()`. Usaremos una función que cuente las iteraciones, a través del argumento `callback`, que `cg()` llama una vez por iteración:
+
+```{python}
+# Construimos la matriz definida positiva y el lado derecho del sistema equivalente.
+positive_matrix = -transmissivity * laplacian
+pit_extraction = pumping_vector(
+    pit_wells,
+    pumping_rate,
+    cell_centers_m,
+    cell_size_m,
+)
+
+# Resolvemos con el gradiente conjugado y contamos las iteraciones.
+iteration_count = []
+cg_drawdown, cg_status = sparse_linalg.cg(
+    positive_matrix,
+    pit_extraction,
+    rtol=1e-10,
+    callback=lambda current: iteration_count.append(1),
+)
+
+# Medimos los tiempos de ambos métodos.
+cg_ms = best_time_ms(
+    lambda: sparse_linalg.cg(
+        positive_matrix,
+        pit_extraction,
+        rtol=1e-10,
+    )
+)
+direct_ms = best_time_ms(lambda: sparse_linalg.spsolve(positive_matrix, pit_extraction))
+
+print(f"Estado: {cg_status}, iteraciones: {len(iteration_count)}")
+residual = pit_extraction - positive_matrix @ cg_drawdown
+relative_residual = np.linalg.norm(residual) / np.linalg.norm(pit_extraction)
+print(f"Norma relativa del residuo: {relative_residual:.3e}")
+assert cg_status == 0
+np.testing.assert_allclose(cg_drawdown, pit_drawdown.ravel(), rtol=0, atol=1e-7)
+print(f"Diferencia máxima con spsolve(): {np.abs(cg_drawdown - pit_drawdown.ravel()).max():.1e} m")
+print(f"Gradiente conjugado: {cg_ms:.0f} ms, spsolve(): {direct_ms:.0f} ms")
+```
+
+El estado 0 indica que el procedimiento iterativo alcanzó el criterio de convergencia solicitado. Observemos que la tolerancia relativa se refiere a la norma del residuo dividida por la norma del lado derecho del sistema. La diferencia máxima entre los abatimientos obtenidos por ambos métodos, en cambio, se encuentra expresada en metros. Para efectuar esta comparación hemos utilizado en ambos casos el caudal de prueba de 1500 m³/d por pozo.
+
+En esta grilla, con la tolerancia escogida, el gradiente conjugado requirió alrededor de 620 iteraciones. Si refinásemos la grilla, tendríamos que considerar tanto el almacenamiento adicional asociado a la factorización del método directo como la variación del número de iteraciones. Una alternativa para disminuir este último consiste en utilizar un **precondicionador**, escogido de modo que podamos aplicar su inversa a un vector a bajo costo y mejorar las propiedades espectrales del sistema. Saad (2003) desarrolla este procedimiento en detalle. ◼︎
+
+## Comentarios finales
+
+Volvamos a la matriz de adyacencia que consideramos al inicio de esta clase. Si la almacenásemos en CSR, la diferencia entre dos elementos consecutivos de `indptr` nos entregaría el grado del nodo correspondiente, siempre que almacenemos una sola entrada por vecino y hayamos eliminado los ceros explícitos. En el ejemplo (5.15) utilizamos la misma operación para determinar en cuántas regiones de la segmentación se distribuyen los píxeles de cada fragmento.
+
+En el caso del control de leyes, cada bloque contribuyó a una sola posición de la matriz de confusión. Al sumar las contribuciones repetidas obtuvimos una matriz de $3 \times 3$ con sus nueve elementos distintos de cero. En cambio, para las dos segmentaciones de la pila obtuvimos sólo 792 intersecciones de las 34980 posibles. En ambos casos utilizamos el formato COO para acumular las contribuciones y, en el segundo, aprovechamos los índices de las celdas ocupadas para calcular las entropías condicionales.
+
+En las transformaciones de imágenes y en la discretización del flujo subterráneo pudimos anticipar la cantidad de elementos que requeriríamos por fila a partir de las ecuaciones. Para la interpolación bilineal utilizamos a lo más cuatro píxeles de la imagen de entrada. Para aproximar el Laplaciano utilizamos el abatimiento de una celda y el de sus cuatro vecinas. Al duplicar el número de celdas por lado, el número de incógnitas se cuadruplica, el número de posiciones de la matriz densa se multiplica por 16 y el número de coeficientes almacenados en CSR aumenta aproximadamente cuatro veces.
+
+En el ejemplo (5.22) hemos representado el fondo circular del rajo seleccionando las celdas cuyos centros se encontraban a una distancia del origen inferior o igual a 150 m. Para representar un contorno irregular podríamos utilizar una malla de triángulos y disminuir el tamaño de los elementos en las proximidades de la excavación. En la [próxima clase](/clases/data-analytics/computacion-cientifica-en-python/interpolacion-y-estimacion-espacial/) estudiaremos la **interpolación** con <strong><font color='darkmagenta'>Scipy</font></strong>, donde una triangulación de ese tipo nos servirá para estimar valores entre datos dispersos. Más adelante, en la clase de elementos finitos, veremos cómo las contribuciones de cada elemento de una malla se incorporan a un sistema lineal disperso.
