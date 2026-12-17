@@ -56,6 +56,26 @@ def clean_document(text: str) -> str:
     return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
 
 
+def section_titles(document: str) -> list[str]:
+    """Títulos de nivel 2 de la entrada, sin los que encabezan un callout."""
+    titles: list[str] = []
+    # Cada bloque ::: abierto se apila; True marca un callout.
+    stack: list[bool] = []
+    for line_i in document.splitlines():
+        fence_i = re.match(r"^\s*(:{3,})\s*(.*)$", line_i)
+        if fence_i:
+            if fence_i.group(2):
+                stack.append("callout" in fence_i.group(2))
+            elif stack:
+                stack.pop()
+            continue
+        heading_i = re.match(r"^## (.+)$", line_i)
+        if heading_i and not any(stack):
+            title_i = re.sub(r"\s*\{[^}]*\}\s*$", "", heading_i.group(1))
+            titles.append(re.sub(r"<[^>]+>", "", title_i).strip())
+    return titles
+
+
 def build_nodes(catalog: dict[str, dict]) -> tuple[list[dict], dict[int, str]]:
     nodes: list[dict] = []
     documents: dict[int, str] = {}
@@ -69,10 +89,7 @@ def build_nodes(catalog: dict[str, dict]) -> tuple[list[dict], dict[int, str]]:
         qmd = ROOT / source
         document = clean_document(qmd.read_text(encoding="utf-8")) if qmd.exists() else ""
         documents[node_id] = document
-        sections = [
-            re.sub(r"<[^>]+>", "", match_i.group(1)).strip()
-            for match_i in re.finditer(r"^## (.+)$", document, flags=re.MULTILINE)
-        ]
+        sections = section_titles(document)
         status = STATUS.search(document)
         nodes.append(
             {
