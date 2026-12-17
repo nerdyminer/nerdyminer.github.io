@@ -206,7 +206,7 @@ export function axisLabel(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude >= 100 ? 0 : magnitude >= 10 ? 1 : 2;
 
-  return value.toLocaleString("es-CL", {
+  return value.toLocaleString("en-US", { useGrouping: false,
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });

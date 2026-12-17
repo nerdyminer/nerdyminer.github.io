@@ -74,9 +74,9 @@ export function sizeColour(fraction: number): string {
   return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
 }
 
-/** Formatea un numero con separador de miles y decimales fijos. */
+/** Formatea un numero con punto decimal, sin separador de miles y con decimales fijos. */
 export function formatNumber(value: number, decimals = 0): string {
-  return value.toLocaleString("es-CL", {
+  return value.toLocaleString("en-US", { useGrouping: false,
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });

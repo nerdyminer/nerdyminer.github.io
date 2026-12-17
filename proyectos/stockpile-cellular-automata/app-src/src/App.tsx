@@ -18,7 +18,6 @@ import { HeightReconciliation } from "./components/HeightReconciliation";
 import { OrthogonalView } from "./components/OrthogonalViews";
 import { Playback } from "./components/Playback";
 import type { WeekOption } from "./components/Playback";
-import { SizeReconciliation } from "./components/SizeReconciliation";
 import { Stockpile3D } from "./components/Stockpile3D";
 import type { FramesIndex, LoadedRange } from "./frames";
 import { clampRange, loadIndex, loadRange } from "./frames";
@@ -188,38 +187,37 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
   const activeApex = range?.apexHeightM[activeFrame];
   const activeInventory = range?.inventoryKt[activeFrame];
 
+  const grid = index.grid;
+  const firstDay = index.days[0]?.date ?? "";
+  const lastDay = index.days[index.days.length - 1]?.date ?? "";
+
   return (
     <div className="app-shell">
-      <header className="command-header">
-        <div className="command-header-inner">
-          <div className="product-lockup">
-            <img className="brand-logo" src="./nerdyminer-icon.svg" alt="NerdyMiner" />
-            <div>
-              <span className="eyebrow">Digital Twin Lab – Edición pública</span>
-              <h1>Modelo de stockpile 3D</h1>
-              <p>Autómata celular 3D – Operación industrial transformada</p>
-            </div>
-          </div>
-          <div className="status-cluster" aria-label="Estado del visor">
-            <span><i className="status-dot" />Sistema disponible</span>
-            <span>15 min / cuadro</span>
-            <span>{index.days.length} días</span>
-          </div>
-        </div>
+      <header className="lab-bar">
+        <a className="lab-back" href="../">← Volver al proyecto</a>
+        <span className="lab-crumb">NerdyMiner<i>/</i>Proyectos<i>/</i>Acopio 3D<i>/</i><b>Laboratorio</b></span>
+        <span className="lab-bar-note">Escenario sintético</span>
       </header>
 
       <main className="studio-main">
-        <section className="intro-band">
-          <div>
-            <span className="eyebrow">Una ventana al interior</span>
-            <h2>Forma, memoria y granulometría en movimiento</h2>
+        <header className="lab-title">
+          <div className="lab-title-copy">
+            <span className="lab-kicker">Laboratorio digital</span>
+            <h1>Autómata celular de un acopio de mineral</h1>
+            <p>
+              Cada cuadro es el estado interno del acopio en un intervalo de {index.frameIntervalMinutes} min.
+              La geometría muestra el llenado; el color, el tamaño medio de partícula. Recorre una detención
+              prolongada, el vaciado de la carga viva y la recuperación posterior.
+            </p>
           </div>
-          <p>
-            El color representa tamaño medio; la geometría, el estado de llenado. Recorre una
-            detención prolongada, el vaciado de la carga viva y la recuperación posterior sin
-            perder la estructura interna que un instrumento superficial no observa.
-          </p>
-        </section>
+          <dl className="lab-facts">
+            <div><dt>Datos</dt><dd>Sintéticos</dd></div>
+            <div><dt>Periodo</dt><dd>{index.days.length} días</dd></div>
+            <div><dt>Paso</dt><dd>{index.frameIntervalMinutes} min</dd></div>
+            <div><dt>Retícula</dt><dd>{grid.nEast} × {grid.nNorth} × {grid.nVertical}</dd></div>
+            <div className="lab-facts-wide"><dt>Ventana disponible</dt><dd>{firstDay} a {lastDay}</dd></div>
+          </dl>
+        </header>
 
         {rangeError ? <p className="range-error">{rangeError}</p> : null}
         {range && range.discardedKt > 0.5 ? (
@@ -230,11 +228,12 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
         ) : null}
 
         <section className="workspace-grid">
-          <div className="visual-workspace">
-            <div className="panel-heading">
-              <div><span className="eyebrow">Vista operacional</span><h2>Estado tridimensional</h2></div>
+          <figure className="visual-workspace lab-fig">
+            <figcaption className="panel-heading">
+              <span className="fig-tag" />
+              <strong>Estado tridimensional</strong>
               <span className="live-time">{activeTimestamp}</span>
-            </div>
+            </figcaption>
             <section className="stage">
               {frame ? (
                 <Stockpile3D index={index} frame={frame} width={1320} height={720}
@@ -251,122 +250,107 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
                 onWeekChange={handleWeek} onFrameChange={setFrameIndex}
                 onTogglePlay={togglePlay} onSpeedChange={setFramesPerSecond} />
             </div>
-          </div>
+          </figure>
 
           <aside className="control-rail">
             <section className="rail-card live-card">
-              <span className="eyebrow">Estado actual</span>
-              <div className="metric-grid">
-                <Metric label="Altura ápice" value={activeApex?.toFixed(1) ?? "—"} unit="m" />
+              <h2 className="rail-title">Lectura del cuadro</h2>
+              <dl className="metric-grid">
+                <Metric label="Altura del ápice" value={activeApex?.toFixed(1) ?? "—"} unit="m" />
                 <Metric label="Inventario" value={activeInventory?.toFixed(1) ?? "—"} unit="kt" />
-                <Metric label="Cuadro" value={frameCount ? `${activeFrame + 1}` : "—"} unit={`/ ${frameCount}`} />
-                <Metric label="Exageración" value={exaggeration.toFixed(1)} unit="×" />
-              </div>
+                <Metric label="Cuadro" value={frameCount ? `${activeFrame + 1}` : "—"} unit={`de ${frameCount}`} />
+                <Metric label="Exageración vertical" value={exaggeration.toFixed(1)} unit="×" />
+              </dl>
             </section>
 
             <section className="rail-card stage-options">
-              <span className="eyebrow">Visualización</span>
-          <label>
-            Exageración vertical
-            <input
-              type="range"
-              min={1}
-              max={2}
-              step={0.2}
-              value={exaggeration}
-              onChange={(event) => setExaggeration(Number(event.target.value))}
-            />
-            <span>{exaggeration.toFixed(1)}×</span>
-          </label>
-
-          <label className="checkbox toggle-row">
-            <input
-              type="checkbox"
-              checked={showFeeders}
-              onChange={(event) => setShowFeeders(event.target.checked)}
-            />
-            Mostrar infraestructura
-          </label>
-
-          <label>
-            Unidad de tamaño
-            <select
-              value={sizeUnit}
-              onChange={(event) => setSizeUnit(event.target.value as SizeUnit)}
-            >
-              {SIZE_UNITS.map((unit) => (
-                <option key={unit.id} value={unit.id}>
-                  {unit.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="legend">
-            <span>fino {formatSize(minSize, sizeUnit)}</span>
-            <div className="legend-ramp">
-              {Array.from({ length: 40 }, (_, position) => (
-                <span
-                  key={position}
-                  style={{ background: sample(colourMap(COLOUR_MAP_ID), position / 39) }}
-                />
-              ))}
-            </div>
-            <span>grueso {formatSize(maxSize, sizeUnit)}</span>
-          </div>
+              <h2 className="rail-title">Visualización</h2>
+              <label>
+                Exageración vertical
+                <input type="range" min={1} max={2} step={0.2} value={exaggeration}
+                  onChange={(event) => setExaggeration(Number(event.target.value))} />
+                <span>{exaggeration.toFixed(1)}×</span>
+              </label>
+              <label className="checkbox toggle-row">
+                <input type="checkbox" checked={showFeeders}
+                  onChange={(event) => setShowFeeders(event.target.checked)} />
+                Mostrar correa y alimentadores
+              </label>
+              <label>
+                Unidad de tamaño
+                <select value={sizeUnit} onChange={(event) => setSizeUnit(event.target.value as SizeUnit)}>
+                  {SIZE_UNITS.map((unit) => (
+                    <option key={unit.id} value={unit.id}>{unit.label}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="legend">
+                <span className="legend-title">Tamaño medio de partícula</span>
+                <div className="legend-ramp">
+                  {Array.from({ length: 40 }, (_, position) => (
+                    <span key={position} style={{ background: sample(colourMap(COLOUR_MAP_ID), position / 39) }} />
+                  ))}
+                </div>
+                <span className="legend-min">Fino {formatSize(minSize, sizeUnit)}</span>
+                <span className="legend-max">Grueso {formatSize(maxSize, sizeUnit)}</span>
+              </div>
             </section>
 
             <section className="rail-card spatial-key">
-              <span className="eyebrow">Lectura espacial</span>
-              <div className="key-row"><i className="key-line conveyor" /><span><strong>Correa de alimentación</strong><small>{index.conveyor?.inclinationDeg ?? 15}° de inclinación – Estructura fija, con descarga {(index.conveyor?.dischargeClearanceM ?? 1.32).toFixed(2)} m sobre la cota de diseño.</small></span></div>
-              <div className="key-row"><i className="key-line feeders-a" /><span><strong>Alimentadores A</strong><small>Puntos de recuperación bajo la pila.</small></span></div>
-              <div className="key-row"><i className="key-line feeders-b" /><span><strong>Alimentadores B</strong><small>Puntos de recuperación bajo la pila.</small></span></div>
-              <p>No comparten cota ni función: la correa deposita desde arriba; los alimentadores extraen desde la base. Por eso no tienen que estar alineados.</p>
+              <h2 className="rail-title">Lectura espacial</h2>
+              <div className="key-row"><i className="key-line conveyor" /><span><strong>Correa de alimentación</strong><small>{index.conveyor?.inclinationDeg ?? 15}° de inclinación. Estructura fija, con descarga {(index.conveyor?.dischargeClearanceM ?? 1.32).toFixed(2)} m sobre la cota de diseño.</small></span></div>
+              <div className="key-row"><i className="key-line feeders-a" /><span><strong>Alimentadores A</strong><small>Puntos de recuperación bajo la pila, línea 1.</small></span></div>
+              <div className="key-row"><i className="key-line feeders-b" /><span><strong>Alimentadores B</strong><small>Puntos de recuperación bajo la pila, línea 2.</small></span></div>
+              <p>La correa deposita desde arriba y los alimentadores extraen desde la base: No comparten cota ni función, por eso no tienen que estar alineados.</p>
             </section>
           </aside>
         </section>
 
         <section className="diagnostic-section">
-          <div className="section-heading"><span className="eyebrow">Tomografía del modelo</span><h2>Tres planos, una misma memoria interna</h2></div>
+          <header className="section-heading">
+            <h2>Cortes del modelo</h2>
+            <p>Tres planos del mismo cuadro. La planta muestra la segregación y los conos de extracción; los cortes verticales, la estratificación que un sensor de superficie no ve.</p>
+          </header>
           <div className="planes">
-            <ViewPanel title="Planta – X–Y" caption="Segregación y conos de extracción">
+            <ViewPanel title="Planta X–Y" caption="Segregación y conos de extracción">
               {frame ? <OrthogonalView index={index} frame={frame} plane="plan" width={520} height={360} showFeeders={showFeeders} colourMapId={COLOUR_MAP_ID} /> : <Placeholder width={520} height={360} loading={loading} />}
             </ViewPanel>
-            <ViewPanel title="Corte X–vertical" caption="Estratificación sobre el eje rotado">
+            <ViewPanel title="Corte X–Z" caption="Estratificación sobre el eje rotado">
               {frame ? <OrthogonalView index={index} frame={frame} plane="sectionEast" width={520} height={360} showFeeders={showFeeders} colourMapId={COLOUR_MAP_ID} /> : <Placeholder width={520} height={360} loading={loading} />}
             </ViewPanel>
-            <ViewPanel title="Corte Y–vertical" caption="Zona viva sobre los alimentadores">
+            <ViewPanel title="Corte Y–Z" caption="Zona viva sobre los alimentadores">
               {frame ? <OrthogonalView index={index} frame={frame} plane="sectionNorth" width={520} height={360} showFeeders={showFeeders} colourMapId={COLOUR_MAP_ID} /> : <Placeholder width={520} height={360} loading={loading} />}
             </ViewPanel>
           </div>
         </section>
 
         {range ? <section className="reconciliation-section">
-          <div className="section-heading"><span className="eyebrow">Modelo contra instrumento</span><h2>Reconciliación operacional</h2></div>
+          <header className="section-heading">
+            <h2>Reconciliación con el sensor de altura</h2>
+            <p>La altura simulada frente a la medida, junto con el balance que el modelo no logra alojar dentro de la grilla.</p>
+          </header>
           <div className="reconciliation-grid">
-          <HeightReconciliation
-            range={range}
-            frameIndex={frameIndex}
-            designHeightM={index.designHeightM ?? null}
-            onFrameChange={setFrameIndex}
-          />
-          <SizeReconciliation range={range} sizeUnit={sizeUnit} />
+            <HeightReconciliation range={range} frameIndex={frameIndex}
+              designHeightM={index.designHeightM ?? null} onFrameChange={setFrameIndex} />
           </div>
           {range.reconciliation === null ? (
             <p className="range-notice">
-              Este export no incluye series de reconciliacion. Regenerar los cuadros con{" "}
+              Este export no incluye series de reconciliación. Regenerar los cuadros con{" "}
               <code>uv run stockpile-frames</code> para obtenerlas.
             </p>
           ) : null}
         </section> : null}
       </main>
-      <footer className="brand-footer"><strong>Digital Twin Lab – Demostración pedagógica</strong><span>{index.days.length} días disponibles</span><span>Escenario sintético – Equipos con nomenclatura ficticia</span></footer>
+      <footer className="brand-footer">
+        <span>NerdyMiner – Proyecto Acopio 3D</span>
+        <span>Demostración pedagógica con datos sintéticos y equipos de nomenclatura ficticia</span>
+      </footer>
     </div>
   );
 }
 
 function Metric({ label, value, unit }: { label: string; value: string; unit: string }): JSX.Element {
-  return <div className="metric"><span>{label}</span><strong>{value}<small>{unit}</small></strong></div>;
+  return <div className="metric"><dt>{label}</dt><dd>{value}<small>{unit}</small></dd></div>;
 }
 
 function ViewPanel({
@@ -381,6 +365,7 @@ function ViewPanel({
   return (
     <figure className="view-panel">
       <figcaption>
+        <span className="fig-tag" />
         <strong>{title}</strong>
         <span>{caption}</span>
       </figcaption>

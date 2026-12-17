@@ -115,7 +115,7 @@ export function Stockpile3D({
 
   /*
    * La rueda solo hace zoom con Ctrl o Cmd pulsado, y en ese caso se cancela el
-   * desplazamiento de la pagina. Sin el modificador la rueda desplaza la pagina
+   * desplazamiento de la página. Sin el modificador la rueda desplaza la pagina
    * con normalidad.
    *
    * El lienzo ocupa mas de mil pixeles de alto: capturar la rueda sin condicion
@@ -191,7 +191,7 @@ export function Stockpile3D({
       </div>
       <p className="viewport-hint">
         Arrastrar para orbitar. Ctrl y rueda, o los botones, para acercar; la rueda sola desplaza
-        la pagina.
+        la página.
       </p>
     </div>
   );

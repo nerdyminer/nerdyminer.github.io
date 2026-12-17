@@ -40,7 +40,7 @@ const COLOUR_UNMODELLED = "#E8B22C";
 interface HeightReconciliationProps {
   range: LoadedRange;
   frameIndex: number;
-  /** Altura de diseno; `null` cuando el export no la declara. */
+  /** Altura de diseño; `null` cuando el export no la declara. */
   designHeightM: number | null;
   onFrameChange: (position: number) => void;
 }
@@ -105,7 +105,7 @@ export function HeightReconciliation({
   return (
     <figure className="reconciliation">
       <figcaption>
-        <strong>Reconciliacion de altura del acopio</strong>
+        <strong>Altura del acopio</strong>
         <span>
           Medición del escenario pedagógico sobre el corredor de extracción contra la huella equivalente del modelo. Sesgo medio{" "}
           {Number.isFinite(meanResidual) ? `${meanResidual >= 0 ? "+" : ""}${formatNumber(meanResidual, 2)} m` : "n/d"}{" "}
@@ -141,7 +141,7 @@ export function HeightReconciliation({
           </g>
         ))}
 
-        {/* Altura de diseno: por sobre ella el acopio simulado deja de ser fisico. */}
+        {/* Altura de diseño: por sobre ella el acopio simulado deja de ser fisico. */}
         {designHeightM === null ? null : (
           <>
             <line
@@ -153,7 +153,7 @@ export function HeightReconciliation({
               strokeDasharray="6 4"
             />
             <text x={WIDTH - margins.right + 4} y={y(designHeightM) + 4} className="axis-text">
-              diseno
+              diseño
             </text>
           </>
         )}
@@ -242,9 +242,9 @@ export function HeightReconciliation({
           Las barras son mineral que el modelo no explica:{" "}
           {formatNumber(totalUnmodelledT / 1000, 1)} kt en este rango.
         </strong>{" "}
-        Las balanzas dicen que entro mas material del que el acopio puede contener. Puede existir
+        Las balanzas dicen que entró más material del que el acopio puede contener. Puede existir
         un flujo omitido o una inconsistencia instrumental: donde hay barra, hay material cuya
-        trayectoria el modelo desconoce y una hipotesis que debe investigarse antes de recalibrar.
+        trayectoria el modelo desconoce y una hipótesis que debe investigarse antes de recalibrar.
       </p>
     </figure>
   );

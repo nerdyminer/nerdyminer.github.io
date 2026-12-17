@@ -135,47 +135,81 @@ def infer_level(path: Path) -> str:
     return "Intermedio"
 
 
-def infer_route(path: Path) -> str:
-    rel = path.relative_to(ROOT).as_posix()
-    if any(key in rel for key in ("numpy", "pandas", "matplotlib", "computacion-cientifica-en-python")):
-        return "Python para analizar datos"
-    if any(key in rel for key in (
-        "estructuras-lineales",
-        "calculo-incertidumbre-y-optimizacion",
-        "tensores-y-variedades",
-    )):
-        return "Matemáticas para modelar"
-    if "clases/machine-learning" in rel or "clustering-para-inferir-rutas-de-acarreo" in rel:
-        return "Machine learning con criterio"
-    if any(key in rel for key in (
+# Cada ruta reúne una colección acotada, de modo que ninguna exija decenas de horas
+# antes de cerrar un recorrido. El orden de las reglas importa: Las más específicas van primero.
+ROUTE_RULES = (
+    ("Arreglos y cómputo vectorizado", ("computacion-vectorizada-y-arreglos-con-numpy",)),
+    ("DataFrames, ETL y calidad de datos", (
+        "manipulacion-de-dataframes",
+        "etl-y-elt-con-pandas",
+        "control-de-calidad-de-datos",
+    )),
+    ("Series y tipos de datos tabulares", ("manipulacion-tabular-y-analisis-con-pandas",)),
+    ("Visualización estática de datos", ("visualizacion-estatica-con-matplotlib-y-seaborn",)),
+    ("Computación científica", ("computacion-cientifica-en-python",)),
+    ("Álgebra lineal y geometría", ("estructuras-lineales", "tensores-y-variedades")),
+    ("Cálculo, probabilidad y optimización", ("calculo-incertidumbre-y-optimizacion",)),
+    ("Grafos e información", ("grafos-e-informacion",)),
+    ("Modelos lineales de aprendizaje", ("aprendizaje-supervisado/modelos-lineales",)),
+    ("Árboles, ensambles y selección de modelos", (
+        "aprendizaje-supervisado/modelos-no-lineales",
+        "seleccion-de-variables-metricas-y-tuning",
+    )),
+    ("Aprendizaje no supervisado", ("aprendizaje-no-supervisado",)),
+    ("Modelamiento aplicado a la operación", (
+        "clustering-para-inferir-rutas-de-acarreo",
+        "jb-jc-modeling",
+    )),
+    ("Optimización y decisiones mineras", (
         "pit-final",
         "modelos-lane-y-vickers",
         "optimizacion-contratos-simulaciones-estocasticas",
-    )):
-        return "Optimización y decisiones mineras"
-    if "grafos-e-informacion" in rel:
-        return "Grafos, información y optimización"
-    if "bayesian-tph-forecasting" in rel:
-        return "Forecasting Bayesiano operacional"
-    if "stockpile-cellular-automata" in rel:
-        return "Digital twin de stockpile"
-    if "jb-jc-modeling" in rel:
-        return "Modelamiento de procesos mineralúrgicos"
+    )),
+    ("Forecasting Bayesiano operacional", ("bayesian-tph-forecasting",)),
+    ("Digital twin de stockpile", ("stockpile-cellular-automata",)),
+)
+
+# Prerrequisito de cada ruta para las lecturas que no son de entrada.
+ROUTE_PREREQUISITES = {
+    "Arreglos y cómputo vectorizado": "Python básico",
+    "Series y tipos de datos tabulares": "Arreglos y cómputo vectorizado",
+    "DataFrames, ETL y calidad de datos": "Series y tipos de datos tabulares",
+    "Visualización estática de datos": "Arreglos y series tabulares",
+    "Computación científica": "Arreglos, datos tabulares y visualización",
+    "Álgebra lineal y geometría": "Fundamentos introductorios del tema",
+    "Cálculo, probabilidad y optimización": "Fundamentos introductorios del tema",
+    "Grafos e información": "Álgebra lineal y probabilidad básica",
+    "Modelos lineales de aprendizaje": "Python, álgebra lineal y probabilidad básica",
+    "Árboles, ensambles y selección de modelos": "Modelos lineales de aprendizaje",
+    "Aprendizaje no supervisado": "Python, álgebra lineal y probabilidad básica",
+    "Modelamiento aplicado a la operación": "Aprendizaje no supervisado y Python intermedio",
+    "Optimización y decisiones mineras": "Fundamentos de optimización",
+    "Forecasting Bayesiano operacional": "Python intermedio y fundamentos de modelamiento",
+    "Digital twin de stockpile": "Python intermedio y fundamentos de modelamiento",
+}
+
+# Rutas cuyas lecturas iniciales no exigen conocimientos previos.
+OPEN_ROUTES = {
+    "Álgebra lineal y geometría",
+    "Cálculo, probabilidad y optimización",
+}
+
+
+def infer_route(path: Path) -> str:
+    rel = path.relative_to(ROOT).as_posix()
+    for route, keys in ROUTE_RULES:
+        if any(key in rel for key in keys):
+            return route
     return "Lecturas aplicadas"
 
 
 def infer_prerequisite(level: str, route: str) -> str:
     if level == "Inicial":
-        if route == "Python para analizar datos":
+        if route in OPEN_ROUTES:
+            return "Ninguno"
+        if route == "Arreglos y cómputo vectorizado":
             return "Python básico"
-        return "Ninguno"
-    if route == "Machine learning con criterio":
-        return "Python, álgebra lineal y probabilidad básica"
-    if route in {"Forecasting Bayesiano operacional", "Digital twin de stockpile"}:
-        return "Python intermedio y fundamentos de modelamiento"
-    if level == "Avanzado":
-        return "Fundamentos matemáticos del área"
-    return "Fundamentos introductorios del tema"
+    return ROUTE_PREREQUISITES.get(route, "Fundamentos introductorios del tema")
 
 
 def infer_sequence(path: Path, meta: dict[str, str], route: str) -> int:
@@ -183,29 +217,15 @@ def infer_sequence(path: Path, meta: dict[str, str], route: str) -> int:
     offset_match = re.match(r"\d+", meta.get("number-offset", ""))
     offset = int(offset_match.group()) if offset_match else 50
 
-    if route == "Python para analizar datos":
-        if "computacion-cientifica-en-python" in rel:
-            return 300 + offset
-        if "numpy" in rel:
-            return offset
-        if "matplotlib" in rel:
-            return 200 + offset
-        return 100 + offset
-    if route == "Matemáticas para modelar":
-        if "estructuras-lineales" in rel:
-            return offset
-        if "calculo-incertidumbre-y-optimizacion" in rel:
-            return 100 + offset
-        return 200 + offset
-    if route == "Machine learning con criterio":
-        # Los artículos aplicados cierran la ruta, después de las clases.
-        if rel.startswith("articulos/"):
-            return 300 + offset
-        if "modelos-lineales" in rel:
-            return offset
-        if "modelos-no-lineales" in rel:
-            return 100 + offset
-        return 200 + offset
+    if route == "Álgebra lineal y geometría":
+        return 100 + offset if "tensores-y-variedades" in rel else offset
+    if route == "Árboles, ensambles y selección de modelos":
+        return 100 + offset if "seleccion-de-variables" in rel else offset
+    if route == "Aprendizaje no supervisado":
+        # El clustering cierra la ruta, después de la reducción de dimensionalidad.
+        return 100 + offset if "modelos-de-clustering" in rel else offset
+    if route == "Modelamiento aplicado a la operación":
+        return 1 if "clustering-para-inferir-rutas-de-acarreo" in rel else 2
     if route == "Optimización y decisiones mineras":
         if "pit-final/index" in rel:
             return 1
@@ -289,11 +309,17 @@ def item_for(path: Path) -> dict[str, object] | None:
     else:
         url = f"/{rel_parent}/{path.stem}.html"
 
+    # El número de la entrada dentro de su sección (su `number-offset`) lo usa
+    # el rótulo "Clase N" o "Apunte N" sobre el título de la página.
+    offset_match = re.match(r"\d+", meta.get("number-offset", ""))
+    number = int(offset_match.group()) if offset_match else None
+
     return {
         "source": path.relative_to(ROOT).as_posix(),
         "url": url,
         "title": title,
         "kind": infer_kind(path),
+        "number": number,
         "level": level,
         "estimatedMinutes": minutes,
         "estimatedTime": format_duration(minutes),

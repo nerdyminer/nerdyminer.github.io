@@ -43,7 +43,6 @@ FILES = [
     ),
     ("Visor", "app-src/src/components/OrthogonalViews.tsx", "Planta y cortes verticales."),
     ("Visor", "app-src/src/components/HeightReconciliation.tsx", "Altura y balance no modelado."),
-    ("Visor", "app-src/src/components/SizeReconciliation.tsx", "PSD medida y P80 simulado."),
 ]
 
 

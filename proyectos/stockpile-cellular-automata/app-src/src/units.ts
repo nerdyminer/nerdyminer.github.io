@@ -51,7 +51,7 @@ export function formatSize(inches: number, unit: SizeUnit, decimals?: number): s
 
   const value = toUnit(inches, unit);
   const places = decimals ?? (Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2);
-  const text = value.toLocaleString("es-CL", {
+  const text = value.toLocaleString("en-US", { useGrouping: false,
     minimumFractionDigits: places,
     maximumFractionDigits: places,
   });
@@ -68,8 +68,8 @@ export function formatSize(inches: number, unit: SizeUnit, decimals?: number): s
  */
 export function formatTick(value: number): string {
   if (value >= 1) {
-    return value.toLocaleString("es-CL", { maximumFractionDigits: 0 });
+    return value.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 0 });
   }
 
-  return value.toLocaleString("es-CL", { maximumFractionDigits: 2 });
+  return value.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 });
 }

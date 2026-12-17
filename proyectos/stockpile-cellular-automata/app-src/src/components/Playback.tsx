@@ -229,10 +229,10 @@ export function Playback({
 
       {spanDays >= HEAVY_RANGE_DAYS ? (
         <p className="playback-warning">
-          {spanDays} dias son unos {Math.round(spanDays * MEGABYTES_PER_DAY)} MB de cuadros que el
-          navegador mantiene en memoria durante la animacion. La descarga puede tardar.
+          {spanDays} días son unos {Math.round(spanDays * MEGABYTES_PER_DAY)} MB de cuadros que el
+          navegador mantiene en memoria durante la animación. La descarga puede tardar.
           {toDay === latestAllowed && latestAllowed < days[days.length - 1]!
-            ? ` El maximo es ${MAXIMUM_RANGE_DAYS} dias: para avanzar en el tiempo, mover el dia inicial.`
+            ? ` El máximo es ${MAXIMUM_RANGE_DAYS} días: Para avanzar en el tiempo, mueve el día inicial.`
             : ""}
         </p>
       ) : null}
