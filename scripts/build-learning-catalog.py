@@ -156,6 +156,7 @@ ROUTE_RULES = (
         "seleccion-de-variables-metricas-y-tuning",
     )),
     ("Aprendizaje no supervisado", ("aprendizaje-no-supervisado",)),
+    ("Puesta en producción de modelos", ("orquestacion-despliegue-y-monitoreo",)),
     ("Modelamiento aplicado a la operación", (
         "clustering-para-inferir-rutas-de-acarreo",
         "jb-jc-modeling",
@@ -182,6 +183,7 @@ ROUTE_PREREQUISITES = {
     "Modelos lineales de aprendizaje": "Python, álgebra lineal y probabilidad básica",
     "Árboles, ensambles y selección de modelos": "Modelos lineales de aprendizaje",
     "Aprendizaje no supervisado": "Python, álgebra lineal y probabilidad básica",
+    "Puesta en producción de modelos": "Modelos lineales de aprendizaje y Python intermedio",
     "Modelamiento aplicado a la operación": "Aprendizaje no supervisado y Python intermedio",
     "Optimización y decisiones mineras": "Fundamentos de optimización",
     "Forecasting Bayesiano operacional": "Python intermedio y fundamentos de modelamiento",

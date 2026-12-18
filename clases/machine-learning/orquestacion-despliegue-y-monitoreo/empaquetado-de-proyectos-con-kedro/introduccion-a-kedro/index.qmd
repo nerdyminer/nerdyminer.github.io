@@ -1,0 +1,1204 @@
+---
+title: "Una introducción a Kedro"
+subtitle: "Del notebook al proyecto: Scripts, configuración, nodos, pipelines y la estructura de un proyecto reproducible"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+resources:
+  - datasets/pillars_data.csv
+  - pillar-collapse.zip
+  - codigo/index.html
+  - kedro-viz/**
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Un notebook es una herramienta maravillosa para explorar, pero un pésimo contenedor para una solución que otra persona debe ejecutar, revisar y mantener. En esta clase recorreremos el camino que va desde el notebook hasta un proyecto ordenado: Separaremos el código en scripts y funciones, sacaremos de él todo lo que cambia (rutas, parámetros, credenciales) hacia archivos de configuración en YAML y, finalmente, conoceremos <strong><font color='darkmagenta'>Kedro</font></strong>, un framework que organiza ese proyecto mediante nodos, pipelines, un catálogo de datos y una estructura de carpetas estándar. Cerraremos empaquetando un clasificador de daño en pilares de una mina subterránea, ejecutándolo con un solo comando y visualizando su flujo con <strong><font color='darkmagenta'>Kedro-Viz</font></strong>.
+:::
+
+::: {.class-keywords}
+[Notebooks]{.class-keyword}
+[Scripts]{.class-keyword}
+[YAML]{.class-keyword}
+[Configuración]{.class-keyword}
+[Nodos]{.class-keyword}
+[Pipelines]{.class-keyword}
+[Catálogo de datos]{.class-keyword}
+[Kedro-Viz]{.class-keyword}
+[Ingeniería de software]{.class-keyword}
+:::
+
+Hasta ahora, todas las clases del blog han vivido en un formato muy particular: Celdas de código intercaladas con texto, ejecutadas de arriba hacia abajo, donde cada resultado aparece justo debajo de la instrucción que lo produjo. Es el formato ideal para aprender, porque nos permite detenernos, inspeccionar un objeto y seguir. Pero cuando un modelo deja de ser un ejercicio y pasa a ser algo que una operación usa para tomar decisiones (por ejemplo, para priorizar la fortificación de los pilares de un nivel de producción), ese mismo formato empieza a jugar en contra.
+
+Esta es la primera clase del blog dedicada a prácticas de ingeniería de software, y quiero partir con una confesión. Mi primer trabajo serio en aprendizaje automático, del que se usa en una faena y no sólo en una presentación, fue junto a QuantumBlack (QB), el equipo de inteligencia artificial de McKinsey donde nació <strong><font color='darkmagenta'>Kedro</font></strong>. Llegué con mis notebooks, mis celdas ejecutadas en desorden y mis rutas a carpetas de mi escritorio, y tuve que aprender <strong><font color='darkmagenta'>Kedro</font></strong> a la fuerza y en tiempo récord, porque el proyecto no esperaba a nadie. Fue horrible: Durante semanas sentí que el framework me ponía trabas para hacer cosas que en un notebook me tomaban dos líneas. Pero esas trabas resultaron ser mi introducción a las buenas prácticas de ingeniería de software, y hoy no podría estar más agradecido. Casi todo lo que sé sobre cómo ordenar un proyecto de datos lo aprendí ahí.
+
+::: {.callout-warning}
+## Una advertencia honesta
+
+Soy ingeniero de minas, no ingeniero de software. Lo que sigue no es la visión de alguien formado en arquitectura de software, sino el resultado de aprender a patadas, equivocándome mucho, en proyectos reales que terminaron funcionando y creando valor en operación. Por eso esta clase pondrá el acento en el *por qué* de cada práctica, desde la mirada de quien viene del análisis de datos y no del desarrollo, más que en la ortodoxia de la disciplina. Quien venga de la ingeniería de software probablemente encontrará simplificaciones. Están ahí a propósito.
+:::
+
+Antes de comenzar, preparemos las herramientas que usaremos a lo largo de la clase. Importaremos algunos módulos de la librería estándar de Python que nos permitirán manipular archivos y ejecutar comandos, además de nuestras librerías habituales:
+
+```{python}
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+import yaml
+```
+
+Los módulos `subprocess`, `tempfile`, `shutil` y `pathlib` son parte de la librería estándar: Sirven, respectivamente, para ejecutar programas externos (por ejemplo, el comando `kedro`), crear carpetas temporales, copiar archivos y manipular rutas de manera independiente del sistema operativo. El módulo `tomllib` lee archivos TOML, y `yaml` (de la librería <strong><font color='darkmagenta'>PyYAML</font></strong>) lee archivos YAML. Ambos formatos los presentaremos en detalle más adelante. Fijemos ahora la configuración de nuestras figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Finalmente, a lo largo de la clase crearemos proyectos, scripts y archivos de configuración. Para no ensuciar la carpeta de esta entrada, trabajaremos en una carpeta temporal que borraremos al final:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="kedro-clase-")).resolve()
+```
+
+## Los notebooks son eso: Notebooks
+
+Un **notebook** (por ejemplo, un archivo `.ipynb` de <strong><font color="dodgerblue">Jupyter</font></strong>) es un documento compuesto por celdas. Cada celda contiene texto o código, y las celdas de código se ejecutan en un **kernel**: Un proceso de Python que permanece vivo mientras trabajamos y que recuerda todas las variables que hemos creado. El nombre es literal: Un notebook es un cuaderno de laboratorio. Sirve para tomar notas mientras exploramos, probar ideas, graficar y conversar con los datos, y en esa tarea es difícil encontrarle un reemplazo.
+
+El problema aparece cuando confundimos el cuaderno de laboratorio con el informe final, o peor, con la planta piloto. Veamos por qué, usando un caso concreto. Consideremos el archivo <strong><font color="forestgreen">`pillars_data.csv`</font></strong>, que describe los 923 pilares de un nivel de producción de una mina explotada por hundimiento. Lo usaremos durante toda la clase y lo presentaremos con calma más adelante. Por ahora, basta saber que cada fila es un pilar y que la columna `pillar_area` es el área de su sección transversal, en m²:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pillars_data.csv" download="pillars_data.csv">Descargar pillars_data.csv</a>
+</div>
+
+Carguemos el archivo como lo haríamos en cualquier notebook:
+
+```{python}
+# Cargamos la tabla de pilares.
+pillars = pd.read_csv(
+    filepath_or_buffer="datasets/pillars_data.csv",
+    index_col="id_pilar",
+)
+
+# Revisamos el área media de los pilares, en m².
+print(f"Área media: {pillars['pillar_area'].mean():.6g} m²")
+```
+
+### El estado oculto
+
+Supongamos ahora que, para un informe, queremos expresar el área en hectáreas, y escribimos una celda que convierte la columna en su lugar:
+
+```{python}
+# Convertimos el área de m² a hectáreas.
+pillars["pillar_area"] = pillars["pillar_area"] / 10000
+print(f"Área media: {pillars['pillar_area'].mean():.6g} ha")
+```
+
+El resultado es correcto: Un pilar promedio mide unas 0.032 hectáreas. Ahora bien, en un notebook nada impide volver a ejecutar esa misma celda. Basta un clic distraído, o un "Ejecutar todo desde aquí" después de corregir una celda anterior. Simulemos ese segundo clic:
+
+```{python}
+# Volvemos a ejecutar exactamente la misma celda.
+pillars["pillar_area"] = pillars["pillar_area"] / 10000
+print(f"Área media: {pillars['pillar_area'].mean():.6g} ha")
+```
+
+El código es idéntico, pero el resultado ahora es 10000 veces menor. Ningún error, ninguna advertencia: Sólo un número equivocado que puede terminar en un gráfico o en una tabla de un informe. Esto es el **estado oculto** del kernel. El resultado de una celda no depende sólo de su código, sino de la historia completa de ejecuciones que la precedieron, y esa historia no queda escrita en ninguna parte. Los números de ejecución que aparecen junto a cada celda (`[12]`, `[7]`, `[15]`) son la única pista, y casi nadie los mira.
+
+La consecuencia práctica es que un notebook puede contener resultados que el propio notebook ya no es capaz de reproducir. Si un colega lo abre y ejecuta todas las celdas en orden, obtendrá otros números, o un error a mitad de camino porque una variable se creó en una celda que después borramos.
+
+### Lo que un notebook mezcla
+
+El estado oculto es el problema más famoso, pero no el único. Un notebook típico de un proyecto real mezcla en el mismo archivo cosas de naturaleza muy distinta:
+
+- **Lógica:** Las transformaciones y el modelo, que son lo que de verdad queremos conservar.
+- **Configuración:** Rutas de archivos, nombres de columnas, umbrales e hiperparámetros, escritos directamente en el código.
+- **Datos y resultados:** Las salidas de cada celda, incluidas tablas, figuras y a veces datos sensibles, quedan guardadas dentro del archivo.
+- **Exploración descartada:** Celdas de prueba que ya no se usan, pero que nadie se atreve a borrar.
+
+Esa mezcla tiene un costo cuando queremos versionar el trabajo con <strong><font color="dodgerblue">Git</font></strong>, el sistema de control de versiones que registra cada cambio de un proyecto. Un archivo `.ipynb` no es código: Es un documento JSON (un formato de texto para estructuras anidadas de diccionarios y listas) que guarda cada celda junto a sus salidas y a su número de ejecución. Construyamos a mano una celda mínima, tal como la guarda <strong><font color="dodgerblue">Jupyter</font></strong>, para ver qué significa esto:
+
+```{python}
+# Representamos una celda de código tal como se guarda en un archivo .ipynb.
+notebook_cell = {
+    "cell_type": "code",
+    "execution_count": 15,
+    "metadata": {},
+    "source": ["pillars[\"pillar_area\"].mean()"],
+    "outputs": [
+        {
+            "output_type": "execute_result",
+            "execution_count": 15,
+            "data": {"text/plain": ["0.0323"]},
+            "metadata": {},
+        }
+    ],
+}
+
+# Mostramos el texto que quedaría escrito en el archivo.
+print(json.dumps(notebook_cell, indent=2))
+```
+
+Una línea de código ocupa veinte líneas de archivo. Si volvemos a ejecutar la celda sin cambiar nada, cambian el número de ejecución y quizás la salida, y <strong><font color="dodgerblue">Git</font></strong> registrará una modificación aunque la lógica sea la misma. Revisar los cambios de un colega en un notebook (lo que en ingeniería de software se llama una *revisión de código*) se vuelve casi imposible: Hay que buscar la línea que importa entre metadatos, salidas e imágenes codificadas como texto.
+
+A esto se suman otros dos problemas. El primero es que el código de un notebook es difícil de **probar**: Para verificar que una transformación hace lo que debe, necesitamos poder llamarla de forma aislada con datos controlados, y eso exige que viva en una función, no repartida en tres celdas que dependen de variables globales. El segundo es que es difícil de **reutilizar y programar**: Un proceso que debe correr todos los días a las seis de la mañana no puede depender de que alguien abra un navegador y presione "Ejecutar todo".
+
+::: {.callout-note}
+## La ironía de esta clase
+
+Notemos la ironía: Estamos explicando por qué los notebooks no sirven como producto final... en un notebook. No es una contradicción. Esta página es exactamente lo que un notebook hace bien: Un documento narrativo para aprender y explorar. Lo que no haremos es dejar la solución dentro de él. Al final de la clase, el clasificador vivirá en un proyecto de verdad, con sus scripts y su configuración, y el notebook sólo lo ejecutará y nos mostrará los resultados. Ese reparto de responsabilidades es, precisamente, la lección.
+:::
+
+Nada de esto significa abandonar los notebooks. Significa usarlos para lo que son: Explorar, prototipar y comunicar. Cuando una idea madura y alguien más va a depender de ella, la movemos a un formato que no tenga estado oculto, que separe la lógica de la configuración y que se pueda versionar, probar y ejecutar sin intervención humana. Ese formato empieza con algo muy simple: Un script.
+
+## Del notebook al proyecto
+
+Antes de llegar a <strong><font color='darkmagenta'>Kedro</font></strong>, necesitamos tres piezas que el framework da por sabidas: Qué es un script, cómo se organiza el código en módulos y paquetes, y por qué la configuración debe vivir fuera del código. Vamos por partes.
+
+### Scripts
+
+Un **script** es un archivo de texto con extensión `.py` que contiene código de Python y que se ejecuta completo, de la primera a la última línea, en un proceso nuevo cada vez. Se lanza desde una terminal con un comando del tipo `python archivo.py`. Esa diferencia con el notebook es la que nos interesa: Cada ejecución parte de cero, sin variables heredadas de ejecuciones anteriores. Si el script funciona una vez, funcionará igual la siguiente, siempre que los datos y la configuración sean los mismos. El estado oculto desaparece por construcción.
+
+Escribamos un script que calcule, para una columna de la tabla de pilares, su valor medio según la condición de daño del pilar. El script tendrá una función que hace el cálculo y un bloque final que lee la configuración, carga los datos y llama a la función:
+
+```{python}
+# Escribimos el contenido del script como texto.
+script_source = '''"""Resume una columna de la tabla de pilares según su condición de daño."""
+
+import sys
+
+import pandas as pd
+import yaml
+
+
+def summarize_by_damage(pillars, column):
+    """Calcula el número de pilares y la media de una columna por condición de daño."""
+    return (
+        pillars
+        .groupby("collapse_flag")[column]
+        .agg(["count", "mean"])
+        .round(2)
+    )
+
+
+if __name__ == "__main__":
+    # Leemos la configuración desde el archivo indicado en la línea de comandos.
+    with open(sys.argv[1], encoding="utf-8") as config_file:
+        config = yaml.safe_load(config_file)
+
+    # Cargamos los datos y mostramos el resumen.
+    pillars = pd.read_csv(config["input_path"])
+    print(f"Columna resumida: {config['column']}")
+    print(summarize_by_damage(pillars, config["column"]))
+'''
+
+# Guardamos el script en la carpeta de trabajo y copiamos allí los datos.
+(WORK_DIR / "pillar_summary.py").write_text(script_source, encoding="utf-8")
+shutil.copy("datasets/pillars_data.csv", WORK_DIR / "pillars_data.csv")
+
+# Revisamos el contenido de la carpeta de trabajo.
+sorted(path_i.name for path_i in WORK_DIR.iterdir())
+```
+
+El script tiene dos ideas que conviene detenernos a mirar. La primera es la función `summarize_by_damage()`: Toda la lógica está encapsulada en ella, recibe sus datos como argumentos y retorna un resultado, sin leer ni escribir nada por su cuenta. La segunda es la línea `if __name__ == "__main__":`. Cuando Python ejecuta un archivo directamente, le asigna a la variable especial `__name__` el valor `"__main__"`. Cuando el mismo archivo se **importa** desde otro programa (con `import pillar_summary`), `__name__` toma el nombre del archivo. Por lo tanto, ese bloque sólo corre cuando lanzamos el script, y no cuando otro programa quiere reutilizar la función `summarize_by_damage()`. Es la frontera entre la lógica reutilizable y la ejecución.
+
+Notemos también que el script no sabe qué archivo leer ni qué columna resumir: Lo lee de un archivo de configuración, cuya ruta recibe en la línea de comandos a través de la lista `sys.argv` (que contiene el nombre del script seguido de los argumentos que escribimos después de él). Hablaremos de ese archivo de configuración enseguida. Por ahora, escribamos uno:
+
+```{python}
+# Escribimos un archivo de configuración para el script.
+seismic_config_path = WORK_DIR / "summary_seismic.yml"
+seismic_config_path.write_text(
+    "input_path: pillars_data.csv\ncolumn: seismic_density\n",
+    encoding="utf-8",
+)
+
+# Mostramos el archivo tal como quedó escrito.
+print(seismic_config_path.read_text(encoding="utf-8"))
+```
+
+Ahora ejecutamos el script exactamente como lo haríamos desde una terminal, con `python pillar_summary.py summary_seismic.yml`. Desde el notebook, lo hacemos con la función `subprocess.run()`, que lanza un programa externo y captura lo que imprime. Usamos `sys.executable`, que es la ruta del intérprete de Python que ejecuta este notebook, para asegurarnos de usar el mismo entorno:
+
+```{python}
+# Ejecutamos el script como un proceso nuevo, igual que desde una terminal.
+completed = subprocess.run(
+    [sys.executable, "pillar_summary.py", "summary_seismic.yml"],
+    cwd=WORK_DIR,
+    capture_output=True,
+    text=True,
+)
+print(completed.stdout)
+```
+
+El resumen muestra 579 pilares sanos y 344 dañados, con densidades medias de energía sísmica prácticamente iguales (35.27 y 35.21 kJ/m²): Por sí sola, esta variable no distingue a los pilares dañados de los sanos en este nivel. Pero lo importante aquí es otra cosa: Si queremos resumir otra columna, por ejemplo la resistencia a la tracción del macizo rocoso, no tocamos el script. Escribimos otra configuración y lo volvemos a lanzar:
+
+```{python}
+# Escribimos una segunda configuración, sin modificar el script.
+(WORK_DIR / "summary_traction.yml").write_text(
+    "input_path: pillars_data.csv\ncolumn: traction_resist\n",
+    encoding="utf-8",
+)
+
+# Ejecutamos el mismo script con la nueva configuración.
+completed = subprocess.run(
+    [sys.executable, "pillar_summary.py", "summary_traction.yml"],
+    cwd=WORK_DIR,
+    capture_output=True,
+    text=True,
+)
+print(completed.stdout)
+```
+
+Esta vez sí aparece una diferencia: El macizo rocoso de los pilares dañados tiene, en promedio, una resistencia a la tracción de 0.21 MPa, contra 0.26 MPa en los sanos. Y la obtuvimos sin editar una sola línea del script. El mismo código produjo un análisis distinto porque cambió su configuración, no su lógica. Esa separación parece un detalle, pero es la idea más importante de la clase.
+
+### Módulos y paquetes
+
+A medida que un proyecto crece, un solo script se vuelve inmanejable. Python ofrece dos niveles de organización. Un **módulo** es simplemente un archivo `.py` cuyas funciones podemos importar desde otro archivo: El script anterior ya es un módulo, y gracias al bloque `if __name__ == "__main__":` podríamos importar su función sin ejecutar la lectura de datos. Un **paquete** es una carpeta que agrupa varios módulos y que contiene un archivo `__init__.py`, el cual le indica a Python que esa carpeta se puede importar como una unidad. Por ejemplo, con la estructura siguiente:
+
+```text
+pillar_tools/
+├── __init__.py
+├── cleaning.py
+└── features.py
+```
+
+podemos escribir `from pillar_tools.features import create_features` desde cualquier otro programa. Además, un paquete se puede **instalar** en un entorno de Python (con `pip install`), de modo que sus funciones queden disponibles en cualquier carpeta, igual que <strong><font color='darkmagenta'>Pandas</font></strong> o <strong><font color='darkmagenta'>Scikit-Learn</font></strong>. Para eso, el paquete necesita un archivo que describa su nombre, su versión y sus dependencias: El `pyproject.toml`, que veremos más adelante. Un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> es, en el fondo, un paquete de Python con una estructura y unas convenciones acordadas de antemano.
+
+### La configuración vive fuera del código
+
+En el ejemplo del script, la ruta del archivo y el nombre de la columna no estaban escritos en el código, sino en un archivo aparte. Esa práctica tiene un nombre informal muy usado: Evitar el *hardcoding*, es decir, evitar escribir directamente en el código valores que pueden cambiar. Las razones son muy concretas en un proyecto de datos:
+
+- **Los valores cambian más seguido que la lógica:** El umbral de probabilidad a partir del cual un pilar se fortifica, la fecha de corte de un conjunto de entrenamiento o la ruta de la carpeta compartida de la faena cambian semana a semana. La forma de entrenar el modelo, mucho menos.
+- **Distintas personas necesitan valores distintos:** Mi ruta a los datos no es la misma que la de mi colega, ni la del servidor donde el proceso corre de noche. Si la ruta está en el código, cada persona tiene que editarlo, y tarde o temprano alguien sube a <strong><font color="dodgerblue">Git</font></strong> su versión personal.
+- **Hay valores que nunca deben quedar en el código:** Contraseñas, tokens de acceso o cadenas de conexión a una base de datos. Si están en el código, terminan en el historial de versiones, que es prácticamente imposible de limpiar.
+- **La configuración documenta el experimento:** Un archivo con todos los parámetros de un entrenamiento es un registro legible de qué se hizo, que cualquiera puede revisar sin leer el código.
+
+La respuesta es guardar esos valores en archivos de configuración de texto, legibles por personas y por programas. Los dos formatos que encontraremos en todo proyecto de Python moderno son YAML y TOML.
+
+### Un curso rápido de YAML
+
+**YAML** (acrónimo recursivo de *YAML Ain't Markup Language*) es un formato de texto para escribir datos estructurados de forma legible. Su gracia es que se parece mucho a como escribiríamos una lista de parámetros en una libreta. Tiene apenas tres construcciones:
+
+- **Pares clave-valor:** Una clave, dos puntos, un espacio y el valor, como `test_size: 0.2`. Equivalen a las entradas de un diccionario de Python.
+- **Listas:** Elementos precedidos por un guion y un espacio, uno por línea.
+- **Anidamiento:** Un bloque indentado bajo una clave pertenece a esa clave. La indentación se hace siempre con espacios (habitualmente dos), nunca con tabulaciones.
+
+Además, todo lo que sigue a un `#` es un comentario. Escribamos una configuración plausible para un modelo de daño en pilares:
+
+```{python}
+# Escribimos una configuración en YAML como un texto.
+model_config_text = """
+# Opciones del modelo de daño en pilares.
+target: collapse_flag
+test_size: 0.2
+random_state: 42
+stratify: true
+
+# Características que entran al modelo.
+features:
+  - pillar_area
+  - traction_resist
+  - seismic_density
+
+# Hiperparámetros del clasificador.
+classifier:
+  C: 1.0
+  max_iter: 1000
+"""
+```
+
+Para leerla desde Python usamos la función `yaml.safe_load()`, que convierte el texto en objetos de Python: Los pares clave-valor en diccionarios, las listas en listas y los valores en números, textos o Booleanos según su forma. El prefijo `safe` indica que sólo construye objetos básicos, y nunca ejecuta código escondido en el archivo, por lo que es la función que siempre debemos usar:
+
+```{python}
+# Convertimos el texto YAML en un diccionario de Python.
+model_config = yaml.safe_load(model_config_text)
+model_config
+```
+
+Obtuvimos un diccionario anidado. Ojo con los tipos: `0.2` se leyó como `float`, `42` como `int`, `true` como el Booleano `True`, la lista de características como una `list` y el bloque `classifier` como otro diccionario. Desde el código, cada parámetro se recupera como cualquier entrada de un diccionario:
+
+```{python}
+# Recuperamos algunos parámetros de la configuración.
+print(model_config["test_size"], type(model_config["test_size"]))
+print(model_config["features"])
+print(model_config["classifier"]["max_iter"])
+```
+
+::: {.callout-warning}
+## Los tipos implícitos de YAML
+
+YAML infiere el tipo de cada valor a partir de su forma, y algunas reglas sorprenden. Con <strong><font color='darkmagenta'>PyYAML</font></strong>, la palabra `no` se lee como el Booleano `False` (y `yes` como `True`), lo que es un problema si queremos guardar, por ejemplo, el código de un país o una respuesta literal. Del mismo modo, `1e3` se lee como texto y no como el número 1000, porque la especificación exige un punto decimal (`1.0e+3`). Veámoslo:
+
+```{python}
+# Revisamos cómo se leen algunos valores ambiguos.
+yaml.safe_load("answer: no\nquoted_answer: 'no'\nshort: 1e3\nlong: 1.0e+3")
+```
+
+La regla práctica es simple: Cuando un valor deba ser texto, lo escribimos entre comillas, y cuando deba ser un número en notación científica, incluimos el punto decimal.
+:::
+
+### Un curso aún más rápido de TOML
+
+**TOML** (*Tom's Obvious Minimal Language*) cumple el mismo papel que YAML, con una sintaxis algo distinta: Las claves se asignan con `=`, los textos van siempre entre comillas y los bloques se abren con un encabezado entre corchetes, como `[project]`. Python lo eligió como formato estándar para describir paquetes en el archivo `pyproject.toml`, y desde la versión 3.11 lo lee con el módulo `tomllib` de la librería estándar. Leamos un fragmento similar al que veremos en el proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>:
+
+```{python}
+# Escribimos un fragmento de pyproject.toml.
+pyproject_text = """
+[project]
+name = "pillar_collapse"
+requires-python = ">=3.11"
+dependencies = ["kedro~=1.9.0", "scikit-learn>=1.5"]
+
+[tool.kedro]
+package_name = "pillar_collapse"
+project_name = "Pillar Collapse"
+"""
+
+# Convertimos el texto TOML en un diccionario de Python.
+tomllib.loads(pyproject_text)
+```
+
+Notemos que el encabezado `[tool.kedro]` produjo un diccionario anidado: La clave `tool` contiene la clave `kedro`. Es la convención de Python para que cada herramienta (<strong><font color='darkmagenta'>Kedro</font></strong>, <strong><font color='darkmagenta'>Pytest</font></strong>, <strong><font color='darkmagenta'>Ruff</font></strong>) guarde su propia configuración dentro del mismo archivo. En la práctica, usaremos TOML para describir el paquete y YAML para todo lo demás: Datos, parámetros y credenciales.
+
+## ¿Por qué empaquetar soluciones de ciencia de datos?
+
+Con scripts, paquetes y archivos de configuración ya tenemos todos los ingredientes de un proyecto ordenado. Entonces, ¿para qué necesitamos un framework? Porque cada equipo, si se deja a su suerte, resuelve las mismas preguntas de manera distinta: Dónde van los datos crudos y dónde los procesados, cómo se llaman los archivos de configuración, cómo se pasa un resultado de una etapa a la siguiente, cómo se ejecuta sólo una parte del flujo, cómo se separan los parámetros de desarrollo de los de producción. Cada una de esas decisiones es razonable por separado, pero un equipo que las reinventa en cada proyecto produce proyectos que sólo entienden sus autores.
+
+Un **framework de empaquetado** (o *framework de proyecto*) para ciencia de datos es un conjunto de convenciones y herramientas que responde esas preguntas de antemano. Ofrece una plantilla de carpetas, una manera estándar de declarar los datos y los parámetros, y un mecanismo para conectar las etapas del análisis en un flujo que se ejecuta con un solo comando. La ganancia no es técnica, sino social: Cualquier persona que conozca el framework puede abrir un proyecto ajeno y saber dónde buscar cada cosa.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> es uno de esos frameworks. Nació en QuantumBlack para estandarizar los proyectos de sus equipos, se liberó como código abierto en 2019 y hoy es un proyecto de la LF AI & Data Foundation, que aloja proyectos abiertos de inteligencia artificial y datos. Su nombre viene de la palabra griega κέντρο, que significa "centro" o "núcleo". Su propuesta descansa en cuatro ideas:
+
+- **Nodos:** Cada etapa del análisis es una función pura de Python, que recibe datos y retorna datos.
+- **Pipelines:** Los nodos se conectan por los nombres de sus entradas y salidas, y <strong><font color='darkmagenta'>Kedro</font></strong> deduce el orden de ejecución.
+- **Catálogo de datos:** Un archivo YAML declara dónde vive cada conjunto de datos y en qué formato, de modo que los nodos nunca leen ni escriben archivos por su cuenta.
+- **Configuración por ambientes:** Parámetros y credenciales viven en archivos YAML separados del código, con valores compartidos y valores personales.
+
+Ahora bien, <strong><font color='darkmagenta'>Kedro</font></strong> no es la única herramienta del ecosistema, ni la mejor en términos absolutos. Algunas alternativas resuelven partes del mismo problema, y conviene conocerlas para elegir con criterio:
+
+- <strong><font color='darkmagenta'>Cookiecutter Data Science</font></strong>: Una plantilla de carpetas para proyectos de ciencia de datos, sin un motor de ejecución. Ordena, pero no impone cómo se conectan las etapas.
+- <strong><font color='darkmagenta'>DVC</font></strong>: Versiona datos y modelos junto al código en <strong><font color="dodgerblue">Git</font></strong>, y permite declarar las etapas de un flujo en un archivo YAML. Su fuerte es la trazabilidad de los datos.
+- <strong><font color='darkmagenta'>Hydra</font></strong>: Una librería para componer configuraciones jerárquicas y lanzar barridos de parámetros. Resuelve muy bien la configuración, y nada más.
+- <strong><font color='darkmagenta'>Metaflow</font></strong> y <strong><font color='darkmagenta'>ZenML</font></strong>: Frameworks que, además de organizar el flujo, lo conectan con infraestructura de cómputo en la nube y con el seguimiento de experimentos.
+
+Una distinción importante: Los **orquestadores**, como <strong><font color='darkmagenta'>Airflow</font></strong>, <strong><font color='darkmagenta'>Prefect</font></strong> o <strong><font color='darkmagenta'>Dagster</font></strong>, resuelven otro problema. No se preocupan de cómo está organizado el código por dentro, sino de *cuándo* y *dónde* se ejecuta: Programar una corrida diaria, reintentar si falla, repartir tareas entre máquinas. Un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> bien organizado se puede entregar a un orquestador, y ese será justamente el tema del módulo siguiente.
+
+Le tengo cariño a <strong><font color='darkmagenta'>Kedro</font></strong> por la historia que conté al comienzo, pero lo enseño por otra razón: Sus convenciones son explícitas y obligan a pensar en la separación entre lógica, datos y configuración. Aunque mañana usemos otra herramienta, esa forma de pensar se queda.
+
+## Instalación de <font color='darkmagenta'>Kedro</font>
+
+<strong><font color='darkmagenta'>Kedro</font></strong> se instala como cualquier librería de Python. La recomendación, sin embargo, es hacerlo dentro de un **entorno virtual** propio del proyecto: Una carpeta que contiene un intérprete de Python y sus librerías, aislados del resto del sistema. Así, cada proyecto fija sus propias versiones sin interferir con los demás. Desde una terminal, creamos y activamos el entorno, e instalamos <strong><font color='darkmagenta'>Kedro</font></strong>:
+
+```bash
+# Creamos un entorno virtual en la carpeta .venv.
+python -m venv .venv
+
+# Lo activamos (en Windows).
+.venv\Scripts\activate
+
+# Lo activamos (en Linux o macOS).
+source .venv/bin/activate
+
+# Instalamos Kedro.
+pip install kedro
+```
+
+Para comprobar la instalación, el comando `kedro info` muestra la versión instalada y los complementos (*plugins*) que <strong><font color='darkmagenta'>Kedro</font></strong> encontró en el entorno. Antes de ejecutarlo desde este notebook, definamos una función auxiliar que lanza comandos de <strong><font color='darkmagenta'>Kedro</font></strong> y limpia su salida. La función hace tres cosas que conviene explicar: Desactiva la telemetría de <strong><font color='darkmagenta'>Kedro</font></strong> (un registro anónimo de uso que el framework envía si lo autorizamos), le indica qué configuración de logging usar (la forma en que <strong><font color='darkmagenta'>Kedro</font></strong> imprime sus mensajes) y quita de la salida las rutas propias de la máquina donde se ejecuta, que no le dicen nada a quien lee:
+
+```{python}
+def run_kedro(arguments, cwd, logging_config, last_lines=None):
+    """
+    Ejecuta un comando de Kedro en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        arguments: Lista con los argumentos que siguen a `kedro`, por ejemplo `["run"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        logging_config: Archivo YAML con la configuración de logging que usará Kedro.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Preparamos las variables de entorno del proceso nuevo.
+    env = {
+        **os.environ,
+        "KEDRO_DISABLE_TELEMETRY": "true",
+        "KEDRO_LOGGING_CONFIG": str(logging_config),
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    # Ejecutamos Kedro como módulo del mismo intérprete de este notebook.
+    completed = subprocess.run(
+        [sys.executable, "-m", "kedro", *arguments],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Limpiamos la salida línea a línea.
+    lines = []
+    for line_i in (completed.stdout + completed.stderr).splitlines():
+        if any(
+            noise_j in line_i
+            for noise_j in ["as logging configuration", "warnings.warn(", "template at:"]
+        ):
+            continue
+        clean_i = line_i.replace(str(WORK_DIR) + os.sep, "").replace(str(WORK_DIR), ".")
+        clean_i = re.sub(r"\S+\.py:\d+: ", "", clean_i)
+        clean_i = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "<ruta local>", clean_i)
+        lines.append(clean_i.rstrip())
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    return "\n".join(lines).strip()
+```
+
+La función usa como configuración de logging un archivo YAML que imprime cada mensaje en una sola línea de texto plano. Es el mismo que trae el proyecto de ejemplo que construiremos al final de la clase, así que lo copiamos a la carpeta de trabajo y lo revisamos:
+
+```{python}
+# Copiamos a la carpeta de trabajo la configuración de logging del proyecto de ejemplo.
+PLAIN_LOGGING = WORK_DIR / "logging.yml"
+shutil.copy("pillar-collapse/conf/logging.yml", PLAIN_LOGGING)
+
+# Mostramos su contenido.
+print(PLAIN_LOGGING.read_text(encoding="utf-8"))
+```
+
+Ya podemos ejecutar `kedro info`:
+
+```{python}
+# Consultamos la versión de Kedro y sus complementos.
+print(run_kedro(["info"], cwd=WORK_DIR, logging_config=PLAIN_LOGGING))
+```
+
+La salida confirma la versión instalada. El complemento `kedro_telemetry` se instala junto con <strong><font color='darkmagenta'>Kedro</font></strong> y es el responsable de la telemetría: La primera vez que creamos un proyecto, pregunta si autorizamos el envío de datos anónimos de uso, y guarda la respuesta en un archivo `.telemetry` dentro del proyecto. Podemos negarnos en ese momento, o desactivarla siempre definiendo la variable de entorno `KEDRO_DISABLE_TELEMETRY=true`, como hace nuestra función auxiliar.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> separa su núcleo de los conectores que leen y escriben cada formato de datos. Esos conectores viven en la librería <strong><font color='darkmagenta'>kedro-datasets</font></strong>, que se instala indicando entre corchetes los formatos que necesitamos (lo que en Python se llama *extras*). Por último, la herramienta de visualización <strong><font color='darkmagenta'>Kedro-Viz</font></strong> es un paquete aparte. Las instalamos así:
+
+```bash
+# Conectores para archivos CSV, Parquet y pickle.
+pip install "kedro-datasets[pandas-csvdataset,pandas-parquetdataset,pickle-pickledataset]"
+
+# Herramienta de visualización de pipelines.
+pip install kedro-viz
+```
+
+::: {.callout-note}
+## ¿Por qué <font color='darkmagenta'>Kedro-Viz</font> va por separado?
+
+<strong><font color='darkmagenta'>Kedro-Viz</font></strong> es una aplicación web completa: Levanta un pequeño servidor y muestra el pipeline en el navegador. Por eso arrastra muchas dependencias propias que el núcleo de <strong><font color='darkmagenta'>Kedro</font></strong> no necesita, y que a veces exigen versiones distintas de librerías que ya tenemos instaladas. Separarlas permite instalar <strong><font color='darkmagenta'>Kedro-Viz</font></strong> sólo en las máquinas donde se va a mirar el pipeline, y no en el servidor donde el proceso corre todas las noches.
+:::
+
+## Nodos y pipelines
+
+Con <strong><font color='darkmagenta'>Kedro</font></strong> instalado, conozcamos sus dos objetos fundamentales. Un **nodo** es una función de Python envuelta junto con los *nombres* de sus entradas y de sus salidas. La función hace el trabajo; los nombres le dicen a <strong><font color='darkmagenta'>Kedro</font></strong> de dónde vienen los datos que recibe y cómo se llama lo que produce. Un **pipeline** es una colección de nodos. Cuando la salida de un nodo tiene el mismo nombre que la entrada de otro, <strong><font color='darkmagenta'>Kedro</font></strong> entiende que el segundo depende del primero.
+
+Esa colección de dependencias forma un **grafo dirigido acíclico** (en inglés, *directed acyclic graph* o DAG): Un conjunto de nodos unidos por flechas que indican qué alimenta a qué, sin ciclos, es decir, sin que ningún nodo dependa indirectamente de sí mismo. La ausencia de ciclos garantiza que siempre existe un orden de ejecución en el que cada nodo corre después de todos los que alimentan sus entradas. Ese orden se llama **orden topológico**, y <strong><font color='darkmagenta'>Kedro</font></strong> lo calcula por nosotros.
+
+La condición que <strong><font color='darkmagenta'>Kedro</font></strong> espera de las funciones de un nodo es que sean **puras** en un sentido práctico: Su resultado depende sólo de sus argumentos, y no modifican nada fuera de ellas (no leen archivos, no escriben en disco, no cambian variables globales). Una función así se puede probar de forma aislada, reutilizar en otro proyecto y ejecutar en cualquier orden compatible con sus dependencias. Notemos el contraste con el estado oculto de un notebook: Aquí no hay historia de ejecución que recordar, porque cada nodo declara explícitamente todo lo que necesita.
+
+Construyamos un pipeline pequeño con la tabla de pilares. Primero importamos las clases de <strong><font color='darkmagenta'>Kedro</font></strong> que usaremos. Al importarse, <strong><font color='darkmagenta'>Kedro</font></strong> imprime un aviso con la ruta de su configuración de logging por defecto; lo silenciamos temporalmente con `logging.disable()`:
+
+```{python}
+# Silenciamos el aviso que Kedro emite al importarse.
+logging.disable(logging.INFO)
+from kedro.config import OmegaConfigLoader
+from kedro.io import DataCatalog, MemoryDataset
+from kedro.pipeline import Node, Pipeline
+from kedro.runner import SequentialRunner
+logging.disable(logging.NOTSET)
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> configura por defecto un registro de mensajes con colores y columnas, pensado para una terminal ancha. En una página web se lee mal, así que lo reemplazamos por un registro de texto plano, con una línea por mensaje:
+
+```{python}
+# Reemplazamos el registro con colores de Kedro por uno de texto plano.
+logging.basicConfig(
+    format="%(levelname)-7s %(name)s: %(message)s",
+    level=logging.INFO,
+    stream=sys.stdout,
+    force=True,
+)
+```
+
+Ahora definimos tres funciones puras. La primera valida la tabla cruda y la ordena; la segunda crea dos características derivadas; la tercera resume la tabla por condición de daño. Ninguna sabe nada de archivos:
+
+```{python}
+def prepare_pillars(pillars_raw, id_column):
+    """
+    Valida y ordena la tabla cruda de pilares.
+
+    Parámetros:
+        pillars_raw: Tabla cruda, tal como llega desde el archivo CSV.
+        id_column: Nombre de la columna que identifica a cada pilar.
+
+    Retorna:
+        Tabla con el identificador renombrado a `pillar_id`, sin columnas constantes.
+    """
+    # Verificamos que cada pilar aparezca una sola vez.
+    if pillars_raw[id_column].duplicated().any():
+        raise ValueError(f"La columna {id_column} contiene identificadores repetidos.")
+
+    # Detectamos las columnas que toman un único valor.
+    constant_columns = [
+        column_i
+        for column_i in pillars_raw.columns
+        if pillars_raw[column_i].nunique() == 1
+    ]
+
+    return (
+        pillars_raw
+        .rename(columns={id_column: "pillar_id"})
+        .drop(columns=constant_columns)
+        .sort_values("pillar_id")
+        .reset_index(drop=True)
+    )
+
+
+def create_features(pillars_primary):
+    """
+    Agrega la norma de las deformaciones de corte y el factor de amplificación del esfuerzo.
+
+    Parámetros:
+        pillars_primary: Tabla validada de pilares.
+
+    Retorna:
+        Tabla de entrada del modelo, con las dos características derivadas.
+    """
+    shear_columns = ["xy_shear_strain", "xz_shear_strain", "yz_shear_strain"]
+
+    return (
+        pillars_primary
+        .assign(
+            shear_strain_norm=lambda df: np.sqrt((df[shear_columns] ** 2).sum(axis=1)),
+            stress_amplification=lambda df: df["z_axis_tz_stress"] / df["z_axis_pm_stress"],
+        )
+        .drop(columns=shear_columns)
+    )
+
+
+def summarize_by_damage(model_input_table):
+    """
+    Resume algunas características según la condición de daño de cada pilar.
+
+    Parámetros:
+        model_input_table: Tabla de entrada del modelo.
+
+    Retorna:
+        Tabla con la media de cada característica (filas) por condición de daño (columnas).
+    """
+    return (
+        model_input_table
+        .groupby("collapse_flag")[
+            ["shear_strain_norm", "stress_amplification", "traction_resist", "soft_veins_freq"]
+        ]
+        .mean()
+        .T
+        .round(5)
+    )
+```
+
+La función `create_features()` merece un comentario físico. Las columnas `xy_shear_strain`, `xz_shear_strain` y `yz_shear_strain` son las deformaciones de corte (en %) estimadas en torno al pilar en cada uno de los tres planos coordenados, y las resumimos en una sola magnitud mediante la raíz de la suma de sus cuadrados. El cociente entre el esfuerzo vertical inducido por la minería (`z_axis_tz_stress`) y el esfuerzo vertical previo a la minería (`z_axis_pm_stress`), ambos en MPa, es adimensional y dice cuántas veces amplificó la explotación la carga que soporta el pilar: Un valor de 4 significa que el pilar carga hoy cuatro veces lo que cargaba antes de abrir el nivel.
+
+Ahora envolvemos cada función en un nodo de la clase `Node`. Sus argumentos principales son la función (`func`), los nombres de las entradas (`inputs`), el nombre de la salida (`outputs`) y un nombre para el propio nodo (`name`). La entrada `"params:id_column"` usa una convención de <strong><font color='darkmagenta'>Kedro</font></strong>: El prefijo `params:` indica que ese valor no es un conjunto de datos, sino un **parámetro** de configuración. A propósito, listaremos los nodos en orden inverso al que deben ejecutarse:
+
+```{python}
+# Construimos un pipeline con los nodos listados en orden inverso.
+demo_pipeline = Pipeline(
+    [
+        Node(
+            func=summarize_by_damage,
+            inputs="model_input_table",
+            outputs="damage_summary",
+            name="summarize_by_damage_node",
+        ),
+        Node(
+            func=create_features,
+            inputs="pillars_primary",
+            outputs="model_input_table",
+            name="create_features_node",
+        ),
+        Node(
+            func=prepare_pillars,
+            inputs=["pillars_raw", "params:id_column"],
+            outputs="pillars_primary",
+            name="prepare_pillars_node",
+        ),
+    ]
+)
+```
+
+Veamos en qué orden guarda <strong><font color='darkmagenta'>Kedro</font></strong> los nodos del pipeline:
+
+```{python}
+# Revisamos el orden de ejecución que dedujo Kedro.
+[node_i.name for node_i in demo_pipeline.nodes]
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> reordenó los nodos según sus dependencias: Primero `prepare_pillars_node`, porque produce `pillars_primary`; luego `create_features_node`, que lo consume y produce `model_input_table`; y al final el resumen. El orden en que escribimos la lista dejó de importar, que es exactamente lo contrario de lo que ocurre con las celdas de un notebook. El pipeline también sabe qué necesita desde afuera y qué entrega:
+
+```{python}
+# Identificamos las entradas libres y las salidas finales del pipeline.
+print("Entradas:", demo_pipeline.inputs())
+print("Salidas:", demo_pipeline.outputs())
+```
+
+Las **entradas libres** son las que ningún nodo produce, y por lo tanto deben venir de afuera: La tabla cruda y el parámetro. Las **salidas finales** son las que ningún nodo consume. Los conjuntos intermedios (`pillars_primary` y `model_input_table`) no aparecen en ninguna de las dos listas, porque nacen y mueren dentro del pipeline. La @fig-dag-demo muestra el grafo que <strong><font color='darkmagenta'>Kedro</font></strong> construyó a partir de los nombres:
+
+```{mermaid}
+%%| label: fig-dag-demo
+%%| fig-cap: "Grafo dirigido acíclico del pipeline de demostración. Los rectángulos son nodos (funciones) y los óvalos son conjuntos de datos (en azul) o parámetros (en dorado). <strong><font color='darkmagenta'>Kedro</font></strong> deduce cada flecha a partir de los nombres de entradas y salidas, sin que la escribamos."
+flowchart TB
+    A([pillars_raw]) --> N1[prepare_pillars_node]
+    P([params:id_column]) --> N1
+    N1 --> B([pillars_primary])
+    B --> N2[create_features_node]
+    N2 --> C([model_input_table])
+    C --> N3[summarize_by_damage_node]
+    N3 --> D([damage_summary])
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef param fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    class A,B,C,D data
+    class N1,N2,N3 step
+    class P param
+```
+
+### El catálogo de datos y el runner
+
+Un pipeline describe *qué* se calcula, pero no *de dónde* vienen los datos. Esa responsabilidad es del **catálogo de datos**, un objeto de la clase `DataCatalog` que asocia cada nombre con un **dataset**: Un objeto que sabe cargar y guardar un conjunto de datos en un formato y un lugar concretos. En un proyecto real, los datasets apuntan a archivos CSV, tablas Parquet o bases de datos. Para esta demostración usaremos `MemoryDataset`, que simplemente guarda un objeto en la memoria del proceso:
+
+```{python}
+# Volvemos a cargar la tabla cruda, ahora sin índice.
+pillars_raw = pd.read_csv("datasets/pillars_data.csv")
+
+# Construimos un catálogo con las entradas libres del pipeline.
+demo_catalog = DataCatalog(
+    {
+        "pillars_raw": MemoryDataset(pillars_raw),
+        "params:id_column": MemoryDataset("id_pilar"),
+    }
+)
+```
+
+Por último, un **runner** es el objeto que ejecuta el pipeline: Recorre los nodos en orden topológico, carga cada entrada desde el catálogo, llama a la función y guarda la salida. El más simple es `SequentialRunner`, que ejecuta un nodo a la vez. Su método `run()` recibe el pipeline y el catálogo:
+
+```{python}
+# Ejecutamos el pipeline con el runner secuencial.
+demo_outputs = SequentialRunner().run(demo_pipeline, demo_catalog)
+```
+
+El registro muestra, paso a paso, lo que hizo el runner: Cargó cada entrada desde el catálogo, ejecutó el nodo y guardó la salida. Los conjuntos intermedios que no declaramos en el catálogo los guardó automáticamente en memoria. El método `run()` retorna un diccionario con las salidas finales que no estaban en el catálogo, cada una envuelta en un dataset en memoria. Recuperamos su contenido con el método `load()`:
+
+```{python}
+# Recuperamos el resumen producido por el pipeline.
+demo_outputs["damage_summary"].load()
+```
+
+Las columnas `0` y `1` corresponden a los pilares sanos y dañados. El resultado merece una lectura cuidadosa, porque contradice la intuición en dos de sus cuatro filas. La amplificación del esfuerzo es prácticamente la misma en ambos grupos (cerca de 3.96): En este nivel, el esfuerzo inducido se estimó corrigiendo el esfuerzo previo a la minería con factores que dependen del método de explotación, y por eso su cociente casi no varía de un pilar a otro. Una característica con sentido físico impecable puede, aun así, aportar muy poca información en un conjunto de datos concreto. La norma de las deformaciones de corte es, en promedio, algo *menor* en los pilares dañados. Con estos datos no podemos saber si eso refleja el fenómeno o la forma en que el modelo numérico estimó las deformaciones. Distinguir ambas explicaciones exigiría contrastarlas con mediciones de instrumentación en los pilares. Las dos últimas filas sí separan a los grupos en la dirección esperada: Los pilares dañados tienen un macizo con menor resistencia a la tracción y casi el doble de vetillas blandas por metro (2.37 versus 1.45). Lo que nos interesa de este resultado, sin embargo, es su arquitectura: Tres funciones puras, unidas por nombres, alimentadas por un catálogo y ejecutadas por un runner. Esas cuatro piezas son todo <strong><font color='darkmagenta'>Kedro</font></strong>. Lo que falta es ordenarlas dentro de un proyecto, para que el catálogo y los parámetros dejen de vivir en el código y pasen a archivos YAML.
+
+## Creación de un proyecto con <font color='darkmagenta'>Kedro</font>
+
+Un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> se crea con el comando `kedro new`. En su forma interactiva, el comando hace tres preguntas desde la terminal:
+
+1. **El nombre del proyecto:** Un nombre legible, como `Pillar Collapse`. A partir de él, <strong><font color='darkmagenta'>Kedro</font></strong> deriva el nombre de la carpeta (`pillar-collapse`) y el del paquete de Python (`pillar_collapse`), que sólo admite letras minúsculas, dígitos y guiones bajos.
+2. **Las herramientas del proyecto:** Componentes opcionales que se agregan a la plantilla, como las pruebas unitarias o la configuración de logging. Los veremos en detalle más adelante.
+3. **Si incluir un pipeline de ejemplo:** Útil para explorar el framework la primera vez, pero en un proyecto real preferimos partir vacíos.
+
+Las tres preguntas se pueden responder de antemano con argumentos del comando, por ejemplo:
+
+```bash
+kedro new --name "Pillar Collapse" --tools lint,test,log,data --example n
+```
+
+### Herramientas de proyecto y configuración con `kedro new`
+
+Las **herramientas** (*tools*) son los componentes opcionales que `kedro new` puede agregar a la plantilla. Cada una suma archivos y configuración al proyecto:
+
+| Herramienta | Clave | Qué agrega al proyecto |
+|---|---|---|
+| Linting | `lint` | Configuración de <strong><font color='darkmagenta'>Ruff</font></strong>, que revisa el estilo del código y detecta errores comunes sin ejecutarlo |
+| Testing | `test` | La carpeta `tests/` y la configuración de <strong><font color='darkmagenta'>Pytest</font></strong> para escribir pruebas unitarias |
+| Custom Logging | `log` | El archivo `conf/logging.yml`, para controlar cómo y dónde se registran los mensajes |
+| Documentation | `docs` | Una carpeta `docs/` con <strong><font color='darkmagenta'>Sphinx</font></strong>, para generar documentación del paquete |
+| Data Structure | `data` | La carpeta `data/` con sus ocho capas, desde `01_raw` hasta `08_reporting` |
+| PySpark | `pyspark` | Configuración para trabajar con <strong><font color='darkmagenta'>PySpark</font></strong> en lugar de <strong><font color='darkmagenta'>Pandas</font></strong> |
+
+: Herramientas que `kedro new` puede agregar a un proyecto. Se eligen con el argumento `--tools`, separadas por comas, o con las palabras `all` y `none`. {#tbl-kedro-tools}
+
+Responder preguntas en una terminal está bien la primera vez, pero no es reproducible: Si mañana creamos otro proyecto, tenemos que acordarnos de qué respondimos. Por eso `kedro new` acepta un archivo YAML con todas las respuestas, mediante el argumento `--config`. Es la misma idea de la sección anterior, aplicada al propio framework: Las decisiones quedan escritas en un archivo que se puede revisar y versionar. Escribamos ese archivo:
+
+```{python}
+# Escribimos las respuestas de kedro new en un archivo YAML.
+new_project_config = {
+    "output_dir": ".",
+    "project_name": "Pillar Collapse",
+    "repo_name": "pillar-collapse",
+    "python_package": "pillar_collapse",
+    "tools": "lint, test, log, data",
+    "example_pipeline": "no",
+}
+(WORK_DIR / "new_project.yml").write_text(
+    yaml.safe_dump(new_project_config, sort_keys=False),
+    encoding="utf-8",
+)
+print((WORK_DIR / "new_project.yml").read_text(encoding="utf-8"))
+```
+
+Las claves `project_name`, `repo_name` y `python_package` son obligatorias cuando usamos `--config`: El nombre legible, el de la carpeta y el del paquete. La clave `output_dir` indica dónde crear el proyecto, y `tools` y `example_pipeline` responden las otras dos preguntas. Notemos que `yaml.safe_dump()`, la operación inversa de `yaml.safe_load()`, escribió `'no'` entre comillas: Sabe que, sin ellas, YAML leería un Booleano. Ahora creamos el proyecto, indicando además con `--telemetry no` que no autorizamos la telemetría:
+
+```{python}
+# Creamos el proyecto a partir del archivo de configuración.
+print(
+    run_kedro(
+        ["new", "--config", "new_project.yml", "--telemetry", "no"],
+        cwd=WORK_DIR,
+        logging_config=PLAIN_LOGGING,
+    )
+)
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> creó el proyecto y nos advierte que todavía no contiene ningún pipeline con nodos. Para explorar lo que generó, definamos una función que dibuja el árbol de carpetas de un directorio, al estilo del comando `tree` de las terminales:
+
+```{python}
+def print_tree(root, max_depth=None):
+    """
+    Imprime el árbol de carpetas y archivos de un directorio.
+
+    Parámetros:
+        root: Carpeta cuyo contenido se desea mostrar.
+        max_depth: Profundidad máxima que se recorre. Si es `None`, se recorre completa.
+
+    Retorna:
+        None. La función imprime el árbol.
+    """
+    print(f"{root.name}/")
+
+    def walk(folder, prefix, depth):
+        # Ordenamos primero las carpetas y luego los archivos, ignorando cachés.
+        entries = sorted(
+            (path_i for path_i in folder.iterdir() if path_i.name != "__pycache__"),
+            key=lambda path_i: (path_i.is_file(), path_i.name.lower()),
+        )
+        for index_i, entry_i in enumerate(entries):
+            is_last_i = index_i == len(entries) - 1
+            connector_i = "└── " if is_last_i else "├── "
+            suffix_i = "/" if entry_i.is_dir() else ""
+            print(f"{prefix}{connector_i}{entry_i.name}{suffix_i}")
+            if entry_i.is_dir() and (max_depth is None or depth < max_depth):
+                walk(entry_i, prefix + ("    " if is_last_i else "│   "), depth + 1)
+
+    walk(root, "", 1)
+```
+
+Veamos la estructura del proyecto recién creado:
+
+```{python}
+# Mostramos la estructura completa del proyecto nuevo.
+new_project = WORK_DIR / "pillar-collapse"
+print_tree(new_project)
+```
+
+### Componentes esenciales y estructura recomendada
+
+Cada carpeta del árbol tiene una responsabilidad precisa, y esa precisión es la que permite que alguien abra un proyecto ajeno y sepa dónde buscar:
+
+- **`conf/`:** Toda la configuración en YAML. Contiene dos **ambientes**: `base/`, con la configuración compartida que sí se versiona (el catálogo de datos `catalog.yml` y los parámetros `parameters.yml`), y `local/`, con la configuración personal, por ejemplo las credenciales de `credentials.yml`. El archivo `logging.yml` lo agregó la herramienta `log`.
+- **`data/`:** Los datos del proyecto, ordenados en capas numeradas desde `01_raw` hasta `08_reporting`. Cada carpeta trae un archivo vacío `.gitkeep`, cuyo único propósito es que <strong><font color="dodgerblue">Git</font></strong> conserve la carpeta aunque esté vacía, porque los datos mismos no se versionan.
+- **`notebooks/`:** El lugar legítimo de los notebooks dentro de un proyecto: Exploración y prototipos, nunca la lógica del pipeline.
+- **`src/pillar_collapse/`:** El paquete de Python, donde vive todo el código. La carpeta `pipelines/` alojará cada pipeline como un subpaquete.
+- **`tests/`:** Las pruebas unitarias, organizadas en un espejo de la estructura de `src/`.
+- **`pyproject.toml`:** La descripción del paquete y la configuración de las herramientas.
+- **`.gitignore`:** La lista de archivos que <strong><font color="dodgerblue">Git</font></strong> debe ignorar.
+
+Revisemos el archivo `.gitignore`, porque condensa varias de las ideas de esta clase. Filtramos sólo las reglas que se refieren a las carpetas `conf` y `data`:
+
+```{python}
+# Mostramos las reglas de .gitignore que protegen la configuración y los datos.
+gitignore_lines = (new_project / ".gitignore").read_text(encoding="utf-8").splitlines()
+relevant_lines = [
+    line_i
+    for line_i in gitignore_lines
+    if line_i.lstrip("!").startswith(("conf", "data"))
+]
+print("\n".join(relevant_lines))
+```
+
+La plantilla ignora toda la carpeta `conf/local/` y cualquier archivo cuyo nombre contenga `credentials`, de modo que las contraseñas nunca lleguen al repositorio. Ignora también todo el contenido de `data/`, salvo sus subcarpetas (el signo `!` de la regla `!data/**/` crea una excepción) y, gracias a otra regla del archivo, los `.gitkeep`: Los datos se obtienen por otro canal, se regeneran ejecutando el pipeline o se versionan con una herramienta especializada como <strong><font color='darkmagenta'>DVC</font></strong>, pero no viajan en <strong><font color="dodgerblue">Git</font></strong>.
+
+::: {.callout-tip}
+## Ambientes de configuración
+
+La separación entre `base` y `local` es más que una convención de carpetas: <strong><font color='darkmagenta'>Kedro</font></strong> **combina** ambos ambientes al leer la configuración, y los valores de `local` reemplazan a los de `base` cuando una misma clave aparece en los dos. Comprobémoslo escribiendo un parámetro en cada ambiente:
+
+```{python}
+# Escribimos dos parámetros compartidos y reemplazamos uno en el ambiente local.
+(new_project / "conf/base/parameters.yml").write_text(
+    "test_size: 0.2\nrandom_state: 42\n",
+    encoding="utf-8",
+)
+(new_project / "conf/local/parameters.yml").write_text(
+    "test_size: 0.3\n",
+    encoding="utf-8",
+)
+
+# Leemos los parámetros tal como los vería Kedro al ejecutar el proyecto.
+config_loader = OmegaConfigLoader(
+    conf_source=str(new_project / "conf"),
+    base_env="base",
+    default_run_env="local",
+)
+dict(config_loader["parameters"])
+```
+
+La clase `OmegaConfigLoader` es el cargador de configuración que usa <strong><font color='darkmagenta'>Kedro</font></strong>. El valor de `random_state` vino de `base`, y el de `test_size` vino de `local`, que tiene prioridad. Así, cada persona puede probar valores propios sin tocar la configuración compartida. Además de `base` y `local`, podemos crear otros ambientes, como `conf/production/`, y elegirlos al ejecutar con `kedro run --env production`.
+:::
+
+### Los archivos obligatorios
+
+Tres archivos convierten esta carpeta en un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, y conviene conocerlos uno por uno. El primero es **`pyproject.toml`**. Además de describir el paquete (su nombre, versión y dependencias), contiene la tabla `[tool.kedro]`, que es la marca de identidad del proyecto: Cuando ejecutamos un comando como `kedro run`, <strong><font color='darkmagenta'>Kedro</font></strong> busca esa tabla para confirmar que está dentro de un proyecto. Leámosla con `tomllib`:
+
+```{python}
+# Leemos la tabla [tool.kedro] del pyproject.toml generado.
+with open(new_project / "pyproject.toml", "rb") as pyproject_file:
+    pyproject = tomllib.load(pyproject_file)
+pyproject["tool"]["kedro"]
+```
+
+La tabla guarda el nombre del paquete, el nombre del proyecto, la versión de <strong><font color='darkmagenta'>Kedro</font></strong> con que se creó, las herramientas elegidas y la carpeta donde vive el código (`source_dir`). El resto del archivo declara las dependencias del paquete y la configuración de <strong><font color='darkmagenta'>Pytest</font></strong> y <strong><font color='darkmagenta'>Ruff</font></strong>.
+
+El segundo archivo es **`settings.py`**, dentro del paquete. Contiene los ajustes del proyecto, escritos como variables de Python en mayúsculas. Casi todos vienen comentados, mostrando el valor por defecto y lo que hace cada uno:
+
+```{python}
+# Mostramos el archivo settings.py generado.
+print(
+    (new_project / "src/pillar_collapse/settings.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+Los ajustes comentados permiten, entre otras cosas, registrar *hooks* (funciones que se ejecutan automáticamente antes o después de un nodo o de una corrida), cambiar la carpeta de configuración (`CONF_SOURCE`) o reemplazar las clases que cargan la configuración y el catálogo. El único ajuste activo es `CONFIG_LOADER_ARGS`, que fija los nombres de los dos ambientes que acabamos de ver: `base` como ambiente compartido y `local` como ambiente de ejecución por defecto.
+
+El tercer archivo es **`pipeline_registry.py`**. Su función `register_pipelines()` le dice a <strong><font color='darkmagenta'>Kedro</font></strong> qué pipelines existen en el proyecto:
+
+```{python}
+# Mostramos el archivo pipeline_registry.py generado.
+print(
+    (new_project / "src/pillar_collapse/pipeline_registry.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+La función `find_pipelines()` recorre la carpeta `pipelines/` del paquete y registra automáticamente cada subpaquete que defina una función `create_pipeline()`. Luego, la línea `pipelines["__default__"] = sum(pipelines.values())` arma el pipeline por defecto, el que se ejecuta con `kedro run` a secas, como la suma de todos los demás: En <strong><font color='darkmagenta'>Kedro</font></strong>, sumar pipelines equivale a reunir sus nodos en uno solo, y el orden topológico se recalcula sobre el conjunto.
+
+### Ejecución de un proyecto
+
+Un proyecto se ejecuta desde su carpeta raíz con `kedro run`. El comando busca `pyproject.toml`, lee `settings.py`, carga la configuración de `conf/`, construye el catálogo a partir de `catalog.yml`, pide los pipelines a `register_pipelines()` y entrega el pipeline por defecto a un runner. Probémoslo con nuestro proyecto vacío. Como debe fallar, conservamos sólo la última línea de la salida, que contiene el mensaje de error:
+
+```{python}
+# Intentamos ejecutar el proyecto vacío.
+print(run_kedro(["run"], cwd=new_project, logging_config=PLAIN_LOGGING, last_lines=1))
+```
+
+El error es honesto: No hay nodos que ejecutar. Para crear un pipeline, <strong><font color='darkmagenta'>Kedro</font></strong> ofrece el comando `kedro pipeline create`, que genera la estructura de un pipeline nuevo con su código, sus parámetros y sus pruebas:
+
+```{python}
+# Creamos la estructura de un pipeline de procesamiento de datos.
+print(
+    run_kedro(
+        ["pipeline", "create", "data_processing"],
+        cwd=new_project,
+        logging_config=PLAIN_LOGGING,
+    )
+)
+```
+
+El comando creó tres grupos de archivos. En `src/pillar_collapse/pipelines/data_processing/` dejó un archivo `nodes.py`, donde escribiremos las funciones, y un archivo `pipeline.py`, donde la función `create_pipeline()` las conectará en nodos. En `conf/base/` agregó `parameters_data_processing.yml`, para los parámetros propios de este pipeline. Y en `tests/pipelines/data_processing/` dejó un archivo de pruebas. Veamos el archivo `pipeline.py` generado:
+
+```{python}
+# Mostramos el pipeline.py que generó Kedro.
+print(
+    (new_project / "src/pillar_collapse/pipelines/data_processing/pipeline.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+Es un pipeline vacío, listo para recibir nodos. Desde aquí, el trabajo consiste en escribir funciones puras en `nodes.py`, conectarlas en `pipeline.py` y declarar sus datos en `catalog.yml`. Lo haremos completo en el ejemplo final.
+
+### Visualización con <font color='darkmagenta'>Kedro-Viz</font>
+
+Como el pipeline es un grafo que <strong><font color='darkmagenta'>Kedro</font></strong> conoce de antemano, se puede dibujar sin ejecutarlo. Eso es lo que hace **<strong><font color='darkmagenta'>Kedro-Viz</font></strong>**: Una aplicación web que lee el proyecto y muestra sus nodos, sus datasets y sus parámetros como un grafo interactivo, donde podemos seleccionar cada elemento, ver el código de cada nodo y filtrar por pipeline. Se lanza desde la raíz del proyecto:
+
+```bash
+# Levantamos Kedro-Viz en http://127.0.0.1:4141.
+kedro viz run
+```
+
+El comando abre el navegador con la visualización y la actualiza si agregamos la opción `--autoreload` y modificamos el código. Para compartir la vista con alguien que no tiene el proyecto instalado, el comando `kedro viz build` genera una versión estática (una carpeta con un `index.html` y sus recursos) que se puede publicar en cualquier servidor web. Así construimos la vista que incrustaremos en el ejemplo final.
+
+## Personalización: Iniciadores y estructura de datos
+
+La plantilla que usa `kedro new` es apenas una de muchas posibles. Un **iniciador** (en inglés, *starter*) es una plantilla de proyecto completa, con su estructura, su configuración y a veces pipelines de ejemplo, que `kedro new` puede usar en lugar de la plantilla por defecto. Internamente, los iniciadores son plantillas de <strong><font color='darkmagenta'>Cookiecutter</font></strong>, una librería que genera carpetas a partir de un modelo con variables (como el nombre del proyecto). El comando `kedro starter list` muestra los iniciadores oficiales:
+
+```{python}
+# Listamos los iniciadores oficiales de Kedro.
+print(run_kedro(["starter", "list"], cwd=WORK_DIR, logging_config=PLAIN_LOGGING))
+```
+
+Cada iniciador declara de dónde se descarga (`template_path`, un repositorio de <strong><font color="dodgerblue">Git</font></strong>) y en qué carpeta de ese repositorio vive (`directory`). Su propósito es el siguiente:
+
+- **`spaceflights-pandas`:** El proyecto del tutorial oficial de <strong><font color='darkmagenta'>Kedro</font></strong>, que predice precios de transbordadores espaciales con <strong><font color='darkmagenta'>Pandas</font></strong> y <strong><font color='darkmagenta'>Scikit-Learn</font></strong>. Es el mejor punto de partida para ver un proyecto completo funcionando.
+- **`spaceflights-pyspark`:** El mismo proyecto, escrito con <strong><font color='darkmagenta'>PySpark</font></strong> para procesar datos distribuidos.
+- **`databricks-iris`:** Un proyecto con el conjunto <strong><font color="forestgreen">IRIS</font></strong>, preparado para ejecutarse en <strong><font color="dodgerblue">Databricks</font></strong>, una plataforma de análisis de datos en la nube.
+- **`astro-airflow-iris`:** Un proyecto con <strong><font color="forestgreen">IRIS</font></strong> preparado para entregarse a <strong><font color='darkmagenta'>Airflow</font></strong> mediante Astro, una plataforma que administra ese orquestador.
+- **`support-agent-langgraph`:** Un proyecto de agente conversacional construido con <strong><font color='darkmagenta'>LangGraph</font></strong>, que muestra que <strong><font color='darkmagenta'>Kedro</font></strong> también organiza flujos con modelos de lenguaje.
+
+Para usar un iniciador, lo indicamos con el argumento `--starter`. Como los iniciadores se descargan desde su repositorio, el comando necesita conexión a internet:
+
+```bash
+kedro new --starter spaceflights-pandas
+```
+
+Una organización también puede escribir sus propios iniciadores, con su estructura, sus herramientas y sus convenciones internas ya incorporadas, y pasarlos con `--starter` apuntando a un repositorio propio. Es la forma de estandarizar los proyectos de un equipo sin repetir la misma configuración a mano cada vez.
+
+### La estructura típica de datos
+
+La herramienta `data` agrega una de las convenciones más útiles de <strong><font color='darkmagenta'>Kedro</font></strong>: Las **capas de datos**. Cada carpeta numerada de `data/` corresponde a una etapa en la vida de un conjunto de datos, desde que llega tal como lo entrega su fuente hasta que se convierte en una tabla para un informe. La numeración ordena las carpetas en el explorador de archivos en el mismo sentido en que fluyen los datos:
+
+| Capa | Contenido | Ejemplo en una faena |
+|---|---|---|
+| `01_raw` | Datos tal como los entrega la fuente, sin modificar | Exportación diaria de un historizador tipo PI con las variables del molino SAG |
+| `02_intermediate` | Datos crudos con tipos corregidos y formato uniforme, sin cambios de contenido | La misma exportación con fechas como `datetime` y unidades homologadas |
+| `03_primary` | Datos limpios y validados, que describen el dominio del problema | Tabla de pilares sin duplicados ni columnas constantes |
+| `04_feature` | Características construidas a partir de los datos primarios | Norma de las deformaciones de corte y amplificación del esfuerzo |
+| `05_model_input` | Tabla única que reúne todo lo que entra al modelo | Una fila por pilar con sus características y su condición de daño |
+| `06_models` | Modelos entrenados, guardados en disco | El clasificador ajustado, serializado con pickle |
+| `07_model_output` | Predicciones del modelo | Probabilidad de daño de cada pilar |
+| `08_reporting` | Tablas y figuras para informes y tableros | Métricas de clasificación del conjunto de prueba |
+
+: Capas de datos de un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, con un ejemplo minero para cada una. {#tbl-kedro-data-layers}
+
+Las capas son una convención, no una obligación: Un proyecto pequeño puede saltarse varias, y nuestro ejemplo usará cinco de las ocho. Su valor está en que el nombre de la carpeta ya dice qué tan confiable es un archivo. Quien encuentra una tabla en `03_primary` sabe que fue validada; quien la encuentra en `01_raw` sabe que no debe tocarla, porque es la fuente de verdad desde la cual todo lo demás se puede regenerar.
+
+## Un proyecto completo
+
+Tenemos todas las piezas. Empaquetemos ahora un problema real de aprendizaje supervisado como un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, de principio a fin.
+
+**Ejemplo 1.1 – Clasificador de daño en pilares empaquetado con Kedro:** Consideremos el nivel de producción de un sector de una mina subterránea explotada por hundimiento, que ha sido afectado por una serie de colapsos que cerraron el acceso a una parte importante de sus reservas. El archivo <strong><font color="forestgreen">`pillars_data.csv`</font></strong> describe los 923 pilares de ese nivel, todos a la misma cota, con 21 columnas que caracterizan su geometría, su macizo rocoso, su estado tensional y la operación a su alrededor:
+
+- `id_pilar`: Identificador del pilar.
+- `coord_x`, `coord_y` y `coord_z`: Coordenadas del centroide del pilar, en metros. La coordenada `coord_z` es constante, porque el nivel está a una sola cota.
+- `pillar_area`: Área de la sección transversal del pilar, en m².
+- `geom_sing`: Número de singularidades geométricas, es decir, pérdidas de área por desquinches, puntos de vaciado u otras intervenciones.
+- `geol_units_count`: Número de unidades geotécnicas que conforman el macizo del pilar, una medida de su heterogeneidad.
+- `soft_veins_freq`: Frecuencia de vetillas blandas por metro lineal.
+- `traction_resist` y `strain_modulus`: Resistencia a la tracción (en MPa) y módulo de deformación (en GPa) del macizo rocoso.
+- `main_faults_count`: Número de fallas principales a menos de 50 m del centroide del pilar.
+- `xy_shear_strain`, `xz_shear_strain` y `yz_shear_strain`: Deformaciones de corte en cada plano (en %), estimadas con un modelo numérico de esfuerzos a escala mina.
+- `z_axis_pm_stress` y `z_axis_tz_stress`: Esfuerzo vertical previo a la minería y esfuerzo vertical amplificado por la explotación, en MPa.
+- `tz_exposure`: Tiempo de exposición del pilar a la zona de altos esfuerzos que acompaña al frente de hundimiento.
+- `seismic_density`: Densidad de energía sísmica recibida por el pilar, en kJ/m².
+- `extraction_rate`: Tasa media de extracción de los puntos de extracción vecinos, en t/m.
+- `avg_drawpoint_height`: Altura media de columna extraída en los puntos de extracción vecinos, en metros.
+- `collapse_flag`: Vale 1 si el pilar fue dañado por un colapso y 0 si no. Es la variable de respuesta.
+
+Queremos un proyecto que, con un solo comando, valide la tabla cruda, construya las características derivadas, entrene una regresión logística para estimar la probabilidad de daño de cada pilar, la evalúe en un conjunto de prueba y guarde las probabilidades estimadas junto a la ubicación de cada pilar. La @fig-mapa-pilares muestra la situación física del problema: La planta del nivel de producción, con cada pilar coloreado según su condición observada:
+
+```{python}
+#| label: fig-mapa-pilares
+#| fig-cap: "Planta del nivel de producción, con la ubicación del centroide de cada pilar y su condición observada. Los pilares dañados por colapsos se concentran en zonas contiguas del nivel, no aparecen dispersos al azar."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 6))
+
+# Dibujamos cada condición por separado para construir la leyenda.
+for flag_i, color_i, label_i in [
+    (0, "#1b9e77", "Sin daño"),
+    (1, "#d95f02", "Con daño"),
+]:
+    subset_i = pillars_raw.query("collapse_flag == @flag_i")
+    ax.scatter(
+        subset_i["coord_x"],
+        subset_i["coord_y"],
+        s=18,
+        color=color_i,
+        label=label_i,
+    )
+
+ax.set_aspect("equal")
+ax.set_xlabel("X (m)")
+ax.set_ylabel("Y (m)")
+ax.set_title("Condición observada de los pilares del nivel de producción", fontweight="bold")
+ax.legend(title="Condición", loc="upper right")
+plt.show()
+```
+
+El mapa deja ver algo que tendremos presente al evaluar el modelo: Los pilares dañados forman zonas contiguas. Esto significa que dos pilares vecinos tienden a compartir su condición, lo que tendrá consecuencias al momento de separar los datos en entrenamiento y prueba.
+
+El proyecto, al que llamamos `pillar-collapse`, se puede descargar completo y recorrer archivo por archivo en el explorador que sigue. Está ordenado según la lectura natural: Primero la descripción del paquete, luego la configuración, después el código de cada pipeline y finalmente las pruebas:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="pillar-collapse.zip" download="pillar-collapse.zip">Descargar pillar-collapse.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto pillar-collapse" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+Recorramos sus decisiones principales. El **catálogo** (`conf/base/catalog.yml`) declara seis datasets, cada uno con su tipo y su ruta dentro de las capas de datos: La tabla cruda en `01_raw` como CSV, la tabla validada en `03_primary` y la tabla de entrada del modelo en `05_model_input`, ambas como Parquet (un formato columnar comprimido que conserva los tipos de cada columna), el clasificador en `06_models` como pickle, y las predicciones y métricas en `07_model_output` y `08_reporting`, de vuelta como CSV para que cualquiera pueda abrirlas. Los tipos, como `pandas.CSVDataset`, vienen de la librería <strong><font color='darkmagenta'>kedro-datasets</font></strong>.
+
+Los **parámetros** viven en dos archivos, uno por pipeline. El de procesamiento indica el nombre de la columna identificadora y las columnas de ubicación. El de ciencia de datos agrupa bajo la clave `model_options` la respuesta, la fracción de prueba (20%), la semilla, la lista de trece características y los hiperparámetros del clasificador. Cambiar cualquiera de ellos, por ejemplo quitar una característica, no exige tocar una sola línea de Python.
+
+El **código** se divide en dos pipelines. El pipeline `data_processing` contiene las mismas funciones `prepare_pillars()` y `create_features()` que usamos en la demostración, ahora en su archivo `nodes.py`, y descarta las tres deformaciones de corte originales después de resumirlas en su norma. El pipeline `data_science` tiene cuatro nodos: La función `split_data()` separa la tabla en entrenamiento y prueba de forma estratificada (conservando la proporción de pilares dañados en ambos conjuntos), `train_model()` ajusta una regresión logística sobre características estandarizadas, `evaluate_model()` calcula las métricas de prueba y `predict_collapse()` une las probabilidades estimadas con las coordenadas de cada pilar. Notemos que el nodo `split_data_node` tiene cuatro salidas (`X_train`, `X_test`, `y_train` e `y_test`) que no aparecen en el catálogo: <strong><font color='darkmagenta'>Kedro</font></strong> las guarda en memoria y las entrega a los nodos siguientes, igual que en la demostración.
+
+Ejecutemos el proyecto. Para no modificar la carpeta publicada, copiamos el proyecto a la carpeta de trabajo y dejamos la tabla cruda en su capa `01_raw`, tal como lo haría alguien que acaba de descargarlo:
+
+```{python}
+# Copiamos el proyecto a la carpeta de trabajo y ubicamos los datos crudos.
+project_dir = WORK_DIR / "pillar-collapse-example"
+shutil.copytree(
+    "pillar-collapse",
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__"),
+)
+shutil.copy("datasets/pillars_data.csv", project_dir / "data/01_raw/pillars_data.csv")
+
+# Mostramos el primer nivel del proyecto copiado.
+print_tree(project_dir, max_depth=1)
+```
+
+Ahora lanzamos `kedro run`, usando la configuración de logging del propio proyecto (`conf/logging.yml`):
+
+```{python}
+# Ejecutamos el proyecto completo.
+print(run_kedro(["run"], cwd=project_dir, logging_config="conf/logging.yml"))
+```
+
+El registro cuenta la historia completa de la corrida: <strong><font color='darkmagenta'>Kedro</font></strong> combinó los dos pipelines en el pipeline por defecto, calculó su orden topológico y ejecutó los seis nodos, cargando y guardando cada dataset según el catálogo. Las líneas `Loading data from pillars_raw (CSVDataset)` y `Saving data to pillars_primary (ParquetDataset)` muestran que ningún nodo abrió un archivo por su cuenta: Todo pasó por el catálogo. Veamos qué quedó en la carpeta de datos:
+
+```{python}
+# Revisamos los archivos que produjo la corrida.
+print_tree(project_dir / "data")
+```
+
+Cada resultado quedó en su capa. Leamos las métricas del conjunto de prueba, que el nodo `evaluate_model_node` guardó en `08_reporting`:
+
+```{python}
+# Leemos las métricas de clasificación del conjunto de prueba.
+metrics = pd.read_csv(project_dir / "data/08_reporting/classification_metrics.csv")
+metrics.round(3)
+```
+
+Sobre los 185 pilares de prueba, el clasificador acierta en el 68% de los casos y alcanza un área bajo la curva ROC cercana a 0.78: Ordena razonablemente bien a los pilares según su riesgo, pero dista de ser un oráculo. Antes de leer más en estos números conviene recordar la observación de la @fig-mapa-pilares. La partición estratificada sortea los pilares al azar, sin mirar dónde están, así que muchos pilares de prueba tienen vecinos inmediatos en el conjunto de entrenamiento, con los que comparten macizo, esfuerzos y condición. Las métricas, por lo tanto, miden qué tan bien el modelo interpola dentro de zonas que ya conoce, y probablemente sobreestiman su desempeño en un sector nuevo del nivel. Una evaluación más honesta para ese uso separaría los pilares por bloques espaciales. Lo interesante, desde la perspectiva de esta clase, es que ese cambio se haría en un solo nodo, `split_data()`, sin tocar el resto del proyecto.
+
+Leamos ahora las predicciones que el proyecto guardó en `07_model_output`:
+
+```{python}
+# Leemos las probabilidades de daño estimadas para los pilares de prueba.
+predictions = pd.read_csv(project_dir / "data/07_model_output/test_predictions.csv")
+predictions.head()
+```
+
+Cada fila es un pilar de prueba, con sus coordenadas, su condición observada y la probabilidad de daño estimada. La @fig-probabilidades-prueba las ubica en la planta del nivel, sobre el resto de los pilares en gris:
+
+```{python}
+#| label: fig-probabilidades-prueba
+#| fig-cap: "Probabilidad de daño estimada por el clasificador para los pilares del conjunto de prueba, en la planta del nivel de producción. Los pilares observados como dañados llevan un borde negro. Las probabilidades altas se concentran en las mismas zonas que la condición observada en la figura anterior."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 6))
+
+# Dibujamos todos los pilares como referencia.
+ax.scatter(
+    pillars_raw["coord_x"],
+    pillars_raw["coord_y"],
+    s=10,
+    color="lightgray",
+)
+
+# Dibujamos los pilares de prueba coloreados por su probabilidad de daño.
+points = ax.scatter(
+    predictions["coord_x"],
+    predictions["coord_y"],
+    c=predictions["collapse_proba"],
+    cmap="viridis",
+    vmin=0,
+    vmax=1,
+    s=36,
+    edgecolors=np.where(predictions["collapse_flag"] == 1, "black", "none"),
+    linewidths=1.0,
+)
+
+ax.set_aspect("equal")
+ax.set_xlabel("X (m)")
+ax.set_ylabel("Y (m)")
+ax.set_title("Probabilidad de daño estimada en los pilares de prueba", fontweight="bold")
+colorbar = fig.colorbar(points, ax=ax, shrink=0.8)
+colorbar.set_label("Probabilidad de daño")
+plt.show()
+```
+
+Por último, la vista de <strong><font color='darkmagenta'>Kedro-Viz</font></strong> del proyecto. La construimos con `kedro viz build` desde la raíz del proyecto, y la incrustamos a continuación. Podemos seleccionar cada nodo para ver su código y sus entradas, cada dataset para ver su tipo y su ruta en el catálogo, y filtrar los pipelines `data_processing` y `data_science` desde el panel izquierdo:
+
+<iframe class="source-explorer-frame" src="kedro-viz/" title="Kedro-Viz del proyecto pillar-collapse" width="100%" height="680" loading="lazy"></iframe>
+
+[Abrir <strong><font color='darkmagenta'>Kedro-Viz</font></strong> en una pestaña](kedro-viz/){.btn .btn-outline-primary target="_blank"}
+
+La vista confirma, de un vistazo, la arquitectura que describimos en palabras: Una cadena de procesamiento que desemboca en `model_input_table`, de donde nacen las ramas de entrenamiento, evaluación y predicción. Para quien recibe el proyecto, esta figura reemplaza varias páginas de documentación, y tiene la ventaja de que no puede quedar desactualizada: Se genera a partir del código.
+
+::: {.callout-note}
+## Las pruebas del proyecto
+
+El proyecto incluye en `tests/pipelines/data_processing/test_nodes.py` tres pruebas unitarias para los nodos de procesamiento. Cada una construye una tabla mínima de dos pilares, con valores elegidos a mano, y verifica algo concreto: Que `prepare_pillars()` descarte las columnas constantes y ordene los pilares, que rechace identificadores repetidos y que `create_features()` calcule bien la norma de las deformaciones y la amplificación del esfuerzo. Se ejecutan desde la raíz del proyecto con el comando `pytest`, después de instalar el paquete con `pip install -e .`. Esto sólo es posible porque los nodos son funciones puras: Para probarlos no hace falta ni el catálogo, ni los archivos, ni <strong><font color='darkmagenta'>Kedro</font></strong>.
+:::
+
+◼︎
+
+Terminado el ejemplo, borramos la carpeta temporal con todo lo que creamos en ella:
+
+```{python}
+# Eliminamos la carpeta temporal de trabajo.
+shutil.rmtree(WORK_DIR)
+```
+
+## Comentarios finales
+
+Partimos de un problema que todos hemos sufrido alguna vez: Un notebook que entregaba un número que después nadie pudo reproducir. Vimos que la causa no es la falta de cuidado de quien lo escribió, sino el propio formato, que mezcla lógica, configuración, datos y exploración en un documento con estado oculto. La salida tiene tres pasos, y ninguno exige un framework: Llevar la lógica a funciones y scripts que se ejecutan completos cada vez, sacar todo lo que cambia hacia archivos de configuración en YAML y organizar el código como un paquete que se pueda versionar, probar e instalar.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> toma esas tres ideas y las convierte en convenciones compartidas. Los nodos son funciones puras unidas por los nombres de sus entradas y salidas; los pipelines son los grafos que esos nombres definen; el catálogo separa el *qué* del *dónde*; y la configuración por ambientes separa lo compartido de lo personal. El ejemplo de los pilares mostró el resultado: Un clasificador que cualquiera puede descargar, ejecutar con `kedro run` y recorrer en <strong><font color='darkmagenta'>Kedro-Viz</font></strong>, donde cambiar una característica es editar una línea de YAML y cambiar la forma de evaluar el modelo es reescribir un solo nodo. También mostró sus límites, que no son de <strong><font color='darkmagenta'>Kedro</font></strong> sino del modelamiento: El framework garantiza que el experimento sea reproducible, no que esté bien diseñado.
+
+En la operación, ese orden es lo que separa un análisis que vive en el computador de una persona de un producto que la faena puede usar: Que corra de noche sin que nadie presione un botón, que otro ingeniero pueda revisarlo y que, cuando falle, sepamos qué nodo falló y con qué datos.
+
+Esta fue una primera mirada. En las próximas clases de este módulo profundizaremos en las piezas que aquí sólo presentamos, partiendo por el catálogo de datos y la configuración, y avanzaremos hacia proyectos más grandes, con pipelines modulares y reutilizables.

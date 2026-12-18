@@ -1,0 +1,1820 @@
+---
+title: "Desarrollo, herramientas avanzadas y despliegue en Kedro"
+subtitle: "Dependencias, logging, pruebas, linting, depuración, inspección, asistentes con MCP, datasets personalizados, hooks, sesiones, servicio HTTP y una introducción al despliegue"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 3
+resources:
+  - datasets/pillars_data.csv
+  - pillar-collapse.zip
+  - codigo/index.html
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Un proyecto ordenado todavía no es un proyecto en operación. Entre ambos hay dos tramos de trabajo. El primero es el **desarrollo** del día a día: Declarar bien las dependencias, dejar registro de lo que ocurre, probar el código de forma automática, mantener un estilo uniforme, encontrar los errores y, cada vez más, trabajar junto a un asistente de inteligencia artificial. El segundo son las **herramientas avanzadas** con que <strong><font color='darkmagenta'>Kedro</font></strong> se adapta a la operación: Datasets propios para las fuentes de una faena, hooks que agregan comportamiento sin tocar los nodos, sesiones que controlan el ciclo de vida de cada corrida y un servidor que permite pedir una corrida a través de la red. Con ambos tramos recorridos, daremos el primer paso hacia el **despliegue**: Empaquetar el proyecto y decidir cómo repartir sus nodos entre las máquinas que lo ejecutarán.
+:::
+
+::: {.class-keywords}
+[Dependencias]{.class-keyword}
+[Logging]{.class-keyword}
+[Pruebas automáticas]{.class-keyword}
+[Linting]{.class-keyword}
+[Depuración]{.class-keyword}
+[MCP]{.class-keyword}
+[Datasets personalizados]{.class-keyword}
+[Hooks]{.class-keyword}
+[MLflow]{.class-keyword}
+[KedroSession]{.class-keyword}
+[Servicio HTTP]{.class-keyword}
+[Despliegue]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/configuracion-catalogo-y-pipelines/) hicimos crecer el clasificador de daño en pilares hasta convertirlo en un proyecto modular: Lee sus datos desde una base de datos con credenciales, entrena dos modelos con un mismo pipeline y los compara en un reporte. Terminamos con una pregunta abierta: ¿Quién ejecuta el proyecto? Hasta ahora lo hemos lanzado a mano, con `kedro run`, desde un notebook. Pero en una faena el modelo tiene que vivir en otra parte. El área de geomecánica querrá consultar el riesgo de los pilares de un sector que entra en producción sin abrir un notebook; otra persona del equipo agregará un modelo nuevo y necesitará saber, antes de entregarlo, que no rompió lo que ya funcionaba; y algún día el proyecto correrá en un servidor que nadie mira, donde la única forma de saber qué pasó será lo que el propio proyecto haya registrado.
+
+Esta clase recorre lo que hay que saber para llegar ahí, y es la primera del blog dedicada de lleno a prácticas de **ingeniería de software**. Vale la pena aclararlo de entrada: Quien escribe es ingeniero de minas, no ingeniero de software. Casi todo lo que sigue lo aprendí a patadas, en proyectos reales, cometiendo primero cada error que aquí intentaremos evitar. Por eso el enfoque no será el de un manual de buenas prácticas, sino el de alguien que tuvo que aprender qué herramientas resuelven qué problema, y en qué orden conviene incorporarlas cuando el equipo es pequeño y el proyecto tiene que entregar valor desde el primer día.
+
+La clase tiene tres partes. En la primera, **el ciclo de desarrollo**, veremos las prácticas que acompañan cada cambio: Dependencias, logging, pruebas, formato, depuración, inspección y el trabajo con asistentes de inteligencia artificial. En la segunda, **las herramientas avanzadas**, construiremos un dataset propio, escribiremos hooks (con los que también presentaremos <strong><font color='darkmagenta'>MLflow</font></strong>), estudiaremos el ciclo de vida de una corrida y expondremos el proyecto como un servicio HTTP. En la tercera, **una introducción al despliegue**, empaquetaremos el proyecto y revisaremos cómo agrupar sus nodos para ejecutarlo en una o en varias máquinas.
+
+Antes de comenzar, preparemos las herramientas. A nuestras librerías habituales y los módulos de la librería estándar que ya usamos en las clases anteriores sumamos cinco módulos nuevos de la librería estándar (`json`, `socket`, `time`, `tomllib` e `importlib.metadata`) y una librería nueva, <strong><font color='darkmagenta'>HTTPX</font></strong>, que presentaremos cuando hablemos de servicios HTTP:
+
+```{python}
+import contextlib
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import zipfile
+from importlib import metadata
+from pathlib import Path
+
+import httpx
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+```
+
+El módulo `json` lee y escribe texto en formato **JSON** (del inglés *JavaScript Object Notation*), una forma de escribir diccionarios y listas como texto plano que es el idioma común de los servicios web. El módulo `socket` da acceso a las conexiones de red del sistema operativo; lo usaremos sólo para encontrar un puerto libre. El módulo `time` mide intervalos de tiempo, `tomllib` lee archivos **TOML**, el formato del archivo `pyproject.toml`, e `importlib.metadata` consulta qué versión de cada librería está instalada. Fijemos ahora la configuración de nuestras figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Como en la clase anterior, antes de importar <strong><font color='darkmagenta'>Kedro</font></strong> apuntamos la variable de entorno `KEDRO_LOGGING_CONFIG` al archivo de logging de nuestro proyecto de ejemplo, para que el framework imprima una línea de texto plano por mensaje, y desactivamos su telemetría. Esta vez agregamos una tercera variable, `MLFLOW_DISABLE_AGENT_HINT`, que silencia un aviso que <strong><font color='darkmagenta'>MLflow</font></strong> imprime al importarse y que no aporta nada a esta clase:
+
+```{python}
+# Indicamos a Kedro qué configuración de logging usar y desactivamos avisos innecesarios.
+os.environ["KEDRO_LOGGING_CONFIG"] = str(Path("pillar-collapse/conf/logging.yml").resolve())
+os.environ["KEDRO_DISABLE_TELEMETRY"] = "true"
+os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
+```
+
+Ahora importamos las piezas de <strong><font color='darkmagenta'>Kedro</font></strong> y <strong><font color='darkmagenta'>MLflow</font></strong> que usaremos, silenciando el aviso que el framework emite al importarse:
+
+```{python}
+# Silenciamos el aviso que Kedro emite al importarse.
+logging.disable(logging.INFO)
+import mlflow
+from kedro.framework.project import pipelines
+from kedro.framework.session import KedroServiceSession, KedroSession
+from kedro.framework.session.session import KedroSessionError
+from kedro.framework.startup import bootstrap_project
+from kedro.inspection import get_project_snapshot, validate_deployment_grouping
+from kedro.pipeline import GroupedNodes
+logging.disable(logging.NOTSET)
+```
+
+Ya conocemos `KedroSession`, `bootstrap_project()` y el registro `pipelines`. Las demás piezas son nuevas y las presentaremos a medida que las usemos. Dejamos, como siempre, el registro de mensajes del notebook en texto plano:
+
+```{python}
+# Reemplazamos el registro con colores de Kedro por uno de texto plano.
+logging.basicConfig(
+    format="%(levelname)-7s %(name)s: %(message)s",
+    level=logging.INFO,
+    stream=sys.stdout,
+    force=True,
+)
+
+# Ocultamos dos avisos informativos que Kedro repite en cada corrida.
+logging.getLogger("kedro.validation").setLevel(logging.WARNING)
+logging.getLogger("kedro.framework.session").setLevel(logging.WARNING)
+```
+
+Trabajaremos en una carpeta temporal que borraremos al final de la clase:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="kedro-clase-")).resolve()
+```
+
+Por último, definimos nuestras funciones auxiliares. Tres de ellas son las de la clase anterior: `clean_text()` quita de un texto las rutas propias de la máquina donde se ejecuta este notebook, `summarize_run()` conserva sólo las líneas más informativas del registro de una corrida y `print_tree()` dibuja el árbol de carpetas de un directorio. La función que lanzaba comandos de <strong><font color='darkmagenta'>Kedro</font></strong> se generaliza: Ahora `run_module()` ejecuta cualquier módulo de Python en un proceso nuevo (lo usaremos con `kedro`, `pytest` y `ruff`) y `run_kedro()` es un atajo para el caso de <strong><font color='darkmagenta'>Kedro</font></strong>. La última, `find_free_port()`, pide al sistema operativo un puerto de red que nadie esté usando:
+
+```{python}
+def clean_text(text):
+    """
+    Quita de un texto las rutas de la carpeta de trabajo y otras rutas locales.
+
+    Parámetros:
+        text: Texto que se desea limpiar, por ejemplo un mensaje de error.
+
+    Retorna:
+        El texto, con las rutas relativas a la carpeta de trabajo.
+    """
+    # Quitamos la carpeta de trabajo, escrita con barras de Windows o con barras normales.
+    for root_i in [str(WORK_DIR), WORK_DIR.as_posix()]:
+        text = text.replace(root_i + "\\", "").replace(root_i + "/", "")
+        text = text.replace(root_i, ".")
+
+    # Quitamos las referencias a archivos de librerías y cualquier otra ruta local.
+    text = re.sub(r"\S+\.py:\d+: ", "", text)
+    return re.sub(r"[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
+
+
+def run_module(module, arguments, cwd, last_lines=None, extra_env=None):
+    """
+    Ejecuta un módulo de Python en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        module: Nombre del módulo, por ejemplo `"kedro"`, `"pytest"` o `"ruff"`.
+        arguments: Lista con los argumentos que siguen al módulo, por ejemplo `["run"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+        extra_env: Diccionario con variables de entorno adicionales. Si es `None`, no
+            se agrega ninguna.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Preparamos las variables de entorno del proceso nuevo.
+    env = {
+        **os.environ,
+        "KEDRO_LOGGING_CONFIG": "conf/logging.yml",
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+        **(extra_env or {}),
+    }
+
+    # Ejecutamos el módulo con el mismo intérprete de este notebook.
+    completed = subprocess.run(
+        [sys.executable, "-m", module, *arguments],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Descartamos las líneas de ruido y limpiamos las demás.
+    noise = [
+        "as logging configuration",
+        "warnings.warn(",
+        "typed parameter requirements",
+        "Using synchronous mode",
+        "mlflow.tracking.fluent",
+    ]
+    lines = [
+        clean_text(line_i).rstrip()
+        for line_i in (completed.stdout + completed.stderr).splitlines()
+        if not any(noise_j in line_i for noise_j in noise)
+    ]
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    return "\n".join(lines).strip()
+
+
+def run_kedro(arguments, cwd, last_lines=None, extra_env=None):
+    """
+    Ejecuta un comando de Kedro en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        arguments: Lista con los argumentos que siguen a `kedro`, por ejemplo `["run"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+        extra_env: Diccionario con variables de entorno adicionales.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    return run_module("kedro", arguments, cwd, last_lines=last_lines, extra_env=extra_env)
+
+
+def summarize_run(log_text, keywords=None):
+    """
+    Conserva las líneas de una corrida que dicen qué nodos se ejecutaron y cómo terminó.
+
+    Parámetros:
+        log_text: Registro completo de una corrida, tal como lo retorna `run_kedro()`.
+        keywords: Lista de textos que identifican las líneas que se conservan. Si es
+            `None`, se usan los de una corrida típica.
+
+    Retorna:
+        El registro reducido a las líneas informativas.
+    """
+    if keywords is None:
+        keywords = ["Running node", "terminado en", "completed successfully", "Error"]
+    return "\n".join(
+        line_i
+        for line_i in log_text.splitlines()
+        if any(keyword_j in line_i for keyword_j in keywords)
+    )
+
+
+def print_tree(root, max_depth=None):
+    """
+    Imprime el árbol de carpetas y archivos de un directorio.
+
+    Parámetros:
+        root: Carpeta cuyo contenido se desea mostrar.
+        max_depth: Profundidad máxima que se recorre. Si es `None`, se recorre completa.
+
+    Retorna:
+        None. La función imprime el árbol.
+    """
+    print(f"{root.name}/")
+
+    def walk(folder, prefix, depth):
+        # Ordenamos primero las carpetas y luego los archivos, ignorando cachés.
+        entries = sorted(
+            (path_i for path_i in folder.iterdir() if path_i.name != "__pycache__"),
+            key=lambda path_i: (path_i.is_file(), path_i.name.lower()),
+        )
+        for index_i, entry_i in enumerate(entries):
+            is_last_i = index_i == len(entries) - 1
+            connector_i = "└── " if is_last_i else "├── "
+            suffix_i = "/" if entry_i.is_dir() else ""
+            print(f"{prefix}{connector_i}{entry_i.name}{suffix_i}")
+            if entry_i.is_dir() and (max_depth is None or depth < max_depth):
+                walk(entry_i, prefix + ("    " if is_last_i else "│   "), depth + 1)
+
+    walk(root, "", 1)
+
+
+def find_free_port():
+    """
+    Pide al sistema operativo un puerto de red libre.
+
+    Retorna:
+        El número del puerto, un entero.
+    """
+    # Al pedir el puerto 0, el sistema operativo asigna uno libre.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+```
+
+## El proyecto de esta clase
+
+Seguiremos trabajando con el archivo <strong><font color="forestgreen">`pillars_data.csv`</font></strong>, que describe los 923 pilares de un nivel de producción de una mina subterránea explotada por hundimiento. Cada fila es un pilar, y sus 21 columnas caracterizan su geometría (por ejemplo, el área de su sección transversal en m²), su macizo rocoso (resistencia a la tracción, frecuencia de vetillas blandas, número de fallas cercanas), su estado tensional (deformaciones de corte y esfuerzos verticales antes y después de la minería), la sismicidad que ha recibido y la extracción en los puntos vecinos. La columna `collapse_flag` vale 1 si el pilar fue dañado por un colapso y 0 si no, y es la variable que queremos predecir. La descripción completa de cada columna está en la [primera clase](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/introduccion-a-kedro/) de este módulo:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pillars_data.csv" download="pillars_data.csv">Descargar pillars_data.csv</a>
+</div>
+
+Carguemos la tabla para dibujar la situación física del problema:
+
+```{python}
+# Cargamos la tabla de pilares.
+pillars = pd.read_csv("datasets/pillars_data.csv")
+```
+
+La @fig-mapa-pilares muestra la planta del nivel de producción, con cada pilar coloreado según su condición observada:
+
+```{python}
+#| label: fig-mapa-pilares
+#| fig-cap: "Planta del nivel de producción, con la ubicación del centroide de cada pilar y su condición observada. Los pilares dañados por colapsos forman zonas contiguas, no aparecen dispersos al azar."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 6))
+
+# Dibujamos cada condición por separado para construir la leyenda.
+for flag_i, color_i, label_i in [
+    (0, "#1b9e77", "Sin daño"),
+    (1, "#d95f02", "Con daño"),
+]:
+    subset_i = pillars.query("collapse_flag == @flag_i")
+    ax.scatter(
+        subset_i["coord_x"],
+        subset_i["coord_y"],
+        s=18,
+        color=color_i,
+        label=label_i,
+    )
+
+ax.set_aspect("equal")
+ax.set_xlabel("X (m)")
+ax.set_ylabel("Y (m)")
+ax.set_title("Condición observada de los pilares del nivel de producción", fontweight="bold")
+ax.legend(title="Condición", loc="upper right")
+plt.show()
+```
+
+### Qué agrega esta versión del proyecto
+
+El proyecto `pillar-collapse` de esta clase parte de la versión modular de la clase anterior y le agrega las piezas que necesita para operar:
+
+- **Un pipeline de inferencia:** Hasta ahora el proyecto sólo entrenaba y evaluaba. El nuevo pipeline, `inference`, toma pilares que el modelo nunca vio (por ejemplo, los de un sector que entra en producción), les calcula las mismas características derivadas del entrenamiento y estima su probabilidad de daño con el bosque aleatorio ya entrenado. Los pilares cuya probabilidad supera un umbral quedan marcados como prioritarios para la inspección.
+- **Un dataset personalizado:** El resultado de la inferencia se guarda como un mapa en formato GeoJSON, que el área de geomecánica puede abrir en su software de planificación. Ningún tipo de dataset de <strong><font color='darkmagenta'>Kedro</font></strong> escribe exactamente ese formato con nuestras columnas, así que construimos uno.
+- **Hooks:** Tres grupos de funciones que <strong><font color='darkmagenta'>Kedro</font></strong> llama por su cuenta durante cada corrida. Uno mide cuánto tarda cada nodo, otro deja una traza del ciclo de vida de la corrida y el tercero registra cada modelo entrenado en <strong><font color='darkmagenta'>MLflow</font></strong>.
+- **Herramientas de desarrollo:** Pruebas automáticas para el dataset y los nodos nuevos, y una configuración de estilo que el proyecto completo cumple.
+
+La @fig-arquitectura-operacion resume la arquitectura. La parte de entrenamiento es la de la clase anterior; lo nuevo es la rama de inferencia, que lee el modelo que dejó el entrenamiento, y los hooks, que observan todas las corridas desde fuera de los nodos:
+
+```{mermaid}
+%%| label: fig-arquitectura-operacion
+%%| fig-cap: "Arquitectura del proyecto de esta clase. El entrenamiento (procesamiento, dos modelos y reporte) deja un bosque aleatorio versionado en la capa de modelos. El pipeline de inferencia lo lee para evaluar pilares nuevos y escribe un mapa de riesgo en formato GeoJSON. Los hooks observan cada corrida sin formar parte de ningún pipeline y registran los modelos en MLflow. Los datos aparecen en azul, los pipelines en gris, el modelo y sus registros en verde y los hooks en rojo."
+flowchart TB
+    DB[("geotechnical.db")] --> TR["Entrenamiento<br/>procesamiento,<br/>dos modelos<br/>y reporte"]
+    TR --> M(["Bosque aleatorio<br/>versionado"])
+    NP[("new_pillars")] --> INF["Pipeline<br/>inference"]
+    M --> INF
+    INF --> RM(["risk_map<br/>GeoJSON"])
+    H["Hooks<br/>tiempos, trazas<br/>y MLflow"] -.-> TR
+    H -.-> INF
+    H --> ML(["Corridas<br/>en MLflow"])
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef model fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef hook fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class DB,NP,RM data
+    class TR,INF step
+    class M,ML model
+    class H hook
+```
+
+El proyecto completo se puede descargar y recorrer archivo por archivo en el explorador que sigue, ordenado según la lectura natural. No es necesario leerlo ahora; volveremos a cada archivo a medida que avancemos:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="pillar-collapse.zip" download="pillar-collapse.zip">Descargar pillar-collapse.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto pillar-collapse en su versión para desarrollo y despliegue" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+Copiamos el proyecto a la carpeta de trabajo, dejamos el archivo CSV en la capa de datos crudos y creamos la base de datos con el script que ya conocimos en la clase anterior:
+
+```{python}
+# Copiamos el proyecto a la carpeta de trabajo, sin cachés de Python.
+project_dir = WORK_DIR / "pillar-collapse"
+shutil.copytree(
+    "pillar-collapse",
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__"),
+)
+
+# Ubicamos el archivo CSV en la capa de datos crudos.
+shutil.copy("datasets/pillars_data.csv", project_dir / "data/01_raw/pillars_data.csv")
+
+# Creamos la base de datos SQLite con el script del proyecto.
+completed = subprocess.run(
+    [sys.executable, "scripts/create_geotechnical_db.py", "data/01_raw/pillars_data.csv"],
+    cwd=project_dir,
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+print(completed.stdout)
+```
+
+Igual que en la clase anterior, la cadena de conexión con la base de datos vive en `conf/local/credentials.yml`, que nunca se versiona, y ese archivo la lee desde una variable de entorno. Escribimos el archivo y definimos la variable:
+
+```{python}
+# Escribimos las credenciales locales, que leen la conexión desde una variable de entorno.
+credentials_text = "geotechnical_db:\n  con: ${oc.env:GEOTECHNICAL_DB_CON}\n"
+(project_dir / "conf/local/credentials.yml").write_text(credentials_text, encoding="utf-8")
+
+# Definimos la variable de entorno con la cadena de conexión.
+os.environ["GEOTECHNICAL_DB_CON"] = "sqlite:///data/01_raw/geotechnical.db"
+```
+
+Con eso, el proyecto está listo. Ejecutémoslo completo una primera vez, para entrenar los modelos que usaremos durante el resto de la clase:
+
+```{python}
+# Ejecutamos el pipeline por defecto y guardamos el registro completo.
+first_run_log = run_kedro(["run"], cwd=project_dir)
+print(summarize_run(first_run_log, keywords=["completed successfully"]))
+```
+
+La corrida terminó bien. Más adelante volveremos a su registro, porque contiene información que dejaron los hooks. Por ahora basta con saber que en la capa de modelos quedó un bosque aleatorio entrenado, listo para que lo usemos.
+
+## El ciclo de desarrollo
+
+Desarrollar un proyecto no es escribir su código una vez: Es cambiarlo muchas veces, a lo largo de meses, a veces entre varias personas. Cada cambio arriesga romper algo que funcionaba, y las prácticas de esta sección existen para que ese riesgo sea pequeño y, cuando algo se rompe, se note pronto. Ninguna es exclusiva de <strong><font color='darkmagenta'>Kedro</font></strong>; lo que <strong><font color='darkmagenta'>Kedro</font></strong> aporta es un lugar previsto para cada una, porque su plantilla de proyecto ya trae la configuración de pruebas, de estilo y de logging.
+
+### Administración de dependencias
+
+Una **dependencia** es una librería que nuestro proyecto necesita para funcionar. El proyecto `pillar-collapse` usa <strong><font color='darkmagenta'>Pandas</font></strong>, <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, <strong><font color='darkmagenta'>Kedro</font></strong> y <strong><font color='darkmagenta'>MLflow</font></strong>, entre otras, y cada una de ellas usa a su vez otras librerías. El problema es que las librerías cambian: Una versión nueva de <strong><font color='darkmagenta'>Pandas</font></strong> puede cambiar el resultado de una operación, renombrar un argumento o dejar de aceptar algo que antes aceptaba. Un proyecto que funcionaba en el computador de quien lo escribió puede fallar en el de un colega, o peor, entregar resultados distintos sin fallar, sólo porque allí están instaladas otras versiones.
+
+La **administración de dependencias** es el conjunto de prácticas que evita ese problema, y descansa en tres piezas:
+
+- **Un ambiente virtual:** Una carpeta con un intérprete de Python y sus propias librerías, aislada de las de otros proyectos. Así, cada proyecto puede usar las versiones que necesita sin interferir con los demás. Ya creamos uno en la primera clase del módulo, con `python -m venv .venv`.
+- **Una declaración de dependencias:** La lista de librerías que el proyecto necesita, con el rango de versiones que acepta. En un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, vive en el archivo `pyproject.toml`.
+- **Un archivo de bloqueo:** Un registro de las versiones exactas que se instalaron, incluidas las de las dependencias de nuestras dependencias, para poder reconstruir el mismo ambiente en otra máquina. Lo generan herramientas como <strong><font color='dodgerblue'>uv</font></strong> (el archivo `uv.lock`) o <strong><font color='dodgerblue'>Pipenv</font></strong> (el archivo `Pipfile.lock`, que es el que usa el ambiente de este blog).
+
+Leamos la declaración de dependencias de nuestro proyecto. Como `pyproject.toml` está escrito en TOML, lo leemos con `tomllib`, que lo convierte en un diccionario de Python:
+
+```{python}
+# Leemos el archivo pyproject.toml del proyecto.
+with open(project_dir / "pyproject.toml", "rb") as file:
+    pyproject = tomllib.load(file)
+
+# Mostramos las dependencias del proyecto y las del grupo de desarrollo.
+print("Dependencias del proyecto:")
+for dependency_i in pyproject["project"]["dependencies"]:
+    print(f"  {dependency_i}")
+
+print("Dependencias de desarrollo:")
+for dependency_i in pyproject["dependency-groups"]["dev"]:
+    print(f"  {dependency_i}")
+```
+
+Cada línea es una **especificación de versión**: El nombre de la librería, opcionalmente unos **extras** entre corchetes y un rango de versiones aceptadas. Leamos tres de ellas:
+
+- **`kedro[server]~=1.9.0`:** El operador `~=` significa "versión compatible": Acepta cualquier versión 1.9.x, desde la 1.9.0 en adelante, pero no la 1.10. Es una forma de aceptar correcciones de errores sin aceptar funcionalidades nuevas que podrían cambiar el comportamiento. El extra `server` pide instalar, además de <strong><font color='darkmagenta'>Kedro</font></strong>, las librerías que necesita su servidor HTTP, que usaremos más adelante.
+- **`mlflow>=3.0`:** Acepta cualquier versión desde la 3.0. Es un rango más amplio, adecuado para una librería cuya interfaz básica (registrar parámetros y métricas) es estable.
+- **`kedro-datasets[pandas-csvdataset,...]>=10.0`:** Los extras eligen qué tipos de dataset instalar, cada uno con sus propias dependencias. Pedimos sólo los que usamos.
+
+Las dependencias de desarrollo forman un grupo aparte porque sólo las necesita quien modifica el proyecto, no quien lo ejecuta: Un servidor que corre el pipeline todas las noches no necesita <strong><font color='darkmagenta'>pytest</font></strong> ni <strong><font color='darkmagenta'>Ruff</font></strong>, las herramientas de pruebas y de estilo que veremos en un momento.
+
+La declaración dice qué versiones **acepta** el proyecto; lo que está **instalado** puede ser cualquier versión dentro de ese rango. La función `version()` del módulo `importlib.metadata` nos dice qué versión hay en el ambiente actual:
+
+```{python}
+# Consultamos la versión instalada de algunas dependencias.
+for package_i in ["kedro", "kedro-datasets", "mlflow", "pandas", "scikit-learn"]:
+    print(f"{package_i}: {metadata.version(package_i)}")
+```
+
+Esa diferencia entre lo aceptado y lo instalado es la razón de ser del archivo de bloqueo. Con sólo la declaración, dos personas que instalan el proyecto con un mes de diferencia pueden terminar con versiones distintas de <strong><font color='darkmagenta'>Pandas</font></strong>, ambas dentro del rango. Con el archivo de bloqueo, ambas instalan exactamente las mismas.
+
+::: {.callout-note}
+## Rangos amplios o versiones exactas
+
+La regla práctica depende de quién va a instalar el código. Una **librería**, que otros proyectos instalan junto a muchas otras, debe declarar rangos amplios: Si fijara versiones exactas, chocaría con las de los demás. Una **aplicación**, como nuestro proyecto, que se instala sola en su propio ambiente, puede y debe fijar versiones exactas en su archivo de bloqueo, para que cada instalación sea idéntica. Por eso un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> suele tener ambas piezas: Rangos razonables en `pyproject.toml` y versiones exactas en el archivo de bloqueo que se versiona junto al código.
+:::
+
+### Logging
+
+Cuando un proyecto corre en un servidor, nadie mira su pantalla. Lo único que queda para saber qué pasó (qué datos se leyeron, cuánto tardó cada paso, por qué falló) es lo que el propio proyecto haya escrito mientras corría. El **logging** es la práctica de escribir esos mensajes de forma estructurada, y en Python la ofrece el módulo `logging` de la librería estándar, que <strong><font color='darkmagenta'>Kedro</font></strong> usa para todos sus mensajes.
+
+Hasta ahora lo hemos usado sin detenernos en él. Sus cuatro piezas son:
+
+- **Logger:** El objeto que emite los mensajes. Se crea con `logging.getLogger(nombre)`, y la convención es llamarlo como el módulo que lo usa, con `logging.getLogger(__name__)`. Los nombres forman una jerarquía separada por puntos: El logger `pillar_collapse.hooks` es hijo de `pillar_collapse`, y hereda su configuración salvo que se le indique otra.
+- **Nivel:** La importancia de cada mensaje, y el umbral bajo el cual un logger descarta los mensajes. La @tbl-niveles-logging resume los cinco niveles estándar.
+- **Handler:** El destino de los mensajes: La consola, un archivo o un servicio de monitoreo.
+- **Formatter:** El formato de cada línea, por ejemplo con el nivel, el nombre del logger y el texto.
+
+| Nivel | Uso típico | Ejemplo en nuestro proyecto |
+|---|---|---|
+| `DEBUG` | Detalle para diagnosticar un problema; normalmente oculto | Cada momento del ciclo de vida de una corrida |
+| `INFO` | Hitos normales de una ejecución | Un nodo terminó, y cuánto tardó |
+| `WARNING` | Algo inesperado que no impide continuar | Un dataset se reemplazó en tiempo de ejecución |
+| `ERROR` | Una operación falló | Un nodo no pudo ejecutarse |
+| `CRITICAL` | El programa no puede seguir | La base de datos no responde |
+
+: Los cinco niveles estándar del módulo `logging`, de menor a mayor importancia. Un logger con nivel `INFO` emite los mensajes `INFO`, `WARNING`, `ERROR` y `CRITICAL`, y descarta los `DEBUG`. {#tbl-niveles-logging}
+
+En un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, toda esta configuración vive en `conf/logging.yml`, que <strong><font color='darkmagenta'>Kedro</font></strong> aplica al comenzar cada corrida si la variable de entorno `KEDRO_LOGGING_CONFIG` apunta a él. Leamos el de esta clase:
+
+```{python}
+# Mostramos la configuración de logging del proyecto.
+print((project_dir / "conf/logging.yml").read_text(encoding="utf-8"))
+```
+
+El archivo declara un formatter (`simple`), un handler que escribe en la consola y un nivel para cada familia de loggers. Lo interesante está en la sección `loggers`. El paquete `pillar_collapse` registra sus mensajes desde el nivel `INFO`, salvo uno de sus hijos, `pillar_collapse.hooks.lifecycle`, que pertenece a un hook que veremos más adelante y que escribe todos sus mensajes con nivel `DEBUG`: Con el nivel `INFO` declarado aquí, esos mensajes se descartan. Y <strong><font color='darkmagenta'>MLflow</font></strong> y <strong><font color='darkmagenta'>Alembic</font></strong> (una librería que <strong><font color='darkmagenta'>MLflow</font></strong> usa para administrar su base de datos) sólo muestran advertencias, porque informan cada conexión y cada migración, información que aquí sólo agrega ruido.
+
+Esa organización por niveles permite cambiar cuánto vemos sin tocar el código. Para ver las trazas del ciclo de vida, basta con escribir una variante del archivo en que ese logger tenga nivel `DEBUG` y apuntar la variable de entorno a ella:
+
+```{python}
+# Escribimos una variante de la configuración de logging con las trazas activadas.
+logging_text = (project_dir / "conf/logging.yml").read_text(encoding="utf-8")
+debug_logging_text = logging_text.replace(
+    "  pillar_collapse.hooks.lifecycle:\n    level: INFO",
+    "  pillar_collapse.hooks.lifecycle:\n    level: DEBUG",
+)
+(project_dir / "conf/logging_debug.yml").write_text(debug_logging_text, encoding="utf-8")
+```
+
+Ejecutamos ahora el pipeline de procesamiento con esa variante, y conservamos sólo los mensajes del logger del ciclo de vida:
+
+```{python}
+# Ejecutamos el procesamiento con las trazas del ciclo de vida activadas.
+debug_log = run_kedro(
+    ["run", "--pipelines", "data_processing"],
+    cwd=project_dir,
+    extra_env={"KEDRO_LOGGING_CONFIG": "conf/logging_debug.yml"},
+)
+
+# Conservamos sólo las trazas del ciclo de vida.
+lifecycle_log = summarize_run(debug_log, keywords=["hooks.lifecycle"])
+print(lifecycle_log)
+```
+
+Aparecieron mensajes que en la corrida anterior no estaban, sin cambiar una línea de código: Sólo cambiamos el nivel de un logger. Leeremos esta traza con calma cuando estudiemos el ciclo de vida de una corrida. Por ahora, lo importante es la idea: Un proyecto bien instrumentado escribe mucho más de lo que muestra, y la configuración de logging decide qué se ve en cada situación. En desarrollo podemos querer todo; en producción, sólo los hitos y los problemas.
+
+::: {.callout-tip}
+## Logging en un archivo
+
+En un servidor, la consola desaparece cuando termina el proceso. Para conservar los mensajes, se agrega a `logging.yml` un segundo handler que escriba en un archivo, típicamente un `logging.handlers.RotatingFileHandler`, que crea un archivo nuevo cuando el actual alcanza un tamaño máximo y conserva una cantidad fija de archivos antiguos. Así, el registro nunca llena el disco. La plantilla de <strong><font color='darkmagenta'>Kedro</font></strong> incluye un ejemplo comentado de esta configuración.
+:::
+
+::: {.callout-note}
+## Logging no es seguimiento de experimentos
+
+Es tentador usar el logging para guardar también las métricas de cada modelo, por ejemplo con un mensaje `INFO` que diga "AUC = 0.925". Funciona, pero deja esas métricas enterradas en archivos de texto, mezcladas con miles de otras líneas e imposibles de comparar entre corridas. El logging responde a la pregunta "¿qué pasó en esta ejecución?". La pregunta "¿qué modelo, con qué parámetros, obtuvo qué resultado?" es de otro tipo y tiene herramientas propias. En este proyecto, esa herramienta es <strong><font color='darkmagenta'>MLflow</font></strong>, que presentaremos cuando estudiemos los hooks.
+:::
+
+### Pruebas automáticas
+
+Una **prueba automática** es un fragmento de código que ejecuta otra parte del código y verifica que su resultado sea el esperado. Su valor no está en encontrar errores la primera vez, sino en todas las veces siguientes: Cada vez que alguien cambia el proyecto, las pruebas vuelven a verificar, en segundos, todo lo que antes funcionaba. Sin ellas, la única forma de saber si un cambio rompió algo es ejecutar el proyecto completo y revisar sus resultados a mano, algo que en la práctica nadie hace después de cada cambio.
+
+En Python, la herramienta habitual es <strong><font color='darkmagenta'>pytest</font></strong>. Su funcionamiento se basa en convenciones de nombres: Busca dentro de la carpeta `tests/` los archivos cuyo nombre empieza con `test_`, dentro de ellos las funciones cuyo nombre empieza con `test_`, y ejecuta cada una. Una prueba pasa si termina sin errores y falla si alguna instrucción `assert` (que verifica que una condición sea verdadera) no se cumple o si ocurre una excepción inesperada.
+
+Las pruebas de este proyecto están organizadas igual que el código que prueban:
+
+```{python}
+# Mostramos la carpeta de pruebas del proyecto.
+print_tree(project_dir / "tests")
+```
+
+Veamos una de las pruebas nuevas, la del nodo de inferencia. Ese nodo recibe un clasificador ya entrenado, y para probarlo no queremos entrenar un modelo real, que sería lento y cuyo resultado no conocemos de antemano. En su lugar, la prueba define un clasificador de juguete que entrega probabilidades fijadas por nosotros, de modo que sabemos exactamente qué debería responder el nodo:
+
+```{python}
+# Mostramos el archivo de pruebas de los nodos de inferencia.
+print((project_dir / "tests/pipelines/inference/test_nodes.py").read_text(encoding="utf-8"))
+```
+
+El archivo usa dos herramientas de <strong><font color='darkmagenta'>pytest</font></strong> que vale la pena presentar:
+
+- **Fixture:** Una función marcada con el decorador `@pytest.fixture` que prepara un dato de prueba. Cuando una prueba declara un argumento con el mismo nombre que una fixture (aquí, `new_pillars`), <strong><font color='darkmagenta'>pytest</font></strong> ejecuta la fixture y le entrega su resultado. Así, varias pruebas comparten los mismos datos sin repetirlos. <strong><font color='darkmagenta'>pytest</font></strong> trae algunas fixtures incorporadas, como `tmp_path`, una carpeta temporal nueva para cada prueba, que usan las pruebas del dataset personalizado.
+- **Parametrización:** El decorador `@pytest.mark.parametrize` ejecuta una misma prueba con varios conjuntos de argumentos. La prueba `test_priority_depends_on_threshold()` se ejecuta tres veces, con tres umbrales distintos y la cantidad de pilares prioritarios que esperamos en cada caso.
+
+Ejecutemos todas las pruebas del proyecto. La opción `-v` (de *verbose*) lista cada prueba con su resultado, y `-p no:anyio` desactiva un complemento de <strong><font color='darkmagenta'>pytest</font></strong> que instala otra librería del ambiente y que no usamos:
+
+```{python}
+# Ejecutamos las pruebas del proyecto.
+test_log = run_module("pytest", ["-v", "-p", "no:anyio"], cwd=project_dir)
+print(summarize_run(test_log, keywords=["PASSED", "FAILED", "passed", "failed"]))
+```
+
+Las 17 pruebas pasan, en un par de segundos. Las tres versiones de la prueba parametrizada aparecen por separado, identificadas por sus argumentos entre corchetes. Veamos ahora para qué sirve todo esto. Supongamos que alguien decide traducir las prioridades al español y cambia `"high"` por `"alta"` en el nodo de inferencia, sin acordarse de que el resto del proyecto (y quizás el software de geomecánica que lee el mapa) espera `"high"`. Hagamos ese cambio y volvamos a ejecutar las pruebas:
+
+```{python}
+# Simulamos un cambio descuidado en el nodo de inferencia.
+inference_nodes = project_dir / "src/pillar_collapse/pipelines/inference/nodes.py"
+original_nodes_text = inference_nodes.read_text(encoding="utf-8")
+inference_nodes.write_text(
+    original_nodes_text.replace('{True: "high"', '{True: "alta"'),
+    encoding="utf-8",
+)
+
+# Ejecutamos las pruebas y conservamos las líneas que resumen el resultado.
+test_log = run_module("pytest", ["-p", "no:anyio"], cwd=project_dir)
+print(summarize_run(test_log, keywords=["FAILED", "passed", "failed"]))
+```
+
+Dos pruebas fallaron, y el resumen dice cuáles: Las versiones de `test_priority_depends_on_threshold()` en que esperábamos al menos un pilar prioritario. La tercera versión, con umbral 0.95, sigue pasando, porque ahí no esperábamos ningún pilar `"high"` y, efectivamente, no hay ninguno. El cambio se detectó antes de llegar a producción, en segundos y sin ejecutar el pipeline. Restauramos el archivo original:
+
+```{python}
+# Restauramos el nodo de inferencia original.
+inference_nodes.write_text(original_nodes_text, encoding="utf-8")
+```
+
+::: {.callout-note}
+## Qué probar en un proyecto de datos
+
+No todo merece una prueba, y las mejores pruebas de un proyecto de datos suelen ser pequeñas. Las que más rinden son las de los **nodos**, con tablas mínimas construidas a mano, como las de este proyecto; las de **estructura**, que verifican cómo se conectan los pipelines sin ejecutarlos, como las que escribimos en la clase anterior; y las de los **casos de borde**, como una columna faltante o un identificador repetido. Lo que no conviene es probar el desempeño del modelo con un umbral fijo ("el AUC debe ser mayor que 0.9"): Eso no es una prueba de que el código funcione, sino una afirmación sobre los datos, y tiene su lugar en el monitoreo, no en las pruebas. Para saber qué fracción del código ejecutan las pruebas existe la **cobertura**, que se mide con el complemento <strong><font color='darkmagenta'>pytest-cov</font></strong>; la plantilla de <strong><font color='darkmagenta'>Kedro</font></strong> lo trae configurado.
+:::
+
+### Formato y linting
+
+Un proyecto que mantienen varias personas termina escrito en varios estilos: Comillas simples y dobles, líneas de cien caracteres y de cuarenta, importaciones en cualquier orden. Nada de eso cambia lo que hace el código, pero hace más difícil leerlo y llena el historial de cambios de diferencias irrelevantes. Dos herramientas resuelven el problema:
+
+- **Formateador:** Reescribe el código con un estilo único y fijo: Sangrías, espacios, comillas, saltos de línea. No cambia lo que hace el código, sólo cómo se ve.
+- **Linter:** Revisa el código en busca de errores probables y malas prácticas, sin ejecutarlo: Una importación que no se usa, una variable que se define y nunca se lee, una comparación con `None` escrita como `== None`. El nombre viene de *lint*, la pelusa que se acumula en la ropa: Pequeñas cosas que no rompen nada por sí solas, pero que conviene quitar.
+
+La plantilla de <strong><font color='darkmagenta'>Kedro</font></strong> usa <strong><font color='darkmagenta'>Ruff</font></strong>, que cumple ambas funciones y es muy rápido. Su configuración vive en `pyproject.toml`, en las secciones `[tool.ruff]`:
+
+```{python}
+# Mostramos la configuración de Ruff del proyecto.
+print(json.dumps(pyproject["tool"]["ruff"], indent=2))
+```
+
+La lista `select` elige qué familias de reglas revisar, cada una identificada por un prefijo: `F` son errores lógicos (por ejemplo, nombres no definidos o importaciones sin uso), `E` y `W` son reglas de estilo, `I` exige un orden fijo de las importaciones, `UP` sugiere sintaxis moderna de Python, `PL` incorpora reglas de buenas prácticas (por ejemplo, funciones con demasiados argumentos) y `T201` prohíbe `print()`, porque en un proyecto los mensajes deben pasar por el logging. La lista `ignore` desactiva reglas puntuales, y `per-file-ignores` lo hace sólo en algunos archivos: Aquí permite `print()` en la carpeta `scripts/`, donde los scripts de línea de comandos sí deben imprimir.
+
+Para ver a <strong><font color='darkmagenta'>Ruff</font></strong> en acción, escribamos un módulo descuidado, fuera del proyecto, que suma el tonelaje de los pilares que superan un umbral:
+
+```{python}
+# Escribimos un módulo con varios problemas de estilo y de lógica.
+sandbox_dir = WORK_DIR / "sandbox"
+sandbox_dir.mkdir()
+messy_code = '''import pandas as pd
+import os
+from pathlib import Path
+import numpy as np
+
+def summarize_tonnage(df, threshold = None):
+    if threshold == None:
+        threshold=0
+    print('Filas:', len(df))
+    total=df[df.tonnage>threshold].tonnage.sum()
+    return total
+'''
+(sandbox_dir / "tonnage.py").write_text(messy_code, encoding="utf-8")
+```
+
+Ejecutamos el linter con las mismas reglas del proyecto. La opción `--config` le indica dónde leerlas, y `--output-format concise` pide una línea por problema:
+
+```{python}
+# Revisamos el módulo con las reglas del proyecto.
+print(
+    run_module(
+        "ruff",
+        [
+            "check",
+            "tonnage.py",
+            "--config",
+            str(project_dir / "pyproject.toml"),
+            "--output-format",
+            "concise",
+        ],
+        cwd=sandbox_dir,
+    )
+)
+```
+
+Cada línea indica el archivo, la fila y la columna del problema, el código de la regla y una explicación. Encontró importaciones desordenadas (`I001`), cuatro importaciones que no se usan (`F401`), la comparación con `None` escrita con `==` en lugar de `is` (`E711`) y el `print()` (`T201`). La marca `[*]` indica que el problema se puede corregir automáticamente con `ruff check --fix`. Veamos ahora qué cambiaría el formateador, con la opción `--diff`, que muestra los cambios sin aplicarlos:
+
+```{python}
+# Mostramos los cambios que haría el formateador.
+print(
+    run_module(
+        "ruff",
+        [
+            "format",
+            "tonnage.py",
+            "--diff",
+            "--config",
+            str(project_dir / "pyproject.toml"),
+        ],
+        cwd=sandbox_dir,
+    )
+)
+```
+
+Las líneas que empiezan con `-` son las originales, y las que empiezan con `+`, su versión formateada: Comillas dobles en lugar de simples, espacios alrededor de los operadores, ningún espacio alrededor del `=` de un argumento por defecto y dos líneas en blanco antes de una función. Por último, comprobemos que el proyecto completo cumple ambas revisiones:
+
+```{python}
+# Revisamos el proyecto completo con el linter y el formateador.
+print(run_module("ruff", ["check", "."], cwd=project_dir))
+print(run_module("ruff", ["format", "--check", "."], cwd=project_dir))
+```
+
+El proyecto está limpio. Para llegar ahí hubo que tomar dos decisiones que vale la pena mostrar. La primera: Dos reglas se desactivaron a propósito en líneas puntuales, con un comentario `# noqa` (de *no quality assurance*) seguido del código de la regla. El dataset personalizado tiene más argumentos de los que <strong><font color='darkmagenta'>Ruff</font></strong> considera razonables, y el hook de <strong><font color='darkmagenta'>MLflow</font></strong> importa la librería dentro de una función en lugar de al comienzo del archivo; en ambos casos es intencional, y el comentario lo explica justo encima. Un `# noqa` sin explicación, en cambio, suele ser una forma de esconder un problema.
+
+La segunda decisión es de estilo. A lo largo del blog escribimos los encadenamientos de métodos con el objeto en su propia línea, seguido de un método por línea. El formateador de <strong><font color='darkmagenta'>Ruff</font></strong> sigue otra convención: Junta el primer método con el objeto, como en `pillars_raw.rename(...)` seguido de `.drop(...)` en la línea siguiente, y une las cadenas cortas en una sola línea. En un notebook didáctico podemos elegir el estilo que mejor se lee, pero en un proyecto compartido la regla es otra: El estilo lo decide la herramienta, no las preferencias de cada persona, porque lo valioso es que sea uniforme y automático. Por eso, desde esta clase, el código del proyecto sigue al formateador.
+
+::: {.callout-tip}
+## Revisiones automáticas antes de cada commit
+
+Ejecutar las pruebas, el linter y el formateador a mano depende de que alguien se acuerde. Hay dos formas habituales de volverlo automático. La primera son los **ganchos de Git** (*pre-commit hooks*), que ejecutan las revisiones cada vez que alguien intenta guardar un cambio en el repositorio y lo impiden si algo falla; la herramienta <strong><font color='dodgerblue'>pre-commit</font></strong> los administra. La segunda es la **integración continua**, un servicio (como <strong><font color='dodgerblue'>GitHub Actions</font></strong>) que ejecuta las mismas revisiones en un servidor cada vez que alguien propone un cambio, y lo marca como aprobado o rechazado antes de incorporarlo.
+:::
+
+### Depuración
+
+**Depurar** es encontrar la causa de un error. En un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, el error casi siempre ocurre dentro de un nodo, y la estrategia más útil se basa en una propiedad que construimos desde la primera clase: Los nodos son funciones puras, que no saben de dónde vienen sus datos. Eso significa que cualquier nodo se puede reproducir fuera del pipeline, en un notebook, con sus mismas entradas.
+
+Provoquemos un error realista. Supongamos que alguien cree que la columna identificadora de la base de datos se llama `pillar_code` y la entrega como parámetro de la corrida:
+
+```{python}
+# Ejecutamos el procesamiento con un nombre de columna equivocado.
+error_log = run_kedro(
+    ["run", "--pipelines", "data_processing", "--params", "id_column=pillar_code"],
+    cwd=project_dir,
+)
+
+# Mostramos las líneas que identifican el error.
+print(summarize_run(error_log, keywords=["Running node", "failed", "Error", "KeyError"]))
+```
+
+El registro dice tres cosas, y en este orden conviene leerlas. Primero, **qué nodo** falló: `prepare_pillars_node`. Segundo, **qué excepción** se produjo: Un `KeyError`, el error de <strong><font color='darkmagenta'>Pandas</font></strong> cuando se pide una columna que no existe, con el nombre de esa columna. Tercero, **dónde retomar**: <strong><font color='darkmagenta'>Kedro</font></strong> sugiere al final un comando con la opción `--from-nodes`, que vimos en la clase anterior, para repetir la corrida desde el nodo que falló sin volver a ejecutar los anteriores.
+
+Con el nodo identificado, lo reproducimos en el notebook. Abrimos una sesión del proyecto, leemos desde el catálogo las mismas entradas que recibió el nodo y llamamos a su función directamente. Como en la clase anterior, trabajamos desde la carpeta del proyecto con `contextlib.chdir()`, para que las rutas relativas del catálogo apunten al lugar correcto:
+
+```{python}
+# Abrimos una sesión del proyecto y leemos la entrada del nodo que falló.
+with contextlib.chdir(project_dir):
+    bootstrap_project(project_dir)
+    with KedroSession.create(project_path=project_dir) as session:
+        catalog = session.load_context().catalog
+        pillars_raw = catalog.load("pillars_raw")
+
+# Importamos la función del nodo desde el paquete del proyecto.
+from pillar_collapse.pipelines.data_processing.nodes import prepare_pillars
+```
+
+La función `bootstrap_project()`, además de leer los ajustes del proyecto, agrega la carpeta `src/` a la lista de lugares donde Python busca módulos; por eso podemos importar `prepare_pillars()` desde el paquete `pillar_collapse`. Ahora reproducimos el error con la entrada real:
+
+```{python}
+# Reproducimos el error llamando a la función del nodo con la entrada real.
+try:
+    prepare_pillars(pillars_raw, id_column="pillar_code")
+except KeyError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Es el mismo error, pero ahora lo tenemos en nuestras manos: Podemos inspeccionar la entrada con todas las herramientas de <strong><font color='darkmagenta'>Pandas</font></strong>. Busquemos las columnas cuyo nombre sugiere un identificador:
+
+```{python}
+# Buscamos las columnas que parecen identificadores.
+print([column_i for column_i in pillars_raw.columns if "id" in column_i])
+```
+
+La columna se llama `id_pilar`, que es justamente el valor por defecto de `parameters_data_processing.yml`. El error no estaba en el código, sino en el parámetro de la corrida. Este patrón (identificar el nodo en el registro, cargar sus entradas desde el catálogo y llamar a la función) resuelve la gran mayoría de los errores de un proyecto de datos, porque reduce un pipeline completo a una sola función con una sola entrada.
+
+::: {.callout-tip}
+## Depuradores
+
+Cuando el error está en la lógica de una función y no basta con mirar sus entradas, la herramienta es un **depurador**: Un programa que detiene la ejecución en una línea elegida y permite inspeccionar cada variable, avanzar instrucción por instrucción y evaluar expresiones. En Python, basta con escribir `breakpoint()` dentro de una función para que, al ejecutarla, se abra el depurador de la librería estándar, `pdb`, en ese punto. Los editores como <strong><font color='dodgerblue'>Visual Studio Code</font></strong> ofrecen una interfaz gráfica para lo mismo: Se marca una línea con un clic y se lanza `kedro run` en modo de depuración, declarando en el archivo `.vscode/launch.json` una configuración con `"module": "kedro"` y `"args": ["run"]`. La ejecución se detiene en la línea marcada, dentro del nodo, con todo el pipeline funcionando alrededor.
+:::
+
+### Inspección de un proyecto
+
+A veces no buscamos un error, sino entender un proyecto: Qué pipelines tiene, qué datasets declara, qué parámetros usa. Ya conocemos dos formas de hacerlo. La primera son los comandos de la línea de comandos que vimos en la clase anterior, como `kedro registry list` o `kedro catalog describe-datasets`. La segunda es la **sesión interactiva**: El comando `kedro ipython` (o `kedro jupyter lab`, para un notebook) abre una consola de Python con cuatro variables ya cargadas, `catalog`, `context`, `pipelines` y `session`, desde las que se puede leer cualquier dataset o recorrer cualquier pipeline. Es, en esencia, lo que acabamos de hacer a mano para depurar.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> 1.9 agrega una tercera forma, pensada para que otros programas lean un proyecto: La función `get_project_snapshot()`, del módulo `kedro.inspection`. Entrega una **fotografía** del proyecto, de sólo lectura: Sus metadatos, sus pipelines con sus nodos, sus datasets con su tipo y los nombres de sus parámetros, sin ejecutar ningún nodo ni leer ningún dato. Tomemos la del nuestro:
+
+```{python}
+# Tomamos una fotografía de sólo lectura del proyecto.
+with contextlib.chdir(project_dir):
+    snapshot = get_project_snapshot(project_path=project_dir)
+
+# Mostramos los metadatos del proyecto.
+print(snapshot.metadata)
+```
+
+El objeto tiene cuatro atributos: `metadata`, `pipelines`, `datasets` y `parameters`. Resumamos los pipelines registrados en una tabla, con la cantidad de nodos de cada uno:
+
+```{python}
+# Resumimos los pipelines registrados.
+pd.DataFrame(
+    {
+        "pipeline": [pipeline_i.name for pipeline_i in snapshot.pipelines],
+        "nodes": [len(pipeline_i.nodes) for pipeline_i in snapshot.pipelines],
+    }
+)
+```
+
+Y contemos los datasets del catálogo según su tipo:
+
+```{python}
+# Contamos los datasets declarados según su tipo.
+(
+    pd.Series([dataset_i.type for dataset_i in snapshot.datasets.values()])
+    .value_counts()
+    .rename_axis("type")
+    .rename("datasets")
+)
+```
+
+Aparece nuestro tipo propio, `pillar_collapse.datasets.GeoJSONPointsDataset`, junto a los de <strong><font color='darkmagenta'>kedro-datasets</font></strong>. Esta función es la base de otras herramientas: <strong><font color='darkmagenta'>Kedro-Viz</font></strong> lee algo muy parecido para dibujar el proyecto, el servidor HTTP que veremos más adelante la expone en una de sus direcciones, y un asistente de inteligencia artificial puede usarla para entender el proyecto antes de modificarlo, que es justamente el tema que sigue.
+
+### Programación asistida con MCP
+
+Hoy buena parte del código se escribe junto a un **asistente de inteligencia artificial**: Un modelo de lenguaje integrado en el editor, que propone código, lo explica, lo corrige y, en su modo más autónomo, ejecuta tareas completas como crear archivos o correr comandos. A esta forma de trabajar, en que se describe en lenguaje natural lo que se quiere y el asistente escribe buena parte del código, se le llama informalmente *vibe coding*, un término que acuñó Andrej Karpathy a comienzos de 2025.
+
+Un asistente de este tipo sabe mucho de Python en general, pero tiene dos límites que importan en un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>. El primero es que su conocimiento tiene una fecha de corte: Si se entrenó antes de la versión 1.0 de <strong><font color='darkmagenta'>Kedro</font></strong>, propondrá con toda confianza una sintaxis que ya no existe. El segundo es que no conoce nuestro proyecto: No sabe qué datasets declaramos ni qué convenciones seguimos, salvo que se lo digamos.
+
+El **MCP** (del inglés *Model Context Protocol*) ataca ambos límites. Es un estándar abierto, publicado por Anthropic a fines de 2024, que define cómo un asistente se conecta con fuentes externas de información y de acciones. Funciona con una arquitectura de cliente y servidor:
+
+- **El cliente** vive dentro del editor (por ejemplo, <strong><font color='dodgerblue'>Visual Studio Code</font></strong> con <strong><font color='dodgerblue'>GitHub Copilot</font></strong>, o <strong><font color='dodgerblue'>Cursor</font></strong>) y es el que conversa con el modelo de lenguaje.
+- **El servidor MCP** es un programa aparte que ofrece al asistente tres tipos de recursos: **Herramientas** (acciones que el asistente puede ejecutar), **prompts** (instrucciones preparadas para tareas frecuentes) y **recursos** (documentos o datos que el asistente puede leer).
+
+El equipo de <strong><font color='darkmagenta'>Kedro</font></strong> publica un servidor oficial, <strong><font color='darkmagenta'>kedro-mcp</font></strong>, que entrega al asistente instrucciones actualizadas y curadas sobre cómo trabajar con <strong><font color='darkmagenta'>Kedro</font></strong>. La @fig-arquitectura-mcp muestra cómo encajan las piezas:
+
+```{mermaid}
+%%| label: fig-arquitectura-mcp
+%%| fig-cap: "Arquitectura de la programación asistida con MCP. La persona conversa con el asistente dentro del editor; el cliente MCP del editor consulta al servidor kedro-mcp, que entrega instrucciones actualizadas sobre Kedro, y el asistente propone y aplica cambios en el proyecto, que la persona revisa. Los programas aparecen en gris, el servidor de Kedro en rojo y el proyecto en azul."
+flowchart TB
+    U["Persona"] --> E["Editor con<br/>asistente y<br/>cliente MCP"]
+    E <--> S["Servidor<br/>kedro-mcp"]
+    E --> P[("Proyecto<br/>de Kedro")]
+    P -.-> U
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class U,E step
+    class S central
+    class P data
+```
+
+Instalarlo no requiere escribir código: Se agrega al editor una configuración que indica cómo lanzar el servidor. La documentación de <strong><font color='darkmagenta'>Kedro</font></strong> ofrece enlaces de instalación con un clic para <strong><font color='dodgerblue'>Visual Studio Code</font></strong> y <strong><font color='dodgerblue'>Cursor</font></strong>, y una configuración genérica que sirve en cualquier editor compatible con MCP:
+
+``` json
+{
+  "command": "uvx",
+  "args": ["kedro-mcp@latest"],
+  "env": {
+    "FASTMCP_LOG_LEVEL": "ERROR"
+  },
+  "disabled": false,
+  "autoApprove": []
+}
+```
+
+La clave `command` indica que el servidor se lanza con `uvx`, una herramienta de <strong><font color='dodgerblue'>uv</font></strong> que descarga y ejecuta un paquete de Python en un ambiente temporal, sin instalarlo en el nuestro; `@latest` pide siempre su versión más reciente. Con el servidor conectado, el asistente ofrece tres prompts, que se invocan escribiendo `/` en el chat del editor:
+
+- **`/mcp.Kedro.convert_notebook`:** Convierte un notebook en un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>. Primero analiza el notebook y escribe un plan de conversión en un archivo Markdown, que debemos revisar y aprobar; sólo entonces crea el proyecto con `kedro new`, define los pipelines y llena el catálogo y los parámetros. Es, automatizado, el recorrido que hicimos a mano en la primera clase del módulo.
+- **`/mcp.Kedro.project_migration`:** Migra un proyecto a la versión más reciente de <strong><font color='darkmagenta'>Kedro</font></strong>, también en dos pasos: Un plan que espera aprobación y luego los cambios.
+- **`/mcp.Kedro.general_usage`:** Responde cualquier pregunta sobre <strong><font color='darkmagenta'>Kedro</font></strong> con la información curada del servidor.
+
+Existe también una alternativa sin servidor, <strong><font color='darkmagenta'>kedro-skills</font></strong>, que se instala con `pip install kedro-skills` y escribe dentro del proyecto archivos de orientación que el asistente lee automáticamente cuando editamos, por ejemplo, el catálogo. La documentación lo resume así: Las *skills* le dicen algo al asistente; el MCP le permite hacer algo. Y recomienda usar ambos.
+
+::: {.callout-warning}
+## El asistente propone, el equipo decide
+
+Un asistente acelera mucho el trabajo, pero no cambia quién es responsable del resultado. Tres prácticas hacen la diferencia. Primero, **revisar cada plan antes de aprobarlo**: Los prompts de <strong><font color='darkmagenta'>kedro-mcp</font></strong> se detienen a propósito para esa revisión, y saltársela es renunciar a ella. Segundo, **dejar que las herramientas de esta sección hagan su trabajo**: Las pruebas, el linter y el formateador revisan el código que escribe un asistente con el mismo rigor que el que escribe una persona, y son la mejor defensa contra un cambio que parece correcto y no lo es. Tercero, **nunca entregar secretos**: El asistente no necesita ver `conf/local/credentials.yml` para trabajar, y un proyecto bien organizado, con las credenciales fuera del repositorio, hace fácil que no las vea. En mi experiencia, el asistente rinde mejor en un proyecto ordenado: Con cada cosa en su lugar, sus propuestas son más precisas y mucho más fáciles de revisar.
+:::
+
+## Herramientas avanzadas
+
+Hasta aquí usamos <strong><font color='darkmagenta'>Kedro</font></strong> tal como viene: Sus tipos de dataset, su forma de ejecutar un pipeline, su línea de comandos. Esta sección trata de cómo extenderlo y de cómo usarlo desde otros programas. Veremos cómo enseñarle a leer y escribir un formato nuevo, cómo intervenir en cada momento de una corrida sin tocar los nodos, qué pasa exactamente entre el comando `kedro run` y el último nodo, y cómo convertir un pipeline en un servicio al que otros programas le piden resultados por la red.
+
+### Datasets personalizados
+
+Recordemos qué es un dataset en <strong><font color='darkmagenta'>Kedro</font></strong>: Un objeto que sabe leer y escribir un tipo de dato en un lugar determinado. El catálogo asocia cada nombre (por ejemplo, `pillars_raw`) con uno de esos objetos, y los nodos sólo conocen los nombres. La librería <strong><font color='darkmagenta'>kedro-datasets</font></strong> trae decenas de tipos, desde archivos CSV y Parquet hasta tablas SQL, modelos serializados e imágenes, pero ninguna colección puede cubrir todas las fuentes y destinos de una operación minera. Un historizador tipo PI, el sistema de despacho de la flota, el software de geomecánica o el de planificación hablan cada uno su propio idioma.
+
+Cuando ningún tipo existente sirve, escribimos uno propio. Nuestro caso es el último paso del proyecto: Hasta ahora, las probabilidades de colapso terminaban en una tabla CSV, que el área de geomecánica tendría que abrir, interpretar y llevar a su software de planos. Sería mucho más útil entregarle directamente un **mapa**, en un formato que ese software lea sin conversiones. Ese formato es **GeoJSON**: Un estándar de texto, basado en JSON, que describe objetos geográficos. Un archivo GeoJSON es una colección de objetos (*features*), cada uno con una geometría (aquí, un punto con sus coordenadas) y un diccionario de propiedades. Un mapa con un solo pilar se vería así:
+
+``` json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {"type": "Point", "coordinates": [116.5, 1167.1]},
+      "properties": {"pillar_id": 13, "collapse_proba": 0.68, "priority": "high"}
+    }
+  ]
+}
+```
+
+Los programas de sistemas de información geográfica, como <strong><font color='dodgerblue'>QGIS</font></strong>, y la mayoría del software minero abren estos archivos directamente y dibujan cada punto con sus propiedades. Un detalle honesto: El estándar de GeoJSON supone coordenadas geográficas (longitud y latitud), mientras que nuestros pilares están en el sistema local de la mina, en metros. En la práctica se resuelve declarando el sistema de coordenadas al abrir el archivo, y nuestro dataset ofrece un argumento opcional, `crs`, para escribirlo dentro del archivo cuando se conoce.
+
+Escribir un dataset es cumplir un **contrato**: Heredar de la clase `AbstractDataset` de <strong><font color='darkmagenta'>Kedro</font></strong> e implementar cuatro métodos, que el catálogo llamará en el momento oportuno:
+
+- **`load()`:** Lee los datos desde su lugar de origen y los retorna. El catálogo lo llama cuando un nodo pide el dataset como entrada.
+- **`save()`:** Recibe los datos y los escribe en su destino. El catálogo lo llama cuando un nodo produce el dataset como salida.
+- **`_exists()`:** Indica si los datos ya existen. Lo usa, por ejemplo, la opción `--only-missing-outputs` para saltar los nodos cuyas salidas ya están escritas.
+- **`_describe()`:** Retorna un diccionario que describe el dataset. Aparece en los mensajes y en los errores de <strong><font color='darkmagenta'>Kedro</font></strong>, y ayuda a saber qué archivo falló.
+
+Además, el constructor `__init__()` recibe los argumentos que se escriben en el catálogo. Leamos el dataset del proyecto completo:
+
+```{python}
+# Mostramos el código del dataset personalizado.
+print(
+    (project_dir / "src/pillar_collapse/datasets/geojson_points.py").read_text(
+        encoding="utf-8"
+    )
+)
+```
+
+Vale la pena detenerse en cuatro decisiones del código:
+
+- **Los tipos entre corchetes:** `AbstractDataset[pd.DataFrame, pd.DataFrame]` declara que `save()` recibe un DataFrame y que `load()` retorna un DataFrame. Python no lo verifica al ejecutar, pero los editores y los asistentes lo usan para detectar errores, y deja escrito el contrato para quien lea el código.
+- **fsspec:** El dataset no abre el archivo con `open()`, sino a través de <strong><font color='darkmagenta'>fsspec</font></strong>, una librería que ofrece la misma interfaz para el disco local y para almacenamientos remotos como <strong><font color='dodgerblue'>Amazon S3</font></strong> o <strong><font color='dodgerblue'>Azure Blob Storage</font></strong>. Las funciones `get_protocol_and_path()` y `get_filepath_str()` de <strong><font color='darkmagenta'>Kedro</font></strong> separan el protocolo (por ejemplo, `s3://`) de la ruta. El resultado es que el mismo dataset escribe en el disco del computador o en la nube, según lo que diga el catálogo, sin cambiar una línea.
+- **Argumentos con nombre:** El asterisco de la firma obliga a pasar todo argumento después de `filepath` por su nombre. Así lo hace el catálogo, y evita errores al llamarlo desde el código.
+- **Errores claros:** Si a la tabla le faltan las columnas de coordenadas, `save()` lanza un `DatasetError` que dice cuáles faltan, en lugar de dejar que el error aparezca más adentro con un mensaje incomprensible.
+
+Para usar el dataset, el catálogo lo nombra por su ruta de importación completa, igual que nombra a los de <strong><font color='darkmagenta'>kedro-datasets</font></strong>. Estas son las dos entradas nuevas del catálogo, las de los pilares que llegan y la del mapa de riesgo:
+
+```{python}
+# Mostramos las dos últimas entradas del catálogo.
+catalog_text = (project_dir / "conf/base/catalog.yml").read_text(encoding="utf-8")
+print(catalog_text[catalog_text.index("# Capa raw: Pilares nuevos") :])
+```
+
+Las conecta el pipeline de inferencia, que vimos en la @fig-arquitectura-operacion: Recibe los pilares nuevos, les calcula las mismas características derivadas que a los de entrenamiento, las evalúa con el bosque aleatorio y escribe el mapa. Para probarlo necesitamos pilares "nuevos". No tenemos datos de otro sector, así que usaremos un sustituto honesto: Ocho pilares del conjunto de prueba, que el modelo no vio al entrenar, sin su columna `collapse_flag`. El índice de la tabla `X_test` guardada por el proyecto contiene los identificadores de esos pilares:
+
+```{python}
+# Tomamos ocho pilares del conjunto de prueba y quitamos su condición observada.
+test_ids = pd.read_pickle(project_dir / "data/05_model_input/X_test.pkl").index[:8]
+new_pillars = (
+    pillars
+    .query("id_pilar in @test_ids")
+    .drop(columns="collapse_flag")
+    .reset_index(drop=True)
+)
+
+# Los dejamos en la capa de datos crudos, donde los espera el catálogo.
+new_pillars.to_csv(project_dir / "data/01_raw/new_pillars.csv", index=False)
+print(f"Pilares nuevos: {new_pillars['id_pilar'].tolist()}")
+```
+
+Ejecutamos ahora sólo el pipeline de inferencia:
+
+```{python}
+# Ejecutamos el pipeline de inferencia.
+inference_log = run_kedro(["run", "--pipelines", "inference"], cwd=project_dir)
+print(summarize_run(inference_log, keywords=["Saving data to risk_map", "completed"]))
+```
+
+El catálogo usó nuestro dataset para guardar `risk_map`. Leamos las primeras líneas del archivo que escribió, para comprobar que es un GeoJSON válido:
+
+```{python}
+# Leemos el mapa de riesgo como texto JSON y mostramos su primer objeto.
+risk_map_path = project_dir / "data/07_model_output/risk_map.geojson"
+risk_collection = json.loads(risk_map_path.read_text(encoding="utf-8"))
+print(f"Tipo: {risk_collection['type']}, objetos: {len(risk_collection['features'])}")
+print(json.dumps(risk_collection["features"][0], indent=2))
+```
+
+Y ahora leámoslo de vuelta con el propio dataset, como lo haría cualquier nodo que lo pidiera como entrada. Como `bootstrap_project()` ya agregó la carpeta `src/` del proyecto a las rutas de Python, podemos importar la clase directamente:
+
+```{python}
+# Importamos el dataset personalizado desde el paquete del proyecto.
+from pillar_collapse.datasets import GeoJSONPointsDataset
+
+# Leemos el mapa de riesgo como una tabla.
+risk_map_dataset = GeoJSONPointsDataset(
+    filepath=risk_map_path.as_posix(),
+    x_column="coord_x",
+    y_column="coord_y",
+)
+risk_map_dataset.load().round(3)
+```
+
+La tabla vuelve intacta: Identificador, probabilidad de colapso, prioridad y coordenadas, ordenada de mayor a menor probabilidad. Los pilares con probabilidad sobre 0.5, el umbral de `parameters_inference.yml`, quedaron marcados como prioritarios. Ese umbral no es una decisión estadística sino geomecánica: Cuánto riesgo se tolera antes de reforzar un pilar o cambiar la secuencia de extracción. Por eso vive en la configuración, donde el área responsable puede cambiarlo sin tocar el código.
+
+::: {.callout-note}
+## Un dataset para un historizador o para el sistema de despacho
+
+El mismo contrato sirve para cualquier fuente. Un dataset para un historizador tipo PI recibiría en el catálogo la dirección del servidor, la lista de tags y la ventana de tiempo; su método `load()` consultaría la interfaz de programación del historizador y retornaría una serie de tiempo por tag, y sus credenciales vendrían de `credentials.yml`, como las de nuestra base de datos. Su método `save()`, en cambio, probablemente lanzaría un error, porque un proyecto de análisis no debería escribir en el historizador de la planta. Un dataset para el sistema de despacho haría lo mismo con los ciclos de los camiones. En ambos casos, los nodos no cambian: Siguen recibiendo un DataFrame, sin saber de dónde viene. Antes de escribir uno, conviene revisar la documentación de <strong><font color='darkmagenta'>kedro-datasets</font></strong>, que ya incluye tipos genéricos como `api.APIDataset`, para consultar servicios web, y `pandas.SQLQueryDataset`, que usamos para la base de datos geotécnica.
+:::
+
+### Hooks
+
+Supongamos que queremos medir cuánto tarda cada nodo. La solución ingenua es agregar dos líneas a cada nodo: Una que anote la hora al comenzar y otra que calcule la diferencia al terminar. Funciona, pero ensucia funciones que deberían hacer una sola cosa, obliga a repetir el mismo código en todos los nodos, y si mañana queremos medir también la memoria, hay que volver a editarlos todos. Lo mismo pasa con registrar métricas, validar datos o enviar una alerta cuando algo falla: Son tareas **transversales**, que atañen a todo el pipeline y a ningún nodo en particular.
+
+Los **hooks** de <strong><font color='darkmagenta'>Kedro</font></strong> resuelven ese problema. Un hook es una función que <strong><font color='darkmagenta'>Kedro</font></strong> llama automáticamente en un momento determinado de la corrida: Después de crear el catálogo, antes de ejecutar cada nodo, después de guardar cada dataset. El framework define una lista fija de esos momentos, llamados **especificaciones de hook**, y nosotros escribimos **implementaciones**: Clases con métodos que tienen exactamente el nombre de una especificación, marcados con el decorador `@hook_impl`. El mecanismo viene de <strong><font color='darkmagenta'>pluggy</font></strong>, la misma librería que permite a <strong><font color='darkmagenta'>pytest</font></strong> aceptar complementos. La @tbl-hooks-kedro resume las especificaciones disponibles:
+
+| Especificación | Momento en que se llama | Argumentos más útiles |
+|---|---|---|
+| `after_context_created` | Al crear el contexto, después de leer la configuración | `context` |
+| `after_catalog_created` | Al crear el catálogo | `catalog`, `conf_catalog`, `parameters` |
+| `before_pipeline_run` | Antes del primer nodo | `run_params`, `pipeline`, `catalog` |
+| `before_dataset_loaded` | Antes de leer un dataset | `dataset_name`, `node` |
+| `after_dataset_loaded` | Después de leer un dataset | `dataset_name`, `data`, `node` |
+| `before_node_run` | Antes de ejecutar un nodo | `node`, `inputs`, `catalog` |
+| `after_node_run` | Después de ejecutar un nodo | `node`, `inputs`, `outputs` |
+| `on_node_error` | Cuando un nodo lanza una excepción | `error`, `node`, `inputs` |
+| `before_dataset_saved` | Antes de guardar un dataset | `dataset_name`, `data`, `node` |
+| `after_dataset_saved` | Después de guardar un dataset | `dataset_name`, `data`, `node` |
+| `after_pipeline_run` | Después del último nodo | `run_params`, `run_result`, `pipeline` |
+| `on_pipeline_error` | Cuando la corrida falla | `error`, `run_params`, `pipeline` |
+
+: Especificaciones de hook de Kedro, en el orden en que ocurren durante una corrida. Una implementación sólo necesita declarar los argumentos que usa. {#tbl-hooks-kedro}
+
+Una implementación no necesita recibir todos los argumentos de su especificación: Basta con declarar los que usa, y <strong><font color='darkmagenta'>Kedro</font></strong> le entrega sólo esos. Nuestro proyecto tiene tres clases de hooks en el archivo `hooks.py`. La más simple es la que mide la duración de cada nodo:
+
+```{python}
+# Mostramos la clase que mide la duración de cada nodo.
+hooks_text = (project_dir / "src/pillar_collapse/hooks.py").read_text(encoding="utf-8")
+timing_start = hooks_text.index("class NodeTimingHooks")
+timing_end = hooks_text.index("class LifecycleTraceHooks")
+print(hooks_text[timing_start:timing_end].strip())
+```
+
+La clase guarda la hora de inicio de cada nodo en `before_node_run()` y, en `after_node_run()`, calcula cuánto tardó y lo escribe en el logging. Usa `time.perf_counter()`, un reloj pensado para medir intervalos cortos con precisión. Ningún nodo sabe que lo están midiendo. Para activarla, la registramos en la tupla `HOOKS` del archivo `settings.py`:
+
+```{python}
+# Mostramos el archivo de ajustes del proyecto.
+print((project_dir / "src/pillar_collapse/settings.py").read_text(encoding="utf-8"))
+```
+
+Las tres clases quedan registradas, y su orden no es casual. Cuando varias implementan la misma especificación, <strong><font color='darkmagenta'>Kedro</font></strong> las llama en orden inverso al de la tupla: Primero la última registrada. Pensemos qué pasaría si el hook de tiempos fuera el primero de la tupla. Al terminar un nodo de evaluación, <strong><font color='darkmagenta'>Kedro</font></strong> llamaría primero al `after_node_run()` del hook de <strong><font color='darkmagenta'>MLflow</font></strong>, que abre su base de datos y registra una corrida, y sólo después al del hook de tiempos, que detendría el reloj con todo ese trabajo incluido. La medición diría que evaluar un modelo es lo más lento del pipeline, y sería falso. Al registrar el hook de tiempos al final, su `after_node_run()` es el primero en ejecutarse, y la duración medida es sólo la del nodo. La lección es general: Los hooks no son independientes cuando miden o modifican algo que los otros también tocan.
+
+Ya teníamos los resultados de este hook sin saberlo: Cada corrida de la clase dejó en el registro una línea por nodo con su duración. Extraigamos las de la primera corrida completa con una expresión regular:
+
+```{python}
+# Extraemos del registro de la primera corrida la duración de cada nodo.
+node_durations = (
+    pd.Series(
+        dict(
+            re.findall(r"Nodo (\S+) terminado en ([\d.]+) s", first_run_log)
+        ),
+        name="seconds",
+    )
+    .astype(float)
+    .sort_values()
+)
+node_durations
+```
+
+La @fig-duracion-nodos muestra esas duraciones:
+
+```{python}
+#| label: fig-duracion-nodos
+#| fig-cap: "Duración de cada nodo en la primera corrida completa del proyecto, medida por un hook sin modificar ningún nodo. El entrenamiento del bosque aleatorio domina el tiempo total; el resto de los nodos toma centésimas de segundo o menos."
+fig, ax = plt.subplots(figsize=(9, 4.5))
+
+# Dibujamos una barra horizontal por nodo.
+node_durations.plot.barh(ax=ax, color="#1f77b4")
+
+ax.set_xlabel("Duración (s)")
+ax.set_ylabel("")
+ax.set_title("Duración de cada nodo en una corrida completa", fontweight="bold")
+plt.show()
+```
+
+El entrenamiento del bosque aleatorio, con sus 300 árboles, es por lejos el nodo más lento. Le siguen, muy atrás, su evaluación y la partición de los datos, y todos los demás toman milésimas de segundo. En un proyecto de este tamaño, nada de esto preocupa: La corrida completa tarda un par de segundos. Pero la misma medición, en un proyecto con millones de registros, dice dónde vale la pena optimizar y dónde no, y es la primera pista para decidir cómo repartir un pipeline entre varias máquinas, como veremos en la introducción al despliegue.
+
+### Seguimiento de experimentos con MLflow
+
+El segundo hook del proyecto resuelve un problema que aparece apenas entrenamos más de un modelo. En la clase anterior comparamos una regresión logística con un bosque aleatorio y probamos un bosque más pequeño en el ambiente `dev`. Cada corrida escribió sus métricas en `08_reporting/`, y cada corrida nueva sobrescribió las anteriores. Después de un par de semanas probando hiperparámetros, nadie recuerda qué combinación dio qué resultado, ni con qué versión del código. Lo que necesitamos es una bitácora de experimentos: Un registro permanente y consultable de cada entrenamiento.
+
+Esa es la tarea de <strong><font color='darkmagenta'>MLflow</font></strong>, una plataforma de código abierto para administrar el ciclo de vida de los modelos de aprendizaje automático, creada por <strong><font color='dodgerblue'>Databricks</font></strong> en 2018. En este módulo es nuestra herramienta de referencia para el seguimiento de experimentos, el registro de modelos y su despliegue. Sus tres piezas principales son:
+
+- **Seguimiento (*tracking*):** Registra cada entrenamiento con sus parámetros, sus métricas y sus archivos asociados, y permite compararlos.
+- **Registro de modelos (*model registry*):** Guarda versiones de los modelos entrenados, con nombre y número de versión, y permite marcar cuál es el oficial, por ejemplo el que está en producción.
+- **Servicio de modelos:** Publica un modelo registrado como un servicio que responde predicciones por la red.
+
+Su vocabulario básico tiene cinco palabras. Un **experimento** agrupa los intentos de resolver un mismo problema; aquí, `pillar-collapse`. Una **corrida** (*run*) es un intento: Un entrenamiento con su configuración. Cada corrida registra **parámetros** (los valores que fijamos antes de entrenar, como los hiperparámetros), **métricas** (los valores que medimos después, como el AUC) y **artefactos** (archivos, como el modelo serializado o una figura). Todo se guarda en un **almacén de seguimiento** (*tracking store*), que puede ser una carpeta, una base de datos o un servidor compartido por el equipo, y se identifica con una dirección llamada **URI de seguimiento**.
+
+En esta clase usaremos sólo el seguimiento, y de forma elemental. Nos abocaremos a <strong><font color='darkmagenta'>MLflow</font></strong> con todo detalle en un módulo posterior de este bloque, dedicado al seguimiento de experimentos y al registro de modelos, donde veremos su interfaz web, sus artefactos, el registro de versiones y el servicio de modelos.
+
+La configuración de <strong><font color='darkmagenta'>MLflow</font></strong> vive, como todo, en la carpeta `conf/`:
+
+```{python}
+# Mostramos la configuración de MLflow del proyecto.
+print((project_dir / "conf/base/mlflow.yml").read_text(encoding="utf-8"))
+```
+
+El almacén es un archivo de <strong><font color='dodgerblue'>SQLite</font></strong>, `mlflow.db`, en la raíz del proyecto; la URI `sqlite:///mlflow.db` lo indica. <strong><font color='darkmagenta'>Kedro</font></strong> no sabe leer un archivo llamado `mlflow.yml` por defecto: Su cargador de configuración sólo conoce los patrones de `catalog`, `parameters`, `credentials` y `globals`. Por eso `settings.py` agrega un patrón nuevo en `CONFIG_LOADER_ARGS`, con la clave `config_patterns`, que vimos en el archivo de ajustes. Gracias a ese patrón, el hook lee `context.config_loader["mlflow"]` como cualquier otra configuración, con sus ambientes y su fusión incluidos. Veamos el hook:
+
+```{python}
+# Mostramos la clase que registra los modelos en MLflow.
+print(hooks_text[hooks_text.index("class MLflowTrackingHooks") :].strip())
+```
+
+El hook usa tres especificaciones. En `after_context_created()` lee la configuración y prepara <strong><font color='darkmagenta'>MLflow</font></strong>. En `before_pipeline_run()` guarda el identificador de la corrida de <strong><font color='darkmagenta'>Kedro</font></strong>, para poder relacionar cada registro de <strong><font color='darkmagenta'>MLflow</font></strong> con el registro de logging de la misma ejecución. Y en `after_node_run()` reconoce dos nodos por el nombre de su función: Cuando termina `train_model()`, guarda los hiperparámetros que recibió; cuando termina `evaluate_model()`, abre una corrida de <strong><font color='darkmagenta'>MLflow</font></strong> con el nombre del namespace y registra en ella esos hiperparámetros y las métricas de prueba. De nuevo, ningún nodo sabe que <strong><font color='darkmagenta'>MLflow</font></strong> existe: Si mañana cambiamos de herramienta, sólo cambia este archivo.
+
+La primera corrida de la clase ya registró dos corridas de <strong><font color='darkmagenta'>MLflow</font></strong>, una por modelo. Agreguemos tres más. Supongamos que queremos saber cómo influye `min_samples_leaf`, la cantidad mínima de pilares que debe tener cada hoja de los árboles: Con valores pequeños, cada árbol puede aislar casos muy particulares; con valores grandes, cada árbol queda más simple. Entrenamos sólo el bosque aleatorio, con la opción `--namespaces`, y cambiamos ese hiperparámetro con `--params`, que acepta claves separadas por puntos para llegar a un valor anidado:
+
+```{python}
+# Entrenamos el bosque aleatorio con dos valores de min_samples_leaf.
+for leaf_i in [1, 20]:
+    leaf_log_i = run_kedro(
+        [
+            "run",
+            "--namespaces",
+            "random_forest",
+            "--params",
+            f"random_forest.model_options.hyperparameters.min_samples_leaf={leaf_i}",
+        ],
+        cwd=project_dir,
+    )
+    print(f"min_samples_leaf = {leaf_i}: {leaf_log_i.splitlines()[-1]}")
+```
+
+Antes de consultar los resultados, hay un detalle que no podemos pasar por alto. En el catálogo, los modelos son datasets **versionados**: Cada entrenamiento guarda una versión nueva, con su fecha en el nombre de la carpeta, y quien pide el modelo recibe la más reciente. Después de estas dos corridas, el modelo "oficial" del proyecto, el que usa el pipeline de inferencia, sería el de `min_samples_leaf = 20`, sólo porque fue el último en entrenarse. Volvemos a entrenarlo con el valor de la configuración:
+
+```{python}
+# Volvemos a entrenar el bosque aleatorio con los hiperparámetros de la configuración.
+restore_log = run_kedro(["run", "--namespaces", "random_forest"], cwd=project_dir)
+print(restore_log.splitlines()[-1])
+```
+
+Consultemos ahora el almacén de <strong><font color='darkmagenta'>MLflow</font></strong> desde el notebook. La URI del proyecto es relativa a su carpeta, así que en el notebook usamos la ruta completa del archivo; además, silenciamos los mensajes informativos de <strong><font color='darkmagenta'>MLflow</font></strong> y de <strong><font color='darkmagenta'>Alembic</font></strong>, la librería con que <strong><font color='darkmagenta'>MLflow</font></strong> administra su base de datos. La función `search_runs()` retorna un DataFrame con una fila por corrida, y columnas con los prefijos `params.`, `metrics.` y `tags.`:
+
+```{python}
+# Silenciamos los mensajes informativos de MLflow y de Alembic.
+logging.getLogger("mlflow").setLevel(logging.WARNING)
+logging.getLogger("alembic").setLevel(logging.WARNING)
+
+# Apuntamos MLflow al almacén del proyecto y leemos todas las corridas.
+mlflow.set_tracking_uri(f"sqlite:///{(project_dir / 'mlflow.db').as_posix()}")
+runs = mlflow.search_runs(experiment_names=["pillar-collapse"])
+
+# Resumimos las corridas en orden cronológico.
+runs_summary = (
+    runs
+    .sort_values("start_time")
+    .loc[
+        :,
+        [
+            "tags.kedro.namespace",
+            "params.min_samples_leaf",
+            "metrics.roc_auc",
+            "metrics.accuracy",
+            "metrics.f1",
+        ],
+    ]
+    .rename(columns=lambda column_i: column_i.split(".")[-1])
+    .reset_index(drop=True)
+    .round(3)
+)
+runs_summary
+```
+
+La tabla tiene cinco corridas en orden cronológico: Las dos de la primera corrida completa, una por modelo, y las tres del bosque aleatorio que acabamos de entrenar. La regresión logística no tiene el hiperparámetro `min_samples_leaf`, por eso aparece `NaN`. El bosque con hojas de un solo pilar obtuvo el mejor AUC (0.948), seguido del valor de la configuración (0.925), y el de hojas de 20 pilares quedó último (0.880): Exigir hojas tan grandes simplificó demasiado los árboles. La última fila repite exactamente las métricas de la segunda, porque es el mismo modelo con la misma semilla, una buena señal de que el proyecto es reproducible. Cada fila guarda, además, el identificador de la corrida de <strong><font color='darkmagenta'>Kedro</font></strong> y el ambiente en sus etiquetas, así que podemos volver al registro de logging de cualquiera de ellas.
+
+::: {.callout-warning}
+## La bitácora registra, no decide
+
+Sería tentador elegir `min_samples_leaf` mirando esta tabla, pero las métricas que registramos se calculan sobre el conjunto de prueba. Elegir un hiperparámetro por su desempeño en prueba es una forma de *data leakage*: El conjunto de prueba deja de ser una estimación honesta del desempeño en pilares nuevos, porque lo usamos para tomar una decisión. La forma correcta es comparar los hiperparámetros con validación cruzada sobre el conjunto de entrenamiento, y reservar la prueba para medir una sola vez el modelo elegido. <strong><font color='darkmagenta'>MLflow</font></strong> no cambia esa regla: Registra con fidelidad lo que hicimos, incluidos nuestros errores metodológicos.
+:::
+
+### El ciclo de vida de una corrida
+
+Hasta ahora hemos tratado `kedro run` como una caja negra: Entra un comando y salen datasets. Pero entre ambos ocurre una secuencia fija de pasos, en la que distintos objetos de <strong><font color='darkmagenta'>Kedro</font></strong> nacen, hacen su trabajo y desaparecen. A esa secuencia se le llama **ciclo de vida** de la corrida, y **administrarlo** significa decidir quién crea cada objeto, en qué orden, con qué configuración y cuándo se libera. Conocerlo no es una curiosidad: Es lo que permite saber en qué momento actúa cada hook, por qué un error aparece donde aparece y cómo ejecutar un pipeline desde otro programa, como un notebook o un servidor.
+
+La @fig-ciclo-de-vida muestra los pasos principales, con los hooks que se llaman en cada uno:
+
+```{mermaid}
+%%| label: fig-ciclo-de-vida
+%%| fig-cap: "Ciclo de vida de una corrida de Kedro. A la izquierda, los pasos que ejecuta el framework, de arriba hacia abajo; a la derecha, en rojo, los hooks que se llaman en cada paso. Los pasos en gris crean o usan objetos de Kedro, y el bloque azul representa la ejecución de los nodos, que se repite para cada uno."
+flowchart TB
+    A["kedro run"] --> B["bootstrap_project()"]
+    B --> C["KedroSession<br/>.create()"]
+    C --> D["load_context()"]
+    D --> H1["after_context_created"]
+    D --> E["Creación del<br/>catálogo"]
+    E --> H2["after_catalog_created"]
+    E --> F["session.run()"]
+    F --> H3["before_pipeline_run"]
+    F --> G["Cada nodo:<br/>leer, ejecutar<br/>y guardar"]
+    G --> H4["before_node_run<br/>after_node_run"]
+    G --> I["Fin de la<br/>corrida"]
+    I --> H5["after_pipeline_run"]
+    I --> J["Cierre de<br/>la sesión"]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef hook fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class A,B,C,D,E,F,I,J step
+    class G data
+    class H1,H2,H3,H4,H5 hook
+```
+
+Recorramos los pasos:
+
+1. **`bootstrap_project()`:** Lee los metadatos de `pyproject.toml` (el nombre del paquete, la versión de <strong><font color='darkmagenta'>Kedro</font></strong>), importa `settings.py` con sus hooks y sus ajustes, agrega `src/` a las rutas de Python y configura el logging. Después de este paso, Python sabe dónde está el proyecto, pero todavía no ha leído ninguna configuración.
+1. **`KedroSession.create()`:** Crea la **sesión**, el objeto que representa una ejecución. Le asigna un identificador único, formado por la fecha y la hora (el `run_id` que el hook de <strong><font color='darkmagenta'>MLflow</font></strong> guarda como etiqueta), y elige el ambiente de configuración.
+1. **`load_context()`:** Crea el **contexto**, el objeto que reúne la configuración del proyecto: El cargador de configuración, con los ambientes ya fusionados, y los parámetros. Aquí se llama `after_context_created`.
+1. **Creación del catálogo:** El contexto construye el catálogo a partir de `catalog.yml`, las credenciales y los parámetros. Aquí se llama `after_catalog_created`.
+1. **`session.run()`:** Busca el pipeline en el registro, aplica los filtros pedidos (`--tags`, `--namespaces`, `--from-nodes` y los demás) y entrega el resultado a un **runner**, el objeto que decide en qué orden y de qué forma se ejecutan los nodos. Antes del primer nodo se llama `before_pipeline_run`.
+1. **Cada nodo:** El runner lee sus entradas del catálogo, ejecuta su función y guarda sus salidas, llamando en cada paso a los hooks de datasets y de nodos de la @tbl-hooks-kedro.
+1. **Fin y cierre:** Se llama `after_pipeline_run` (u `on_pipeline_error`, si algo falló) y la sesión se cierra.
+
+La traza que obtuvimos en la sección de logging, con las trazas del ciclo de vida activadas, es justamente este recorrido visto desde adentro. Contemos cuántas veces se llamó cada hook, en el orden de su primera aparición:
+
+```{python}
+# Contamos cuántas veces se llamó cada hook en la corrida con trazas.
+(
+    pd.Series(re.findall(r"hooks\.lifecycle: (\w+):", lifecycle_log), name="calls")
+    .value_counts(sort=False)
+    .rename_axis("hook")
+)
+```
+
+El pipeline de procesamiento tiene dos nodos. Los hooks del contexto, del catálogo y del pipeline se llamaron una vez; los de nodos, una vez por nodo; y los de datasets, una vez por cada lectura y cada escritura, incluidos los parámetros, que <strong><font color='darkmagenta'>Kedro</font></strong> también trata como datasets.
+
+**Una sesión, una corrida.** En el notebook hemos usado `KedroSession` para leer el catálogo, pero también podemos ejecutar un pipeline con ella, sin pasar por la línea de comandos. Hay una regla que conviene conocer antes: **Una sesión ejecuta una sola corrida**. La sesión representa una ejecución, con su identificador y su registro, y <strong><font color='darkmagenta'>Kedro</font></strong> no permite reutilizarla. Comprobémoslo ejecutando dos veces el pipeline de procesamiento con la misma sesión. Para que los mensajes del framework no tapen el resultado, dejamos que <strong><font color='darkmagenta'>Kedro</font></strong> muestre sólo sus advertencias; los mensajes de nuestro paquete siguen visibles:
+
+```{python}
+# Mostramos sólo las advertencias de Kedro dentro del notebook.
+logging.getLogger("kedro").setLevel(logging.WARNING)
+
+# Ejecutamos el procesamiento dos veces con la misma sesión.
+with contextlib.chdir(project_dir):
+    with KedroSession.create(project_path=project_dir) as session:
+        session.run(pipeline_names=["data_processing"])
+        try:
+            session.run(pipeline_names=["data_processing"])
+        except KedroSessionError as error:
+            print(f"{type(error).__name__}: {error}")
+```
+
+La primera corrida funcionó: Vemos los mensajes de los nodos y del hook de tiempos, ahora dentro del notebook. La segunda lanzó un `KedroSessionError` que lo dice explícitamente: Una sesión corresponde a una corrida. Para la línea de comandos esto no es un problema, porque cada `kedro run` crea su propia sesión. Pero sí lo es para un programa que debe ejecutar el mismo pipeline muchas veces, por ejemplo cada vez que llegan datos nuevos: Crear una sesión completa en cada ocasión significa volver a leer toda la configuración y volver a construir el catálogo, aunque nada haya cambiado.
+
+**Sesiones de servicio.** Para ese caso, <strong><font color='darkmagenta'>Kedro</font></strong> 1.9 agrega `KedroServiceSession`, una sesión pensada para programas de larga duración que ejecutan muchas corridas. Se crea una vez, lee la configuración una vez y luego acepta tantas llamadas a `run()` como se necesiten, cada una con su propio identificador. Además, cada llamada acepta dos argumentos que la sesión normal no tiene:
+
+- **`runtime_params`:** Parámetros que reemplazan a los de la configuración sólo en esa corrida, igual que `--params` en la línea de comandos.
+- **`runtime_datasets`:** Datos que reemplazan a un dataset del catálogo sólo en esa corrida. Es la pieza clave: Permite entregar los pilares nuevos directamente, como un DataFrame o una lista de diccionarios, sin escribirlos antes en un archivo.
+
+::: {.callout-note}
+## Sobre el nombre
+
+En versiones de desarrollo de <strong><font color='darkmagenta'>Kedro</font></strong>, esta idea circuló bajo otros nombres, como "sesión viva" (*live session*), justamente porque la sesión permanece activa entre corridas. El nombre definitivo en la versión 1.9 es `KedroServiceSession`, y <strong><font color='darkmagenta'>Kedro</font></strong> la marca todavía como **experimental**: Su interfaz puede cambiar en versiones futuras, y al usarla emite un aviso de tipo `KedroExperimentalWarning`.
+:::
+
+Usémosla para evaluar dos lotes de pilares nuevos con una misma sesión. En el primero entregamos los cuatro últimos pilares con el umbral de la configuración; en el segundo, los cuatro primeros con un umbral más exigente, de 0.3, como si el área de geomecánica quisiera revisar también los casos dudosos. La llamada a `run()` retorna un diccionario con los datasets de salida del pipeline, de modo que podemos leer el mapa de riesgo directamente desde él. Como la sesión es experimental, <strong><font color='darkmagenta'>Kedro</font></strong> emite al crearla el aviso `KedroExperimentalWarning`; ya sabemos lo que dice, así que lo ocultamos en este bloque:
+
+```{python}
+#| warning: false
+# Creamos una sesión de servicio y evaluamos dos lotes de pilares nuevos.
+with contextlib.chdir(project_dir):
+    service_session = KedroServiceSession.create(project_path=project_dir)
+
+    # Primer lote: Los cuatro últimos pilares, con el umbral de la configuración.
+    first_outputs = service_session.run(
+        pipeline_names=["inference"],
+        runtime_datasets={"new_pillars": new_pillars.tail(4)},
+    )
+    first_risk_map = first_outputs["risk_map"].load()
+
+    # Segundo lote: Los cuatro primeros pilares, con un umbral de 0.3.
+    second_outputs = service_session.run(
+        pipeline_names=["inference"],
+        runtime_datasets={"new_pillars": new_pillars.head(4)},
+        runtime_params={"priority_threshold": 0.3},
+    )
+    second_risk_map = second_outputs["risk_map"].load()
+    service_session.close()
+```
+
+Comparemos los dos mapas de riesgo:
+
+```{python}
+# Mostramos la prioridad asignada en cada lote.
+columns = ["pillar_id", "collapse_proba", "priority"]
+print("Primer lote (umbral 0.5):")
+print(first_risk_map[columns].round(3).to_string(index=False))
+print("\nSegundo lote (umbral 0.3):")
+print(second_risk_map[columns].round(3).to_string(index=False))
+```
+
+Las probabilidades son las mismas que obtuvimos al evaluar los ocho pilares juntos, porque el modelo no cambió. Lo que cambió es la prioridad: En el segundo lote, el pilar 49, con una probabilidad de 0.443, quedó marcado como prioritario, mientras que con el umbral de la configuración era `normal`, como vimos en el mapa de riesgo de la sección de datasets. Ambas corridas usaron la misma sesión, sin volver a leer la configuración. En el registro aparece también, en cada corrida, la advertencia `Replacing dataset 'new_pillars'`: Es <strong><font color='darkmagenta'>Kedro</font></strong> avisando que reemplazó, sólo para esa corrida, el dataset del catálogo por los datos que le entregamos.
+
+### Servicio de pipelines sobre HTTP
+
+La sesión de servicio resuelve el problema dentro de un programa de Python. Pero el software de geomecánica, el sistema de planificación o un tablero de la sala de control no son programas de Python, y ni siquiera corren en el mismo computador. Para que cualquiera de ellos pueda pedirle al pipeline que evalúe pilares nuevos, necesitamos que el pipeline escuche peticiones por la red. Eso es **servir un pipeline sobre HTTP**, y antes de hacerlo conviene precisar varias palabras que se usan mucho y se explican poco.
+
+**HTTP** (del inglés *Hypertext Transfer Protocol*) es el protocolo con que se comunican los navegadores con los sitios web, y también la mayoría de los programas entre sí. Funciona con un esquema de **cliente y servidor**: El servidor es un programa que espera peticiones, y el cliente es quien las envía. Cada intercambio tiene dos mitades:
+
+- **La solicitud (*request*):** La envía el cliente, y tiene un **método**, que indica la intención (`GET` para pedir información, `POST` para enviar datos y pedir que se haga algo con ellos), una **dirección** (*URL*), unos **encabezados** con información adicional (por ejemplo, el formato del contenido) y, opcionalmente, un **cuerpo** con los datos.
+- **La respuesta (*response*):** La devuelve el servidor, con un **código de estado**, un número de tres cifras que resume el resultado, y un cuerpo con los datos de la respuesta.
+
+Los datos del cuerpo suelen ir en JSON, el formato de texto que ya conocemos. Al conjunto de solicitudes que un servidor sabe responder, con sus reglas, se le llama **API** (del inglés *application programming interface*, interfaz de programación de aplicaciones). Cada una de esas solicitudes posibles, identificada por un método y una ruta, es un **endpoint**: Por ejemplo, `GET /health` es un endpoint y `POST /run` es otro. La @tbl-codigos-http resume los códigos de estado que veremos:
+
+| Código | Nombre | Significado |
+|---|---|---|
+| 200 | OK | La solicitud se procesó |
+| 404 | Not Found | La ruta pedida no existe |
+| 422 | Unprocessable Content | El cuerpo de la solicitud no cumple el formato esperado |
+| 500 | Internal Server Error | El servidor falló al procesar la solicitud |
+
+: Códigos de estado HTTP más comunes. Los que empiezan con 2 indican éxito, con 4 un error de quien envía la solicitud y con 5 un error del servidor. {#tbl-codigos-http}
+
+Dos conceptos más. Un servidor escucha en una dirección de red (el **host**) y en un **puerto**, un número entre 1 y 65535 que distingue a los programas que escuchan en una misma máquina. La dirección `127.0.0.1`, también llamada `localhost`, es la propia máquina: Un servidor que escucha ahí sólo acepta peticiones del mismo computador, lo que es ideal para probar. Y un **chequeo de salud** (*health check*) es un endpoint simple que sólo responde "estoy vivo"; los sistemas que vigilan servidores lo consultan periódicamente para saber si deben reiniciarlo.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> 1.9 trae un servidor HTTP que se lanza con el comando `kedro server start`. Por dentro usa <strong><font color='darkmagenta'>FastAPI</font></strong>, una librería para construir APIs, que valida cada solicitud con <strong><font color='darkmagenta'>Pydantic</font></strong> (una librería de validación de datos a la que dedicaremos un módulo de este bloque), y <strong><font color='darkmagenta'>Uvicorn</font></strong>, el programa que recibe las conexiones de red. Por eso, en la sección de dependencias, el proyecto pedía `kedro[server]`. El servidor crea una sola sesión de servicio al arrancar y ofrece tres endpoints: `GET /health`, el chequeo de salud; `GET /snapshot`, que entrega la fotografía del proyecto que vimos en la sección de inspección; y `POST /run`, que ejecuta un pipeline. La @fig-servicio-http muestra el recorrido de una solicitud:
+
+```{mermaid}
+%%| label: fig-servicio-http
+%%| fig-cap: "Recorrido de una solicitud al servidor HTTP de Kedro. El cliente envía los pilares nuevos en el cuerpo de una solicitud POST; el servidor la valida, ejecuta el pipeline de inferencia con su sesión de servicio y responde con el estado de la corrida, mientras el mapa de riesgo queda escrito en el catálogo. Los programas aparecen en gris, Kedro en rojo y los datos en azul."
+flowchart TB
+    C["Cliente<br/>(software de<br/>geomecánica)"] -->|"POST /run<br/>cuerpo JSON"| S["Servidor<br/>Uvicorn y<br/>FastAPI"]
+    S --> K["KedroService<br/>Session"]
+    K --> P["Pipeline de<br/>inferencia"]
+    P --> D[("risk_map<br/>.geojson")]
+    S -->|"200 OK<br/>estado y<br/>run_id"| C
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class C,S step
+    class K,P central
+    class D data
+```
+
+Lancemos el servidor. Como debe seguir funcionando mientras le enviamos solicitudes, no lo ejecutamos con `run_module()`, que espera a que el proceso termine, sino con `subprocess.Popen()`, que lo deja corriendo en segundo plano. Pedimos un puerto libre y dirigimos sus mensajes a un archivo de registro:
+
+```{python}
+# Elegimos un puerto libre y abrimos el archivo de registro del servidor.
+port = find_free_port()
+base_url = f"http://127.0.0.1:{port}"
+server_log_path = WORK_DIR / "server.log"
+server_log_file = open(server_log_path, "w", encoding="utf-8")
+
+# Lanzamos el servidor en segundo plano.
+server = subprocess.Popen(
+    [sys.executable, "-m", "kedro", "server", "start", "--port", str(port)],
+    cwd=project_dir,
+    env={
+        **os.environ,
+        "KEDRO_LOGGING_CONFIG": "conf/logging.yml",
+        "NO_COLOR": "1",
+        "PYTHONIOENCODING": "utf-8",
+    },
+    stdout=server_log_file,
+    stderr=subprocess.STDOUT,
+)
+```
+
+El servidor tarda unos segundos en arrancar. Lo esperamos consultando su chequeo de salud cada medio segundo, con la librería <strong><font color='darkmagenta'>HTTPX</font></strong>; mientras no responde, la conexión falla con un error de transporte, que ignoramos:
+
+```{python}
+# Ocultamos los mensajes con que HTTPX informa cada solicitud.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# Esperamos a que el servidor responda su chequeo de salud.
+for _ in range(60):
+    try:
+        health = httpx.get(f"{base_url}/health", timeout=1)
+        break
+    except httpx.TransportError:
+        time.sleep(0.5)
+
+print(f"GET /health -> {health.status_code}")
+print(health.json())
+```
+
+El servidor está vivo y dice qué versión de <strong><font color='darkmagenta'>Kedro</font></strong> usa. Pidamos ahora la fotografía del proyecto, y mostremos sólo los nombres de sus pipelines:
+
+```{python}
+# Pedimos la fotografía del proyecto al servidor.
+snapshot_response = httpx.get(f"{base_url}/snapshot", timeout=30)
+snapshot_body = snapshot_response.json()
+print(f"GET /snapshot -> {snapshot_response.status_code}, estado: {snapshot_body['status']}")
+print([pipeline_i["name"] for pipeline_i in snapshot_body["pipelines"]])
+```
+
+Es la misma información que obtuvimos con `get_project_snapshot()`, ahora disponible para cualquier programa que hable HTTP, en cualquier lenguaje. Vamos ahora a lo importante: Evaluar pilares nuevos. El cuerpo de la solicitud `POST /run` es un objeto JSON cuyas claves son las mismas opciones de `kedro run`, más `runtime_datasets`. Enviamos los ocho pilares en la clave `new_pillars`. Para convertirlos en JSON usamos el método `to_json()` de <strong><font color='darkmagenta'>Pandas</font></strong>, que, a diferencia de `to_dict()`, convierte los `NaN` en `null`, el valor nulo de JSON:
+
+```{python}
+# Construimos el cuerpo de la solicitud con los pilares nuevos.
+run_body = {
+    "pipeline_names": ["inference"],
+    "runtime_datasets": {
+        "new_pillars": json.loads(new_pillars.to_json(orient="records")),
+    },
+}
+
+# Enviamos la solicitud y mostramos la respuesta.
+run_response = httpx.post(f"{base_url}/run", json=run_body, timeout=120)
+print(f"POST /run -> {run_response.status_code}")
+print(json.dumps(run_response.json(), indent=2))
+```
+
+La respuesta dice que la corrida terminó con éxito, con su identificador y su duración en milisegundos. Notemos lo que **no** dice: No trae el mapa de riesgo. El servidor de <strong><font color='darkmagenta'>Kedro</font></strong> escribe los resultados donde dice el catálogo, en `data/07_model_output/risk_map.geojson`, y el cliente debe ir a buscarlos ahí. Es una decisión de diseño razonable para un pipeline, cuyas salidas pueden ser enormes, aunque obliga a que el cliente tenga acceso al almacenamiento del proyecto. Comprobemos que el archivo se actualizó con los ocho pilares:
+
+```{python}
+# Leemos el mapa de riesgo que escribió el servidor.
+served_risk_map = risk_map_dataset.load()
+print(f"Pilares evaluados: {len(served_risk_map)}")
+print(served_risk_map["priority"].value_counts().to_string())
+```
+
+¿Qué pasa si la solicitud trae datos incompletos? Enviemos los mismos pilares sin la columna `seismic_density`:
+
+```{python}
+# Enviamos pilares a los que les falta una columna.
+incomplete_body = {
+    "pipeline_names": ["inference"],
+    "runtime_datasets": {
+        "new_pillars": json.loads(
+            new_pillars.drop(columns="seismic_density").to_json(orient="records")
+        ),
+    },
+}
+incomplete_response = httpx.post(f"{base_url}/run", json=incomplete_body, timeout=120)
+print(f"POST /run -> {incomplete_response.status_code}")
+print(json.dumps(incomplete_response.json()["error"], indent=2, ensure_ascii=False))
+```
+
+El código de estado es 200, aunque la corrida falló: Para el servidor, la solicitud se procesó correctamente, y el resultado de ese procesamiento fue un fracaso del pipeline. El detalle está en el cuerpo, con `status: failure` y el error que lanzó el nodo de inferencia, con su mensaje en español. Por eso un cliente nunca debe conformarse con revisar el código de estado: Debe leer también el campo `status`.
+
+Distinto es el caso de una solicitud mal formada. Supongamos que el cliente escribe `pipeline` en lugar de `pipeline_names`:
+
+```{python}
+# Enviamos una solicitud con un nombre de opción equivocado.
+malformed_response = httpx.post(
+    f"{base_url}/run",
+    json={"pipeline": "inference"},
+    timeout=30,
+)
+malformed_detail = malformed_response.json()["detail"][0]
+print(f"POST /run -> {malformed_response.status_code}")
+print(f"{malformed_detail['type']}: {malformed_detail['loc']}")
+```
+
+Ahora el código es 422, y la ejecución ni siquiera comenzó: <strong><font color='darkmagenta'>Pydantic</font></strong> rechazó el cuerpo porque contiene una clave que el modelo de la solicitud no permite (`extra_forbidden`). Esa validación estricta es una virtud: Un error de tipeo produce un rechazo inmediato, en lugar de una corrida que ignora la opción en silencio. Además, <strong><font color='darkmagenta'>FastAPI</font></strong> publica automáticamente la descripción completa de la API, con cada endpoint y cada campo, en el estándar **OpenAPI**, y la muestra como una página web interactiva en la ruta `/docs`, desde la que se puede probar cada endpoint con un navegador.
+
+Terminamos apagando el servidor y revisando su registro:
+
+```{python}
+# Apagamos el servidor y cerramos su archivo de registro.
+server.terminate()
+server.wait(timeout=30)
+server_log_file.close()
+
+# Mostramos las líneas del registro que corresponden a solicitudes.
+server_log = clean_text(server_log_path.read_text(encoding="utf-8"))
+print(
+    "\n".join(
+        line_i
+        for line_i in server_log.splitlines()
+        if "HTTP/1.1" in line_i
+    )
+)
+```
+
+Cada solicitud quedó registrada con su método, su ruta y su código de estado. Ese registro es lo primero que se revisa cuando un cliente reclama que el servicio "no anda".
+
+::: {.callout-warning}
+## Un servidor de desarrollo, no de producción
+
+El servidor de <strong><font color='darkmagenta'>Kedro</font></strong> es una herramienta reciente y deliberadamente simple, y conviene conocer sus límites antes de exponerlo a otros. **No tiene autenticación:** Cualquiera que llegue a su puerto puede ejecutar pipelines, así que sólo debe escuchar en `localhost` o detrás de otro servicio que controle el acceso. **Lee la configuración una sola vez:** Un cambio en `conf/` exige reiniciarlo. **Todas las solicitudes comparten una sesión**, y dos corridas simultáneas escriben en los mismos archivos del catálogo. Y **acepta parámetros arbitrarios**: Un parámetro que eligiera la ruta de un archivo `pickle` permitiría a un cliente hacer que el servidor lea un archivo cualquiera, y deserializar un `pickle` ajeno equivale a ejecutar su código. Para servir un modelo a otros sistemas existen herramientas pensadas para ello, como el servicio de modelos de <strong><font color='darkmagenta'>MLflow</font></strong>, que veremos en el módulo dedicado a esa herramienta, y el despliegue en un servicio gratuito, que abordaremos al cerrar este bloque.
+:::
+
+## Introducción al despliegue
+
+**Desplegar** un proyecto es llevarlo desde el computador donde se desarrolló hasta el lugar donde funcionará de forma regular, para otros y sin que nadie lo ejecute a mano. Hasta ahora, cada corrida de `pillar-collapse` ocurrió porque alguien escribió `kedro run`. Un proyecto desplegado, en cambio, se ejecuta solo: Cada noche, cuando llegan los datos de sismicidad del turno; o cada vez que el software de geomecánica pide evaluar un sector. Esa diferencia define las dos formas básicas de operar un modelo:
+
+- **Por lotes (*batch*):** El pipeline se ejecuta según un calendario, procesa todos los datos disponibles y deja sus resultados en el almacenamiento. Es lo que haríamos para actualizar cada mañana el mapa de riesgo de todo el nivel.
+- **En línea (*online*):** El pipeline, o el modelo, espera solicitudes y responde cada una en el momento, como el servidor HTTP de la sección anterior.
+
+En ambos casos, el proyecto suele pasar por varios **ambientes de ejecución**: Desarrollo, donde se escribe y se prueba; a veces un ambiente de pruebas, que imita a producción; y **producción**, donde los resultados se usan para tomar decisiones. Esto conecta con los ambientes de configuración que vimos en la clase anterior: Cada ambiente de ejecución tiene su carpeta en `conf/` (por ejemplo, `conf/prod/`), con sus rutas, sus parámetros y sus credenciales.
+
+Esta sección es una introducción. Recorreremos las piezas que <strong><font color='darkmagenta'>Kedro</font></strong> ofrece para desplegar y las decisiones que hay que tomar, y dejaremos el despliegue concreto, en un servicio gratuito y paso a paso, para el último módulo de este bloque. La @fig-caminos-despliegue resume el recorrido:
+
+```{mermaid}
+%%| label: fig-caminos-despliegue
+%%| fig-cap: "Caminos de despliegue de un proyecto de Kedro. El proyecto se empaqueta en un archivo instalable y su configuración, y desde ahí puede ejecutarse en una sola máquina o repartirse entre varias con un orquestador, que ejecuta cada grupo de nodos como una tarea y exige un almacenamiento compartido. En ambos casos, un servidor de MLflow centraliza el seguimiento de los modelos. Los pasos aparecen en gris, los datos en azul y MLflow en verde."
+flowchart TB
+    A["Proyecto en<br/>desarrollo"] --> B["kedro package"]
+    B --> W[("Paquete y<br/>configuración")]
+    W --> M1["Una máquina:<br/>programador de<br/>tareas o Docker"]
+    W --> M2["Varias máquinas:<br/>orquestador"]
+    M1 --> L[("Disco local")]
+    M2 --> G["Un grupo de<br/>nodos por tarea"]
+    G --> S[("Almacenamiento<br/>compartido")]
+    M1 --> T["Servidor de<br/>MLflow"]
+    G --> T
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef model fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class A,B,M1,M2,G step
+    class W,L,S data
+    class T model
+```
+
+### Empaquetado
+
+El primer paso de cualquier despliegue es convertir el proyecto en algo que se pueda instalar en otra máquina sin copiar carpetas a mano. En Python, la unidad de instalación es el **paquete de distribución**, y su formato habitual es la **wheel**: Un archivo comprimido, con extensión `.whl`, que contiene el código de un paquete y sus metadatos (nombre, versión y dependencias), y que se instala con `pip install`. Es el mismo formato en que descargamos <strong><font color='darkmagenta'>Pandas</font></strong> o <strong><font color='darkmagenta'>Scikit-Learn</font></strong>.
+
+El comando `kedro package` construye la wheel del proyecto y, aparte, un archivo con su configuración. Ejecutémoslo:
+
+```{python}
+# Empaquetamos el proyecto.
+package_log = run_kedro(["package"], cwd=project_dir)
+
+# Listamos los archivos que produjo, con su tamaño.
+for path_i in sorted((project_dir / "dist").iterdir()):
+    print(f"{path_i.name}: {path_i.stat().st_size / 1024:.1f} kB")
+```
+
+Aparecieron dos archivos en la carpeta `dist/`. Veamos qué contiene la wheel. Como es un archivo ZIP con otra extensión, la abrimos con `zipfile`:
+
+```{python}
+# Listamos el contenido de la wheel.
+wheel_path = next((project_dir / "dist").glob("*.whl"))
+with zipfile.ZipFile(wheel_path) as wheel:
+    wheel_files = wheel.namelist()
+
+print(f"{len(wheel_files)} archivos")
+for name_i in wheel_files:
+    print(f"  {name_i}")
+```
+
+La wheel contiene sólo el código del paquete `pillar_collapse` (sus nodos, pipelines, hooks, ajustes y el dataset personalizado) y una carpeta de metadatos terminada en `.dist-info`. No contiene datos, ni pruebas, ni configuración: Separar el código de todo lo demás es justamente lo que permite instalar el mismo paquete en ambientes distintos. La configuración viaja en el segundo archivo, comprimido en formato `tar.gz`; lo listamos con la interfaz de línea de comandos del módulo `tarfile` de la librería estándar:
+
+```{python}
+# Listamos el contenido del archivo de configuración.
+print(run_module("tarfile", ["-l", "dist/conf-pillar_collapse.tar.gz"], cwd=project_dir))
+```
+
+Están las carpetas `base/` y `dev/` con todos sus archivos, y los dos archivos de logging: El del proyecto y la variante con trazas que escribimos en la sección de logging. La carpeta `conf/local/`, en cambio, viene vacía, salvo un archivo `.gitkeep` que sólo sirve para que Git conserve la carpeta: Ahí viven las credenciales, y `kedro package` nunca empaqueta sus archivos YAML. En la máquina de destino, las credenciales se entregan por otra vía, por ejemplo con variables de entorno o con el gestor de secretos del proveedor de nube.
+
+Con estos dos archivos, la instalación en otra máquina se reduce a tres pasos: Crear un ambiente virtual, instalar la wheel con `pip install pillar_collapse-0.1-py3-none-any.whl` (lo que instala también sus dependencias) y ejecutar el proyecto como un módulo de Python, indicándole dónde está la configuración:
+
+``` bash
+python -m pillar_collapse --conf-source=conf-pillar_collapse.tar.gz --pipelines inference
+```
+
+El paquete acepta las mismas opciones que `kedro run`, pero ya no necesita la carpeta del proyecto: Todo lo que precisa está en la wheel, en la configuración y en el almacenamiento que declara el catálogo.
+
+### Agrupación de nodos
+
+En una sola máquina, el runner ejecuta los nodos uno tras otro dentro del mismo proceso, y los datasets intermedios pueden vivir en memoria. Pero cuando un pipeline se reparte entre varias máquinas, cada parte se ejecuta como una **tarea** independiente, típicamente en su propio **contenedor** (un entorno aislado y reproducible, con su sistema operativo, su Python y el paquete instalado). Lanzar una tarea tiene un costo: Arrancar el contenedor, importar las librerías, leer los datos desde el almacenamiento. Si cada nodo fuera una tarea, ese costo se multiplicaría por el número de nodos, y en nuestro proyecto superaría con creces el tiempo de cálculo, que medimos con el hook: Unos pocos segundos en total.
+
+La solución es **agrupar** los nodos: Ejecutar varios en una misma tarea. El criterio natural ya lo tenemos, porque los namespaces de la clase anterior agrupan los nodos que forman una unidad lógica. El método `group_nodes_by()` de un pipeline lo hace explícito:
+
+```{python}
+# Agrupamos los nodos del pipeline por defecto según su namespace.
+default_groups = pipelines["__default__"].group_nodes_by("namespace")
+
+# Resumimos los grupos en una tabla.
+pd.DataFrame(
+    {
+        "group": [group_i.name for group_i in default_groups],
+        "type": [group_i.type for group_i in default_groups],
+        "nodes": [len(group_i.nodes) for group_i in default_groups],
+        "depends_on": [", ".join(group_i.dependencies) for group_i in default_groups],
+    }
+)
+```
+
+Cada objeto `GroupedNodes` tiene un nombre, un tipo, la lista de sus nodos y la de los grupos de los que depende. Los tres nodos de cada modelo forman un grupo (de tipo `namespace`), y los nodos sin namespace quedan en grupos individuales (de tipo `nodes`). Los grupos `logistic` y `random_forest` dependen de los mismos grupos anteriores, pero no entre sí: Un orquestador podría ejecutarlos al mismo tiempo, en dos máquinas.
+
+Agrupar, sin embargo, tiene una trampa. Un dataset que pasa de un grupo a otro debe existir en algún lugar donde el grupo receptor pueda leerlo. Si vive en memoria, desaparece al terminar la tarea que lo produjo; si vive en el disco local de una máquina, la otra no lo ve. La función `validate_deployment_grouping()` revisa justamente eso: Recibe un pipeline, el catálogo y un criterio de agrupación, y reporta los problemas. Para usarla necesitamos el catálogo del proyecto, que leemos con una sesión:
+
+```{python}
+# Leemos el catálogo del proyecto.
+with contextlib.chdir(project_dir):
+    with KedroSession.create(project_path=project_dir) as session:
+        project_catalog = session.load_context().catalog
+
+# Validamos la agrupación por namespace del pipeline por defecto.
+default_validation = validate_deployment_grouping(
+    pipelines["__default__"],
+    project_catalog,
+    group_by="namespace",
+)
+print(f"Estado: {default_validation.status}")
+```
+
+Definimos una pequeña función que resume los problemas reportados en una tabla. Los mensajes completos incluyen la ruta de cada archivo, así que mostramos sólo el tipo de problema, su gravedad, los datasets y los grupos involucrados:
+
+```{python}
+def summarize_issues(validation):
+    """
+    Resume en una tabla los problemas de una validación de agrupación.
+
+    Parámetros:
+        validation: Resultado de `validate_deployment_grouping()`.
+
+    Retorna:
+        DataFrame con una fila por problema.
+    """
+    issues = validation.to_dict()["issues"]
+    return pd.DataFrame(
+        {
+            "code": [issue_i["code"] for issue_i in issues],
+            "severity": [issue_i["severity"] for issue_i in issues],
+            "datasets": [", ".join(issue_i["datasets"]) for issue_i in issues],
+            "groups": [", ".join(issue_i["groups"]) for issue_i in issues],
+        }
+    )
+```
+
+Apliquémosla a la validación del pipeline por defecto:
+
+```{python}
+# Resumimos los problemas de la agrupación por namespace.
+summarize_issues(default_validation)
+```
+
+La validación pasa, pero con advertencias de tipo `local_boundary`: Cada dataset que cruza de un grupo a otro, como `X_test` o `model_input_table`, se guarda en el disco local. En una sola máquina no es un problema; en varias, sí. La advertencia sugiere la solución: Apuntar esas entradas del catálogo a un almacenamiento compartido, como <strong><font color='dodgerblue'>Amazon S3</font></strong>, lo que en un proyecto bien configurado significa cambiar las rutas en el `globals.yml` del ambiente de producción. La última fila, de gravedad informativa, avisa que hay grupos de un solo nodo.
+
+El pipeline de inferencia muestra un problema más serio. Validémoslo sin agrupar, es decir, con cada nodo como su propia tarea (`group_by=None`):
+
+```{python}
+# Validamos el pipeline de inferencia con cada nodo en su propio grupo.
+inference_validation = validate_deployment_grouping(
+    pipelines["inference"],
+    project_catalog,
+    group_by=None,
+)
+print(f"Estado: {inference_validation.status}")
+summarize_issues(inference_validation)
+```
+
+La validación falla, con dos errores de tipo `ephemeral_boundary`. Los datasets `new_pillars_primary` y `new_pillars_features` no están en el catálogo, así que <strong><font color='darkmagenta'>Kedro</font></strong> los guarda en memoria, y en memoria no sobreviven al paso de una tarea a otra. Hay dos soluciones: Agregar esas entradas al catálogo, con un almacenamiento compartido, o ejecutar los tres nodos en una misma tarea. Para un pipeline que procesa unos pocos pilares en milisegundos, lo segundo es claramente mejor. Construimos a mano un grupo con los tres nodos y volvemos a validar, pasando los grupos en el argumento `groups`:
+
+```{python}
+# Agrupamos los tres nodos de inferencia en una sola tarea.
+inference_group = GroupedNodes(
+    name="inference",
+    type="nodes",
+    nodes=[node_i.name for node_i in pipelines["inference"].nodes],
+    dependencies=[],
+)
+
+# Validamos la agrupación personalizada.
+grouped_validation = validate_deployment_grouping(
+    pipelines["inference"],
+    project_catalog,
+    groups=[inference_group],
+)
+print(f"Estado: {grouped_validation.status}, problemas: {len(grouped_validation.issues)}")
+```
+
+Ahora pasa sin problemas. La regla general que deja este ejercicio: Conviene agrupar los nodos que intercambian datos en memoria o que tardan poco, y separar los que tardan mucho o pueden ejecutarse en paralelo. La medición de los hooks y esta validación son las dos herramientas para tomar esa decisión con datos.
+
+### Despliegue en una máquina
+
+La mayoría de los proyectos de una faena no necesita más que una máquina: Un servidor de la operación o una máquina virtual en la nube. Las opciones, de menor a mayor robustez, son:
+
+- **Un programador de tareas:** El sistema operativo ejecuta el proyecto a horas fijas, con `cron` en Linux o el Programador de tareas en Windows. Es la forma más simple de operar por lotes, y para muchos casos basta.
+- **Un ambiente instalado desde la wheel:** En lugar de ejecutar el proyecto desde su carpeta de desarrollo, se instala la wheel en un ambiente virtual limpio. Así, producción ejecuta exactamente la versión empaquetada, no lo que haya quedado a medio editar en la carpeta.
+- **Un contenedor:** Se construye una **imagen** de <strong><font color='dodgerblue'>Docker</font></strong> con el sistema operativo, Python, las dependencias y el paquete, y se ejecuta igual en cualquier máquina que tenga <strong><font color='dodgerblue'>Docker</font></strong>. El complemento <strong><font color='darkmagenta'>kedro-docker</font></strong> genera esa imagen a partir del proyecto. Es el formato que esperan casi todos los servicios de nube.
+- **Un servicio en línea:** Para responder solicitudes, el servidor HTTP de <strong><font color='darkmagenta'>Kedro</font></strong> o, mejor aún, el servicio de modelos de <strong><font color='darkmagenta'>MLflow</font></strong>, que veremos en su módulo.
+
+Dentro de una sola máquina también se puede ganar velocidad. El runner por defecto, `SequentialRunner`, ejecuta un nodo a la vez; `ParallelRunner` ejecuta en procesos paralelos los nodos que no dependen entre sí, y `ThreadRunner` hace lo mismo con hilos, lo que conviene cuando los nodos pasan la mayor parte del tiempo esperando datos de una base de datos o de la red. Se eligen con la opción `--runner` de `kedro run`. En nuestro proyecto, los dos modelos podrían entrenarse en paralelo, como mostró el análisis de grupos.
+
+### Despliegue distribuido
+
+Cuando una máquina no alcanza, porque los datos son demasiado grandes, porque el entrenamiento necesita GPU o porque el pipeline debe seguir funcionando aunque una máquina falle, el pipeline se reparte entre varias. Esa repartición la administra un **orquestador**: Un sistema que conoce las dependencias entre tareas, las lanza en el orden correcto y en las máquinas disponibles, reintenta las que fallan y registra cada ejecución. <strong><font color='darkmagenta'>Kedro</font></strong> no es un orquestador, y lo dice su propia documentación: Describe el pipeline, y delega la ejecución distribuida en otras herramientas. Hay complementos para traducir un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> a los orquestadores más usados, como <strong><font color='darkmagenta'>kedro-airflow</font></strong> para <strong><font color='dodgerblue'>Apache Airflow</font></strong>, y guías para <strong><font color='dodgerblue'>Databricks</font></strong>, <strong><font color='dodgerblue'>Kubeflow</font></strong> y otros.
+
+La traducción sigue siempre la misma lógica, que ya practicamos: Cada grupo de nodos se convierte en una tarea del orquestador, las dependencias entre grupos se convierten en dependencias entre tareas, y los datasets que cruzan de un grupo a otro deben vivir en un almacenamiento compartido. La validación de agrupación es, en el fondo, una revisión previa a esa traducción.
+
+::: {.callout-note}
+## El papel de <font color='darkmagenta'>MLflow</font> en el despliegue
+
+En la sección de seguimiento vimos un problema que se agrava al desplegar: El pipeline de inferencia usa la versión más reciente del modelo, sea cual sea. En producción, la pregunta "¿qué modelo está en uso?" necesita una respuesta explícita y auditable. Esa es la tarea del registro de modelos de <strong><font color='darkmagenta'>MLflow</font></strong>: Cada modelo entrenado se registra con un número de versión, y el equipo marca cuál es el de producción; el pipeline de inferencia, en vez de leer "el último archivo", pide "la versión marcada como producción". Además, un servidor de seguimiento compartido reúne en un solo lugar las corridas de todas las máquinas y de todas las personas del equipo. Por eso, en este bloque, <strong><font color='darkmagenta'>MLflow</font></strong> será la herramienta de referencia para registrar, seguir y desplegar modelos, y le dedicaremos su propio módulo.
+:::
+
+## Un proyecto listo para operar
+
+Reunamos todo lo anterior en un ejemplo que imite el uso real del proyecto.
+
+**Ejemplo 3.1 – Un mapa de riesgo para un sector del nivel:** El área de geomecánica pide evaluar un sector del nivel de producción antes de aprobar la secuencia de extracción del mes. Como no tenemos pilares de otro sector, usaremos de nuevo un sustituto honesto: Los pilares del conjunto de prueba, que el modelo no vio al entrenar y de los que sí conocemos su condición observada, lo que nos permitirá contrastar el mapa con la realidad. El flujo tiene tres pasos: Verificar la calidad del proyecto, evaluar el sector y entregar el mapa.
+
+El primer paso es un **control de calidad**: Antes de producir un resultado que se usará para decidir, comprobamos que las pruebas pasan, que el linter no reporta problemas y que el código cumple el formato. Si algo falla, el flujo se detiene:
+
+```{python}
+# Ejecutamos las tres revisiones del control de calidad.
+gate_tests = run_module("pytest", ["-q", "-p", "no:anyio"], cwd=project_dir, last_lines=1)
+gate_lint = run_module("ruff", ["check", "."], cwd=project_dir)
+gate_format = run_module("ruff", ["format", "--check", "."], cwd=project_dir)
+print(f"Pruebas: {gate_tests}")
+print(f"Linter: {gate_lint}")
+print(f"Formato: {gate_format}")
+
+# Detenemos el flujo si alguna revisión falló.
+gate_passed = (
+    "failed" not in gate_tests
+    and gate_lint == "All checks passed!"
+    and "would be reformatted" not in gate_format
+)
+if not gate_passed:
+    raise RuntimeError("El control de calidad falló: No evaluamos el sector.")
+```
+
+Las tres revisiones pasan. En un despliegue real, este control lo ejecutaría la integración continua cada vez que alguien cambia el código, y sólo una versión aprobada llegaría a producción. El segundo paso es preparar los pilares del sector, con todos los del conjunto de prueba y sin su condición observada, y ejecutar el pipeline de inferencia:
+
+```{python}
+# Preparamos los pilares del sector a partir del conjunto de prueba.
+sector_ids = pd.read_pickle(project_dir / "data/05_model_input/X_test.pkl").index
+sector_pillars = (
+    pillars
+    .query("id_pilar in @sector_ids")
+    .drop(columns="collapse_flag")
+)
+sector_pillars.to_csv(project_dir / "data/01_raw/new_pillars.csv", index=False)
+
+# Evaluamos el sector con el pipeline de inferencia.
+sector_log = run_kedro(["run", "--pipelines", "inference"], cwd=project_dir)
+print(f"Pilares del sector: {len(sector_pillars)}")
+print(sector_log.splitlines()[-1])
+```
+
+El mapa quedó escrito en GeoJSON, listo para el software de geomecánica. Para revisarlo aquí, lo leemos con nuestro dataset y le agregamos la condición observada de cada pilar, que el pipeline nunca vio:
+
+```{python}
+# Leemos el mapa de riesgo y le agregamos la condición observada.
+sector_risk = (
+    risk_map_dataset.load()
+    .merge(
+        pillars[["id_pilar", "collapse_flag"]].rename(columns={"id_pilar": "pillar_id"}),
+        on="pillar_id",
+        how="left",
+    )
+)
+
+# Separamos los pilares prioritarios para destacarlos en la figura.
+high_priority = sector_risk.query("priority == 'high'")
+```
+
+La @fig-mapa-riesgo-sector muestra el mapa sobre la planta del nivel:
+
+```{python}
+#| label: fig-mapa-riesgo-sector
+#| fig-cap: "Mapa de riesgo del sector evaluado, sobre la planta del nivel de producción. Cada pilar del sector se colorea según su probabilidad de colapso estimada, y los marcados como prioritarios llevan un anillo negro. En gris, los pilares que no formaron parte del sector."
+fig, ax = plt.subplots(figsize=(9, 7.5))
+
+# Dibujamos de fondo los pilares que no forman parte del sector.
+ax.scatter(
+    pillars["coord_x"],
+    pillars["coord_y"],
+    s=10,
+    color="#c8c8c8",
+    label="Fuera del sector",
+)
+
+# Coloreamos los pilares del sector según su probabilidad de colapso.
+points = ax.scatter(
+    sector_risk["coord_x"],
+    sector_risk["coord_y"],
+    c=sector_risk["collapse_proba"],
+    cmap="YlOrRd",
+    vmin=0,
+    vmax=1,
+    s=30,
+)
+
+# Destacamos los pilares prioritarios con un anillo.
+ax.scatter(
+    high_priority["coord_x"],
+    high_priority["coord_y"],
+    s=90,
+    facecolors="none",
+    edgecolors="black",
+    linewidths=1.2,
+    label="Prioridad alta",
+)
+
+ax.set_aspect("equal")
+ax.set_xlabel("X (m)")
+ax.set_ylabel("Y (m)")
+ax.set_title("Mapa de riesgo de colapso del sector evaluado", fontweight="bold")
+ax.legend(loc="upper right")
+fig.colorbar(
+    points,
+    ax=ax,
+    orientation="horizontal",
+    pad=0.1,
+    shrink=0.8,
+    label="Probabilidad de colapso",
+)
+plt.show()
+```
+
+Los pilares prioritarios no aparecen dispersos: Casi todos se concentran en la franja central del nivel, entre los 1050 m y los 1350 m de la coordenada Y, la misma zona donde la @fig-mapa-pilares mostraba los pilares dañados contiguos. Hacia los bordes del nivel, en cambio, predominan las probabilidades bajas. Para el área de geomecánica, esa forma ya es información: Un conjunto contiguo de pilares de alto riesgo sugiere revisar la secuencia de extracción de toda la zona, no sólo reforzar pilares aislados.
+
+El tercer paso, antes de entregar el mapa, es contrastarlo con lo que sabemos. Como estos pilares tienen condición observada, podemos tabular la prioridad asignada contra el daño real:
+
+```{python}
+# Contrastamos la prioridad asignada con la condición observada.
+pd.crosstab(
+    sector_risk["priority"],
+    sector_risk["collapse_flag"].map({0: "Sin daño", 1: "Con daño"}),
+    margins=True,
+    margins_name="Total",
+)
+```
+
+De los 67 pilares marcados como prioritarios, 54 sufrieron daño (un 81%), y de los 69 pilares dañados del sector, el mapa marcó 54 (un 78%). Los 15 pilares dañados que quedaron con prioridad `normal` son el error que más debería preocupar a la operación, porque un pilar dañado que nadie revisa es más costoso que una revisión de más. Esa asimetría es exactamente la que decide el umbral de `parameters_inference.yml`: Bajarlo a 0.3, como hicimos con la sesión de servicio, capturaría más pilares dañados a cambio de más alertas. Y hay que leer estos porcentajes con cautela, por la razón que ya conocemos: La partición al azar dejó en entrenamiento a muchos vecinos de estos pilares, que comparten su geología y su historia de esfuerzos, así que el contraste probablemente es más optimista de lo que sería en un sector realmente nuevo. Una validación honesta separaría los pilares por bloques espaciales. ◼︎
+
+Con el ejemplo terminado, borramos la carpeta temporal de trabajo. Algunos archivos, como las bases de datos que siguen abiertas en este notebook, pueden quedar bloqueados en Windows, así que le pedimos a `shutil.rmtree()` que ignore los que no pueda borrar; el sistema operativo limpia la carpeta temporal por su cuenta:
+
+```{python}
+# Borramos la carpeta temporal de trabajo.
+shutil.rmtree(WORK_DIR, ignore_errors=True)
+```
+
+## Comentarios finales
+
+En esta clase tratamos el proyecto como lo que termina siendo cuando funciona: Software que otros usan y que alguien debe mantener. Vimos cómo declarar sus dependencias para que cada instalación sea igual, cómo instrumentarlo con logging para saber qué pasó en una corrida que nadie miró, cómo protegerlo con pruebas automáticas y con un linter y un formateador que vuelven automática la disciplina, y cómo depurarlo reproduciendo un nodo con sus entradas reales. Vimos también que un asistente de inteligencia artificial, conectado al proyecto con MCP, acelera ese trabajo siempre que las mismas herramientas revisen lo que escribe.
+
+Después extendimos <strong><font color='darkmagenta'>Kedro</font></strong> en tres direcciones. Un dataset personalizado le enseñó a escribir mapas en GeoJSON, el formato que lee el software de geomecánica, y deja abierto el camino para leer de un historizador o del sistema de despacho. Los hooks agregaron medición de tiempos, trazas del ciclo de vida y el registro de cada modelo en <strong><font color='darkmagenta'>MLflow</font></strong>, sin tocar un solo nodo. Y entender el ciclo de vida de una corrida nos permitió pasar de la sesión de una corrida a la sesión de servicio, y de ahí a un servidor HTTP que cualquier programa puede usar. Por último, empaquetamos el proyecto y revisamos cómo agrupar sus nodos antes de repartirlos entre varias máquinas.
+
+Para la operación, el resultado es un proyecto que puede pasar de un notebook a una rutina: Un mapa de riesgo actualizado con cada lote de pilares, con un control de calidad previo y un registro de cada modelo que lo produjo. Sus límites siguen siendo los del modelo: Las métricas se calcularon con una partición al azar que reparte pilares vecinos entre entrenamiento y prueba, el umbral de prioridad es una decisión geomecánica que el modelo no puede tomar, y el servidor de <strong><font color='darkmagenta'>Kedro</font></strong> no está pensado para exponerse sin protección.
+
+Queda pendiente la pregunta de quién ejecuta el pipeline, cuándo y qué pasa si falla. Esa es la tarea de un orquestador, el tema del siguiente módulo de este bloque, dedicado a <strong><font color='darkmagenta'>Dagster</font></strong>. Más adelante, <strong><font color='darkmagenta'>MLflow</font></strong> tendrá su propio módulo, y el bloque cerrará con el despliegue de un modelo en un servicio gratuito.

@@ -1,0 +1,1605 @@
+---
+title: "Configuración, catálogo de datos y pipelines en Kedro"
+subtitle: "Configuración modular, credenciales, plantillas, catálogo de datos, namespaces y cortes de pipelines en un proyecto que crece"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+resources:
+  - datasets/pillars_data.csv
+  - pillar-collapse.zip
+  - codigo/index.html
+  - kedro-viz/**
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Un proyecto pequeño se entiende aunque esté desordenado. Uno grande, no. En esta clase tomaremos el clasificador de daño en pilares de la clase anterior y lo haremos crecer: Leerá sus datos desde una base de datos con credenciales, entrenará dos modelos con un mismo pipeline y los comparará en un reporte. Para que ese crecimiento no se convierta en caos, recorreremos en profundidad las tres piezas que sostienen un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>: La **configuración**, repartida en archivos con una sola responsabilidad, ambientes, credenciales y plantillas; el **catálogo de datos**, con sus tipos, patrones, versiones y capas; y los **nodos y pipelines**, con sus argumentos, namespaces, etiquetas, registro y cortes. La idea que atraviesa todo es la modularidad: Cada valor vive en un solo lugar, y cada archivo responde una sola pregunta.
+:::
+
+::: {.class-keywords}
+[Configuración]{.class-keyword}
+[Ambientes]{.class-keyword}
+[Credenciales]{.class-keyword}
+[Plantillas]{.class-keyword}
+[Catálogo de datos]{.class-keyword}
+[Arquitectura medallón]{.class-keyword}
+[Namespaces]{.class-keyword}
+[Pipelines modulares]{.class-keyword}
+[CLI de Kedro]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/introduccion-a-kedro/) llevamos un clasificador de daño en pilares desde el notebook hasta un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>: Seis datasets, dos pipelines, un modelo y un comando para ejecutarlo todo. Era un proyecto ordenado, pero también pequeño, y en un proyecto pequeño casi cualquier organización funciona. La pregunta de esta clase es qué ocurre cuando el proyecto crece.
+
+Y los proyectos crecen siempre. El modelo que hoy predice el daño en un nivel de producción mañana debe compararse con otro algoritmo, leer sus datos desde la base de datos geotécnica de la faena en lugar de un archivo enviado por correo, correr en el computador de un colega con otras rutas y, algún día, en un servidor que nadie mira. Cada una de esas exigencias agrega configuración, datos y código. Si no tenemos un criterio para ubicarlos, el proyecto se vuelve un notebook repartido en carpetas: Todo está escrito en alguna parte, pero nadie sabe dónde.
+
+Ese criterio es la **modularidad**: Dividir el proyecto en piezas con una sola responsabilidad, que se puedan leer, probar y cambiar de forma independiente. Ya la aplicamos al código en la clase anterior, al separar la lógica en funciones puras. Ahora la llevaremos a la configuración, al catálogo de datos y a la forma en que armamos los pipelines.
+
+Antes de comenzar, preparemos las herramientas que usaremos a lo largo de la clase. Además de nuestras librerías habituales, importamos varios módulos de la librería estándar de Python, que ya conocimos en la clase anterior, y la función `roc_curve()` de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, que usaremos para comparar los modelos al final:
+
+```{python}
+import contextlib
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from sklearn.metrics import roc_curve
+```
+
+El único módulo nuevo es `contextlib`. Lo usaremos por su función `chdir()`, un **administrador de contexto** (un objeto que se usa con la palabra clave `with` y que hace algo al entrar a un bloque y lo deshace al salir) que cambia la carpeta de trabajo sólo mientras dura el bloque. Nos servirá para que <strong><font color='darkmagenta'>Kedro</font></strong> lea el proyecto desde su propia carpeta, como lo haría `kedro run`, sin dejar el notebook ubicado en otro lugar al terminar. Fijemos ahora la configuración de nuestras figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+En esta clase importaremos también el módulo `kedro.framework`, que contiene las piezas para abrir un proyecto completo desde Python. Este módulo tiene una particularidad: Apenas se importa, lee la configuración de logging indicada en la variable de entorno `KEDRO_LOGGING_CONFIG` y la aplica a todo el proceso. Si la variable no existe, aplica su registro con colores y columnas, que en una página web se lee mal. Por eso, antes de importarlo, apuntamos esa variable al archivo `conf/logging.yml` de nuestro proyecto de ejemplo, que imprime una línea de texto plano por mensaje, y desactivamos la telemetría:
+
+```{python}
+# Indicamos a Kedro qué configuración de logging usar y desactivamos su telemetría.
+os.environ["KEDRO_LOGGING_CONFIG"] = str(Path("pillar-collapse/conf/logging.yml").resolve())
+os.environ["KEDRO_DISABLE_TELEMETRY"] = "true"
+```
+
+Ahora sí, importamos las clases de <strong><font color='darkmagenta'>Kedro</font></strong> que usaremos, silenciando el aviso que el framework emite al importarse:
+
+```{python}
+# Silenciamos el aviso que Kedro emite al importarse.
+logging.disable(logging.INFO)
+from kedro.config import OmegaConfigLoader
+from kedro.framework.project import pipelines
+from kedro.framework.session import KedroSession
+from kedro.framework.startup import bootstrap_project
+from kedro.io import DataCatalog, MemoryDataset
+from kedro.pipeline import Node, Pipeline
+from kedro.pipeline.pipeline import CircularDependencyError, OutputNotUniqueError
+from kedro.runner import SequentialRunner
+from omegaconf.errors import InterpolationResolutionError
+logging.disable(logging.NOTSET)
+```
+
+Varias de estas clases son viejas conocidas: `Node`, `Pipeline`, `DataCatalog`, `MemoryDataset`, `SequentialRunner` y `OmegaConfigLoader`. Las nuevas las presentaremos a medida que las usemos. Al igual que en la clase anterior, dejamos el registro de mensajes del notebook en texto plano, con una línea por mensaje:
+
+```{python}
+# Reemplazamos el registro con colores de Kedro por uno de texto plano.
+logging.basicConfig(
+    format="%(levelname)-7s %(name)s: %(message)s",
+    level=logging.INFO,
+    stream=sys.stdout,
+    force=True,
+)
+
+# Ocultamos un aviso informativo que Kedro repite al leer los parámetros.
+logging.getLogger("kedro.validation").setLevel(logging.WARNING)
+```
+
+Trabajaremos, como siempre, en una carpeta temporal que borraremos al final de la clase:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="kedro-clase-")).resolve()
+```
+
+Por último, definimos cuatro funciones auxiliares. Las dos primeras son versiones de las que usamos en la clase anterior: La función `clean_text()` quita de un texto las rutas propias de la máquina donde se ejecuta este notebook, que no le dicen nada a quien lee, y `run_kedro()` lanza un comando de <strong><font color='darkmagenta'>Kedro</font></strong> en un proceso nuevo y retorna su salida limpia. La tercera, `summarize_run()`, conserva sólo las líneas más informativas del registro de una corrida, y la cuarta, `print_tree()`, dibuja el árbol de carpetas de un directorio:
+
+```{python}
+def clean_text(text):
+    """
+    Quita de un texto las rutas de la carpeta de trabajo y otras rutas locales.
+
+    Parámetros:
+        text: Texto que se desea limpiar, por ejemplo un mensaje de error.
+
+    Retorna:
+        El texto, con las rutas relativas a la carpeta de trabajo.
+    """
+    # Quitamos la carpeta de trabajo, escrita con barras de Windows o con barras normales.
+    for root_i in [str(WORK_DIR), WORK_DIR.as_posix()]:
+        text = text.replace(root_i + "\\", "").replace(root_i + "/", "")
+
+    # Quitamos las referencias a archivos de librerías y cualquier otra ruta local.
+    text = re.sub(r"\S+\.py:\d+: ", "", text)
+    return re.sub(r"[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
+
+
+def run_kedro(arguments, cwd, last_lines=None):
+    """
+    Ejecuta un comando de Kedro en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        arguments: Lista con los argumentos que siguen a `kedro`, por ejemplo `["run"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Preparamos las variables de entorno del proceso nuevo.
+    env = {
+        **os.environ,
+        "KEDRO_LOGGING_CONFIG": "conf/logging.yml",
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    # Ejecutamos Kedro como módulo del mismo intérprete de este notebook.
+    completed = subprocess.run(
+        [sys.executable, "-m", "kedro", *arguments],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Descartamos las líneas de ruido y limpiamos las demás.
+    noise = [
+        "as logging configuration",
+        "warnings.warn(",
+        "typed parameter requirements",
+        "Using synchronous mode",
+    ]
+    lines = [
+        clean_text(line_i).rstrip()
+        for line_i in (completed.stdout + completed.stderr).splitlines()
+        if not any(noise_j in line_i for noise_j in noise)
+    ]
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    return "\n".join(lines).strip()
+
+
+def summarize_run(log_text):
+    """
+    Conserva las líneas de una corrida que dicen qué nodos se ejecutaron y cómo terminó.
+
+    Parámetros:
+        log_text: Registro completo de una corrida, tal como lo retorna `run_kedro()`.
+
+    Retorna:
+        El registro reducido a las líneas informativas.
+    """
+    keywords = ["Running node", "Skipping", "Entrenando", "completed successfully", "Error"]
+    return "\n".join(
+        line_i
+        for line_i in log_text.splitlines()
+        if any(keyword_j in line_i for keyword_j in keywords)
+    )
+
+
+def print_tree(root, max_depth=None):
+    """
+    Imprime el árbol de carpetas y archivos de un directorio.
+
+    Parámetros:
+        root: Carpeta cuyo contenido se desea mostrar.
+        max_depth: Profundidad máxima que se recorre. Si es `None`, se recorre completa.
+
+    Retorna:
+        None. La función imprime el árbol.
+    """
+    print(f"{root.name}/")
+
+    def walk(folder, prefix, depth):
+        # Ordenamos primero las carpetas y luego los archivos, ignorando cachés.
+        entries = sorted(
+            (path_i for path_i in folder.iterdir() if path_i.name != "__pycache__"),
+            key=lambda path_i: (path_i.is_file(), path_i.name.lower()),
+        )
+        for index_i, entry_i in enumerate(entries):
+            is_last_i = index_i == len(entries) - 1
+            connector_i = "└── " if is_last_i else "├── "
+            suffix_i = "/" if entry_i.is_dir() else ""
+            print(f"{prefix}{connector_i}{entry_i.name}{suffix_i}")
+            if entry_i.is_dir() and (max_depth is None or depth < max_depth):
+                walk(entry_i, prefix + ("    " if is_last_i else "│   "), depth + 1)
+
+    walk(root, "", 1)
+```
+
+Notemos que `run_kedro()` ya no recibe la configuración de logging como argumento: Todos los comandos de esta clase se ejecutan desde la raíz de un proyecto, así que siempre usa el archivo `conf/logging.yml` del propio proyecto.
+
+## El proyecto de esta clase
+
+Seguiremos trabajando con el archivo <strong><font color="forestgreen">`pillars_data.csv`</font></strong>, que describe los 923 pilares de un nivel de producción de una mina subterránea explotada por hundimiento, todos a la misma cota. Cada fila es un pilar, y sus 21 columnas caracterizan su geometría (por ejemplo, el área de su sección transversal en m²), su macizo rocoso (resistencia a la tracción, frecuencia de vetillas blandas, número de fallas cercanas), su estado tensional (deformaciones de corte y esfuerzos verticales antes y después de la minería), la sismicidad que ha recibido y la extracción en los puntos vecinos. La columna `collapse_flag` vale 1 si el pilar fue dañado por un colapso y 0 si no, y es la variable que queremos predecir. La descripción completa de cada columna está en la clase anterior:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pillars_data.csv" download="pillars_data.csv">Descargar pillars_data.csv</a>
+</div>
+
+Carguemos la tabla para dibujar la situación física del problema:
+
+```{python}
+# Cargamos la tabla de pilares.
+pillars = pd.read_csv("datasets/pillars_data.csv")
+```
+
+La @fig-mapa-pilares muestra la planta del nivel de producción, con cada pilar coloreado según su condición observada:
+
+```{python}
+#| label: fig-mapa-pilares
+#| fig-cap: "Planta del nivel de producción, con la ubicación del centroide de cada pilar y su condición observada. Los pilares dañados por colapsos forman zonas contiguas, no aparecen dispersos al azar."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 6))
+
+# Dibujamos cada condición por separado para construir la leyenda.
+for flag_i, color_i, label_i in [
+    (0, "#1b9e77", "Sin daño"),
+    (1, "#d95f02", "Con daño"),
+]:
+    subset_i = pillars.query("collapse_flag == @flag_i")
+    ax.scatter(
+        subset_i["coord_x"],
+        subset_i["coord_y"],
+        s=18,
+        color=color_i,
+        label=label_i,
+    )
+
+ax.set_aspect("equal")
+ax.set_xlabel("X (m)")
+ax.set_ylabel("Y (m)")
+ax.set_title("Condición observada de los pilares del nivel de producción", fontweight="bold")
+ax.legend(title="Condición", loc="upper right")
+plt.show()
+```
+
+### Qué cambia respecto de la clase anterior
+
+El proyecto `pillar-collapse` de esta clase es una versión crecida del anterior. Conserva su pipeline de procesamiento, pero cambia en cuatro aspectos, cada uno de los cuales motiva una parte de la clase:
+
+- **La fuente de datos:** Los pilares ya no se leen desde un archivo CSV, sino desde una base de datos <strong><font color='dodgerblue'>SQLite</font></strong>, como lo haríamos con la base de datos geotécnica de una faena. Leer una base de datos exige una cadena de conexión, y eso nos llevará a las **credenciales**.
+- **Dos modelos:** Entrenamos una regresión logística y un bosque aleatorio. En lugar de copiar el pipeline de entrenamiento, escribimos uno solo y lo instanciamos dos veces, cada vez en su propio **namespace**.
+- **Un reporte:** Un tercer pipeline compara los dos modelos en una tabla.
+- **La configuración:** Pasa de dos archivos a siete, repartidos en dos **ambientes**, con valores compartidos y **plantillas**.
+
+La @fig-arquitectura-modular resume la arquitectura del proyecto:
+
+```{mermaid}
+%%| label: fig-arquitectura-modular
+%%| fig-cap: "Arquitectura del proyecto de esta clase. El pipeline de procesamiento lee la base de datos y construye la tabla de entrada; una partición compartida alimenta el mismo pipeline de modelamiento, instanciado una vez por modelo en su propio namespace; y el pipeline de reporte reúne las métricas de ambos. Los datasets aparecen en azul, los pipelines y nodos en gris, y las dos instancias del pipeline de modelamiento en verde."
+flowchart TB
+    DB[("geotechnical.db")] --> DP["Pipeline<br/>data_processing"]
+    DP --> MIT(["model_input_table"])
+    MIT --> SP["split_data_node"]
+    SP --> L["Namespace<br/>logistic<br/>Entrenar, evaluar<br/>y predecir"]
+    SP --> R["Namespace<br/>random_forest<br/>Entrenar, evaluar<br/>y predecir"]
+    L --> REP["Pipeline<br/>reporting"]
+    R --> REP
+    REP --> MC(["model_comparison"])
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef model fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class DB,MIT,MC data
+    class DP,SP,REP step
+    class L,R model
+```
+
+El proyecto completo se puede descargar y recorrer archivo por archivo en el explorador que sigue, ordenado según la lectura natural: Primero la descripción del paquete, luego la configuración, después el código de cada pipeline y al final las pruebas. No es necesario leerlo ahora; volveremos a cada archivo a medida que avancemos:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="pillar-collapse.zip" download="pillar-collapse.zip">Descargar pillar-collapse.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto pillar-collapse en su versión modular" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+Para trabajar con el proyecto sin modificar la carpeta publicada, lo copiamos a la carpeta de trabajo y dejamos el archivo CSV en la capa de datos crudos, tal como lo haría alguien que acaba de descargarlo:
+
+```{python}
+# Copiamos el proyecto a la carpeta de trabajo, sin cachés de Python.
+project_dir = WORK_DIR / "pillar-collapse"
+shutil.copytree(
+    "pillar-collapse",
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__"),
+)
+
+# Ubicamos el archivo CSV en la capa de datos crudos.
+raw_csv = project_dir / "data/01_raw/pillars_data.csv"
+shutil.copy("datasets/pillars_data.csv", raw_csv)
+
+# Mostramos el primer nivel del proyecto copiado.
+print_tree(project_dir, max_depth=1)
+```
+
+Respecto de la clase anterior, aparece una carpeta nueva, `scripts/`, con un script que crea la base de datos a partir del archivo CSV. En una faena, esa base ya existiría y la administraría otra área; aquí la construimos nosotros. El script lee el CSV con <strong><font color='darkmagenta'>Pandas</font></strong> y lo escribe como la tabla `pillars` de un archivo <strong><font color='dodgerblue'>SQLite</font></strong>. Lo ejecutamos desde la raíz del proyecto:
+
+```{python}
+# Creamos la base de datos SQLite con el script del proyecto.
+completed = subprocess.run(
+    [sys.executable, "scripts/create_geotechnical_db.py", "data/01_raw/pillars_data.csv"],
+    cwd=project_dir,
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+print(completed.stdout)
+```
+
+<strong><font color='dodgerblue'>SQLite</font></strong> es un motor de bases de datos relacionales que guarda una base completa en un solo archivo, sin necesidad de un servidor. Es ideal para un ejemplo, porque se comporta como cualquier base de datos <strong><font color='firebrick'>SQL</font></strong> (con tablas y consultas) y no exige instalar nada. Con la base creada, el proyecto está listo para que lo recorramos.
+
+## La configuración de un proyecto
+
+La **configuración** es todo lo que puede cambiar sin que cambie la lógica: Rutas de archivos, nombres de columnas, umbrales, hiperparámetros, semillas, cadenas de conexión. En la clase anterior la sacamos del código y la llevamos a archivos YAML. Ahora veremos cómo organizarla cuando crece, porque la configuración es, de lejos, la parte de un proyecto que más cambia.
+
+### Por qué modularizar la configuración
+
+Imaginemos un proyecto un año después de creado. Tiene cuatro pipelines, tres modelos en competencia, un ambiente de desarrollo y un servidor de producción, y lo mantienen cuatro personas. Si toda su configuración vive en un solo archivo `parameters.yml`, ese archivo tiene varios cientos de líneas, y aparecen problemas muy concretos:
+
+- **Nadie sabe a qué pipeline pertenece cada clave:** Un parámetro llamado `threshold` puede ser el umbral de un filtro de datos o el umbral de decisión de un clasificador. Cambiarlo para un propósito rompe silenciosamente el otro.
+- **Los cambios chocan:** Dos personas que ajustan modelos distintos editan el mismo archivo, y <strong><font color="dodgerblue">Git</font></strong> reporta conflictos que hay que resolver a mano.
+- **Un mismo valor aparece repetido:** La semilla aleatoria escrita en tres lugares, la ruta de una carpeta en diez. Basta con actualizar nueve de las diez para que el proyecto deje de ser coherente.
+- **Lo secreto se mezcla con lo compartido:** Una contraseña escrita junto a los hiperparámetros termina, tarde o temprano, en el repositorio.
+
+Lo que está en juego es la **reproducibilidad**. Un resultado de un proyecto de datos queda determinado por tres cosas: La versión del código, la versión de la configuración y los datos de entrada. Si la configuración está desordenada, la segunda pieza se vuelve imposible de reconstruir: Sabemos qué modelo entregó una predicción, pero no con qué valores se entrenó. Y está en juego la **lectura**: Quien abre el proyecto por primera vez debería poder responder "¿qué afecta a los modelos?" leyendo un solo archivo, no recorriendo todos.
+
+Los principios que seguiremos para evitarlo son pocos y se refuerzan entre sí:
+
+- **Una responsabilidad por archivo:** Los parámetros de cada pipeline viven en su propio archivo, y el catálogo de datos vive aparte.
+- **Un solo lugar para cada valor:** Si dos valores deben ser iguales por definición (por ejemplo, la semilla aleatoria), se escriben una vez y se referencian desde los demás lugares.
+- **Lo compartido separado de lo personal:** La configuración común se versiona; la de cada máquina, no.
+- **Lo secreto fuera del repositorio:** Las credenciales nunca se escriben junto al resto de la configuración.
+- **Lo que cambia en una sola corrida, en la línea de comandos:** Un experimento puntual no debería exigir editar un archivo compartido.
+
+Veamos cómo quedó organizada la carpeta `conf/` de nuestro proyecto siguiendo estos principios:
+
+```{python}
+# Mostramos la estructura de la configuración del proyecto.
+print_tree(project_dir / "conf")
+```
+
+La carpeta `base/` contiene la configuración compartida, repartida en cinco archivos: Los valores globales (`globals.yml`), el catálogo de datos (`catalog.yml`) y un archivo de parámetros por cada pipeline (`parameters_data_processing.yml`, `parameters_data_science.yml` y `parameters_reporting.yml`). La carpeta `dev/` es un ambiente adicional, que veremos más adelante, y `local/` está vacía salvo por su `.gitkeep`. Recorramos ahora cómo lee <strong><font color='darkmagenta'>Kedro</font></strong> todos estos archivos.
+
+### Cómo lee Kedro la configuración
+
+Ya conocimos `OmegaConfigLoader` en la clase anterior: Es el **cargador de configuración** de <strong><font color='darkmagenta'>Kedro</font></strong>, la clase que lee los archivos YAML de `conf/` y entrega su contenido como diccionarios de Python. Su nombre viene de <strong><font color='darkmagenta'>OmegaConf</font></strong>, la librería sobre la que está construido, que agrega a YAML la capacidad de referenciar unos valores desde otros. Creemos un cargador para nuestro proyecto, con los mismos ambientes que usa `kedro run`:
+
+```{python}
+# Creamos el cargador de configuración del proyecto.
+config_loader = OmegaConfigLoader(
+    conf_source=str(project_dir / "conf"),
+    base_env="base",
+    default_run_env="local",
+)
+```
+
+El cargador no sabe de antemano qué archivos existen. Lo que conoce son **patrones de nombres**, uno por cada tipo de configuración, que se guardan en su atributo `config_patterns`:
+
+```{python}
+# Revisamos qué patrones de nombres asocia a cada tipo de configuración.
+for key_i, patterns_i in config_loader.config_patterns.items():
+    print(f"{key_i}: {patterns_i}")
+```
+
+Cada patrón es un *glob*, la misma notación que usan las terminales para buscar archivos: El asterisco `*` reemplaza a cualquier secuencia de caracteres dentro de un nombre, y `**` a cualquier secuencia de carpetas. Así, `parameters*` encuentra cualquier archivo cuyo nombre empiece con `parameters`, `parameters*/**` cualquier archivo dentro de una carpeta que empiece con `parameters` y `**/parameters*` cualquier archivo de parámetros en una subcarpeta. Cuando pedimos los parámetros, el cargador reúne **todos** los archivos que calzan con esos patrones y los combina en un solo diccionario:
+
+```{python}
+# Leemos los parámetros, combinados desde todos sus archivos.
+parameters = config_loader["parameters"]
+print(list(parameters))
+```
+
+Las seis claves de primer nivel vienen de tres archivos distintos, pero el resultado es un solo diccionario. Esta es la pieza que hace gratuita la modularidad: Dividir los parámetros en un archivo por pipeline no cambia nada para el código que los lee. Notemos también que `globals.yml` no aporta claves al diccionario: Tiene su propio patrón y su propio propósito, que veremos al hablar de plantillas.
+
+La combinación tiene una regla estricta. Dentro de un mismo ambiente, una clave de primer nivel puede aparecer en un solo archivo. Comprobémoslo escribiendo un archivo de parámetros adicional que repite la clave `ranking_metric`, ya definida en `parameters_reporting.yml`:
+
+```{python}
+# Escribimos un segundo archivo de parámetros que repite una clave existente.
+duplicate_file = project_dir / "conf/base/parameters_extra.yml"
+duplicate_file.write_text("ranking_metric: f1\n", encoding="utf-8")
+
+# Intentamos leer los parámetros.
+try:
+    config_loader["parameters"]
+except ValueError as error:
+    print(f"{type(error).__name__}: {clean_text(str(error))}")
+
+# Eliminamos el archivo de prueba.
+duplicate_file.unlink()
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> se niega a elegir cuál de los dos valores usar, y nos dice en qué archivos está el conflicto. Es exactamente el comportamiento que queremos: Una clave repetida que se sobrescribiera en silencio, según el orden en que se leen los archivos, sería uno de los errores más difíciles de encontrar en un proyecto.
+
+### Ambientes
+
+En la clase anterior vimos que un **ambiente** es una subcarpeta de `conf/` y que <strong><font color='darkmagenta'>Kedro</font></strong> combina dos de ellos al ejecutar: El ambiente base (`base/`), que contiene la configuración compartida, y el ambiente de ejecución, que por defecto es `local/`. Cuando una clave aparece en ambos, gana el ambiente de ejecución. El argumento `--env` de `kedro run` permite elegir otro ambiente de ejecución. Nuestro proyecto trae uno llamado `dev`, pensado para probar cambios rápido:
+
+```{python}
+# Mostramos el archivo de parámetros del ambiente dev.
+print(
+    (project_dir / "conf/dev/parameters_data_science.yml")
+    .read_text(encoding="utf-8")
+)
+```
+
+El archivo sólo declara lo que cambia: Un bosque aleatorio de 50 árboles en lugar de 300, que se entrena en una fracción del tiempo. Todo lo demás (el nombre del estimador, el tamaño mínimo de las hojas, la semilla) debería venir de `base`. Veamos qué parámetros obtiene el cargador en el ambiente `dev`, con su comportamiento por defecto:
+
+```{python}
+# Leemos los parámetros del ambiente dev con la fusión por defecto.
+destructive_loader = OmegaConfigLoader(
+    conf_source=str(project_dir / "conf"),
+    base_env="base",
+    default_run_env="local",
+    env="dev",
+)
+print(destructive_loader["parameters"]["random_forest"])
+```
+
+El resultado sorprende: Se perdieron el nombre del estimador y los demás hiperparámetros. La razón es la **estrategia de fusión** por defecto, llamada *destructive*, que reemplaza el bloque de primer nivel completo (`random_forest`) por el del ambiente de ejecución. Con ella, el nodo de entrenamiento fallaría al buscar la clave `estimator`. La alternativa es la estrategia *soft*, que combina los diccionarios en profundidad y sólo reemplaza las claves que el ambiente declara:
+
+```{python}
+# Leemos los mismos parámetros con la fusión soft.
+soft_loader = OmegaConfigLoader(
+    conf_source=str(project_dir / "conf"),
+    base_env="base",
+    default_run_env="local",
+    env="dev",
+    merge_strategy={"parameters": "soft"},
+)
+print(soft_loader["parameters"]["random_forest"])
+```
+
+Ahora el ambiente `dev` cambia sólo el número de árboles y conserva todo lo demás. La estrategia se elige por tipo de configuración, y en un proyecto se fija una sola vez en `settings.py`, mediante el diccionario `CONFIG_LOADER_ARGS` que ya conocimos:
+
+```{python}
+# Extraemos de settings.py la definición de CONFIG_LOADER_ARGS.
+settings_text = (project_dir / "src/pillar_collapse/settings.py").read_text(encoding="utf-8")
+print(re.search(r"CONFIG_LOADER_ARGS = \{.*?\n\}", settings_text, flags=re.DOTALL).group(0))
+```
+
+La fusión *soft* es la que conviene en casi todos los proyectos con ambientes adicionales, porque permite que cada ambiente sea un archivo corto que declara sólo sus diferencias. Leerlo responde de inmediato la pregunta "¿en qué se distingue este ambiente de la configuración compartida?".
+
+### Parámetros en tiempo de ejecución
+
+El último nivel de la configuración no vive en ningún archivo: Son los **parámetros en tiempo de ejecución**, que se entregan al lanzar una corrida con el argumento `--params` de `kedro run`. Por ejemplo, para probar una partición con 30% de los pilares en el conjunto de prueba:
+
+```bash
+kedro run --params split_options.test_size=0.3
+```
+
+El punto en `split_options.test_size` recorre los niveles anidados del diccionario de parámetros, y se pueden entregar varios separados por comas. Desde Python, el mismo efecto se obtiene con el argumento `runtime_params` del cargador, que en ese caso recibe un diccionario anidado:
+
+```{python}
+# Leemos los parámetros reemplazando la fracción de prueba en tiempo de ejecución.
+runtime_loader = OmegaConfigLoader(
+    conf_source=str(project_dir / "conf"),
+    base_env="base",
+    default_run_env="local",
+    runtime_params={"split_options": {"test_size": 0.3}},
+)
+print(runtime_loader["parameters"]["split_options"]["test_size"])
+```
+
+Con esto, la configuración de una corrida queda definida por tres niveles, cada uno de los cuales reemplaza al anterior. La @fig-precedencia-configuracion los resume:
+
+```{mermaid}
+%%| label: fig-precedencia-configuracion
+%%| fig-cap: "Niveles de la configuración de una corrida de <strong><font color='darkmagenta'>Kedro</font></strong>. Cada nivel reemplaza las claves que declara y conserva las demás, siempre que la fusión sea soft. Sólo el primer nivel es compartido por todo el equipo y se versiona."
+flowchart TB
+    B["conf/base<br/>Configuración<br/>compartida<br/>y versionada"] --> E["conf/local o<br/>conf/dev<br/>Ambiente elegido<br/>con --env"]
+    E --> R["--params<br/>Parámetros de<br/>una sola corrida"]
+    R --> F(["Configuración<br/>final de la corrida"])
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef model fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class B,E,R step
+    class F data
+```
+
+Los parámetros en tiempo de ejecución son cómodos para explorar, pero tienen un costo: Una corrida lanzada con `--params` no se puede reproducir sólo a partir del repositorio, porque sus valores no quedaron escritos en ningún archivo. La regla práctica es usarlos para experimentos de una vez, y llevar a `base/` cualquier cambio que deba perdurar.
+
+### Credenciales
+
+Las **credenciales** son la configuración que da acceso a algo: Contraseñas, cadenas de conexión a bases de datos, claves de servicios en la nube. Tienen dos diferencias con el resto de la configuración. La primera es que nunca deben llegar al repositorio, porque quien tenga acceso al código tendría también acceso a los datos. La segunda es que suelen ser distintas en cada máquina: Quien desarrolla se conecta a una base de pruebas y el servidor de producción, a la base real.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> las trata como un tipo de configuración propio, que se lee desde archivos cuyo nombre empieza con `credentials`. Por convención, esos archivos viven en `conf/local/`, y el `.gitignore` del proyecto excluye cualquier archivo con `credentials` en su nombre, en cualquier ambiente. En el catálogo, un dataset no contiene la credencial: Sólo la **nombra**. Veamos la entrada de la tabla cruda de pilares en `catalog.yml`:
+
+```yaml
+pillars_raw:
+  type: pandas.SQLQueryDataset
+  sql: SELECT * FROM pillars
+  credentials: geotechnical_db
+```
+
+El dataset ejecuta una consulta <strong><font color='firebrick'>SQL</font></strong> y la clave `credentials` indica que la conexión está en la entrada `geotechnical_db` del archivo de credenciales. Así, el catálogo se puede versionar y compartir sin exponer nada. Escribamos ahora ese archivo:
+
+```{python}
+# Escribimos el archivo de credenciales del ambiente local.
+credentials_text = "geotechnical_db:\n  con: ${oc.env:GEOTECHNICAL_DB_CON}\n"
+(project_dir / "conf/local/credentials.yml").write_text(credentials_text, encoding="utf-8")
+print(credentials_text)
+```
+
+La clave `con` es la cadena de conexión que espera el dataset. Su valor, sin embargo, tampoco está escrito en el archivo: La expresión `${oc.env:GEOTECHNICAL_DB_CON}` le pide al cargador que lo lea de la **variable de entorno** `GEOTECHNICAL_DB_CON`. Una variable de entorno es un valor con nombre que el sistema operativo entrega a cada proceso que se lanza: Se define en la terminal antes de ejecutar un programa, o la define el servidor que lo ejecuta, a menudo a partir de un administrador de secretos. Con esta indirección, ni siquiera el archivo de credenciales contiene el secreto, y puede copiarse de una máquina a otra sin riesgo. Definamos la variable en el proceso de este notebook, que la heredarán los comandos de <strong><font color='darkmagenta'>Kedro</font></strong> que lancemos:
+
+```{python}
+# Definimos la variable de entorno con la cadena de conexión.
+os.environ["GEOTECHNICAL_DB_CON"] = "sqlite:///data/01_raw/geotechnical.db"
+```
+
+La cadena `sqlite:///data/01_raw/geotechnical.db` sigue el formato de las **URL de conexión** de <strong><font color='darkmagenta'>SQLAlchemy</font></strong>, la librería que usa <strong><font color='darkmagenta'>Pandas</font></strong> para hablar con bases de datos: Primero el motor (`sqlite`) y, después de `:///`, la ruta del archivo relativa a la carpeta desde la que se ejecuta el proyecto. Para un servidor real, la cadena incluiría usuario, contraseña, máquina y puerto, por ejemplo `postgresql://usuario:clave@servidor:5432/geotecnia`, y por eso nunca debe quedar escrita en un archivo versionado.
+
+::: {.callout-warning}
+## Las credenciales no se imprimen
+
+En esta clase mostramos la cadena de conexión porque apunta a un archivo <strong><font color='dodgerblue'>SQLite</font></strong> sin contraseña, creado por nosotros mismos. En un proyecto real, una credencial nunca se imprime, ni en un notebook ni en el registro de una corrida: Las salidas de un notebook quedan guardadas en el archivo, y los registros de un servidor suelen leerlos muchas más personas que las que tienen acceso a los datos.
+:::
+
+¿Qué ocurre si alguien ejecuta el proyecto sin haber definido la variable? Simulémoslo retirándola temporalmente del proceso:
+
+```{python}
+# Retiramos temporalmente la variable de entorno para simular una máquina sin credenciales.
+saved_connection = os.environ.pop("GEOTECHNICAL_DB_CON")
+try:
+    config_loader["credentials"]
+except InterpolationResolutionError as error:
+    print(f"{type(error).__name__}: {str(error).splitlines()[0]}")
+finally:
+    os.environ["GEOTECHNICAL_DB_CON"] = saved_connection
+```
+
+El error dice exactamente qué variable falta y qué clave la necesita, antes de que se ejecute un solo nodo. El bloque `finally` restituye la variable pase lo que pase. Dos detalles más completan el cuadro. El primero es que <strong><font color='darkmagenta'>Kedro</font></strong> sólo permite leer variables de entorno con `oc.env` en las credenciales: Si un parámetro dependiera de una variable de entorno, dos máquinas con el mismo repositorio podrían entrenar modelos distintos sin que nada lo delatara. El segundo es que cada ambiente lee sus propias credenciales. Si ejecutamos el proyecto en el ambiente `dev`, <strong><font color='darkmagenta'>Kedro</font></strong> combina `base/` con `dev/` y no lee `local/`, así que no encuentra la conexión. Conservamos la última línea de la salida, que contiene el mensaje de error:
+
+```{python}
+# Intentamos ejecutar el proyecto en el ambiente dev, que no tiene credenciales.
+print(run_kedro(["run", "--env", "dev"], cwd=project_dir, last_lines=1))
+```
+
+Es el comportamiento correcto: En un proyecto real, el ambiente de desarrollo debería apuntar a una base de datos de pruebas, con sus propias credenciales. Lo resolveremos en el ejemplo final.
+
+### Plantillas y resolvedores
+
+La segunda forma de modularidad es evitar las repeticiones. Una **plantilla** es un valor o bloque que se escribe una vez y se reutiliza en varios lugares. <strong><font color='darkmagenta'>Kedro</font></strong> ofrece tres mecanismos para construirlas, y nuestro proyecto usa los tres.
+
+El primero son los **valores globales**. El archivo `globals.yml` reúne los valores que comparten varios archivos de configuración:
+
+```{python}
+# Mostramos el archivo de valores globales.
+print((project_dir / "conf/base/globals.yml").read_text(encoding="utf-8"))
+```
+
+Desde cualquier otro archivo, la expresión `${globals:random_state}` se reemplaza por el valor de la clave `random_state` de este archivo, y `${globals:paths.reporting}` por la ruta de la capa de reporte. Nuestro proyecto usa la semilla en dos lugares de `parameters_data_science.yml`: En la partición de los datos y en el bosque aleatorio. Comprobemos que ambos recibieron el mismo valor:
+
+```{python}
+# Revisamos la semilla de la partición y la del bosque aleatorio.
+print("Partición:", parameters["split_options"]["random_state"])
+print(
+    "Bosque aleatorio:",
+    parameters["random_forest"]["model_options"]["hyperparameters"]["random_state"],
+)
+```
+
+Si mañana queremos cambiar la semilla, la cambiamos en un solo lugar. Ahora bien, este mecanismo tiene un criterio de uso: Conviene interpolar los valores que deben ser iguales **por definición**, no los que simplemente coinciden. La semilla de la partición y la del bosque deben ser la misma porque así lo decidimos para todo el proyecto; dos umbrales que hoy valen 0.5 por casualidad, no.
+
+El segundo mecanismo es propio de YAML, no de <strong><font color='darkmagenta'>Kedro</font></strong>: Las **anclas**. Un ancla, escrita como `&nombre` después de una clave, marca el bloque que sigue para reutilizarlo. Un **alias**, escrito como `*nombre`, repite ese bloque en otro lugar del archivo. Y la **clave de fusión** `<<`, seguida de un alias, inserta las claves del bloque marcado dentro de otro bloque, que puede agregar claves propias o reemplazar algunas de las heredadas. El catálogo de nuestro proyecto define así dos plantillas, una para tablas Parquet y otra para archivos CSV. Veamos la segunda junto a una de las entradas que la usan:
+
+```yaml
+_csv: &csv
+  type: pandas.CSVDataset
+  save_args:
+    index: False
+
+model_comparison:
+  <<: *csv
+  filepath: ${globals:paths.reporting}/model_comparison.csv
+```
+
+La entrada `model_comparison` hereda el tipo y las opciones de escritura de la plantilla, y sólo agrega su ruta. El guion bajo inicial de `_csv` es una convención de <strong><font color='darkmagenta'>Kedro</font></strong>: Las claves del catálogo que empiezan con `_` no se interpretan como datasets, de modo que la plantilla no aparece como un dataset más.
+
+El tercer mecanismo son los **resolvedores**. Toda expresión de la forma `${nombre:argumentos}` llama a una función de <strong><font color='darkmagenta'>OmegaConf</font></strong> llamada resolvedor, que recibe los argumentos y retorna el valor que se inserta. Ya usamos tres: `oc.env` lee una variable de entorno, `globals` lee un valor global y `runtime_params` lee un parámetro entregado en tiempo de ejecución, con un valor por defecto si no se entregó. También podemos registrar resolvedores propios. Para verlo sin tocar el proyecto, armemos una carpeta de configuración pequeña en la carpeta de trabajo. Supongamos que el área de geomecánica informa el esfuerzo vertical admisible en kPa, mientras que nuestro pipeline trabaja en MPa:
+
+```{python}
+# Creamos una carpeta de configuración de demostración, con sus dos ambientes.
+demo_conf = WORK_DIR / "conf-demo"
+(demo_conf / "base").mkdir(parents=True)
+(demo_conf / "local").mkdir()
+
+# Escribimos un valor global y un archivo de parámetros que usa tres resolvedores.
+(demo_conf / "base/globals.yml").write_text("random_state: 42\n", encoding="utf-8")
+(demo_conf / "base/parameters.yml").write_text(
+    "# Esfuerzo vertical admisible, informado por geomecánica en kPa.\n"
+    "stress_limit_mpa: ${kpa_to_mpa:45000}\n"
+    "# Fracción de prueba: Se puede cambiar al ejecutar, con 0.25 por defecto.\n"
+    "test_size: ${runtime_params:test_size, 0.25}\n"
+    "# Semilla compartida por todo el proyecto.\n"
+    "random_state: ${globals:random_state}\n",
+    encoding="utf-8",
+)
+```
+
+El resolvedor `kpa_to_mpa` no existe todavía: Lo registramos al crear el cargador, mediante el argumento `custom_resolvers`, un diccionario que asocia cada nombre con una función:
+
+```{python}
+# Leemos los parámetros registrando un resolvedor propio.
+demo_loader = OmegaConfigLoader(
+    conf_source=str(demo_conf),
+    base_env="base",
+    default_run_env="local",
+    custom_resolvers={"kpa_to_mpa": lambda value: value / 1000},
+)
+print(demo_loader["parameters"])
+```
+
+El esfuerzo quedó en MPa, la fracción de prueba tomó su valor por defecto y la semilla vino de los valores globales. Si la corrida entrega el parámetro `test_size`, el resolvedor `runtime_params` lo usa en lugar del valor por defecto:
+
+```{python}
+# Leemos los mismos parámetros entregando la fracción de prueba al ejecutar.
+demo_runtime_loader = OmegaConfigLoader(
+    conf_source=str(demo_conf),
+    base_env="base",
+    default_run_env="local",
+    runtime_params={"test_size": 0.4},
+    custom_resolvers={"kpa_to_mpa": lambda value: value / 1000},
+)
+print(demo_runtime_loader["parameters"]["test_size"])
+```
+
+En un proyecto, los resolvedores propios se registran una sola vez en `settings.py`, agregando la clave `custom_resolvers` a `CONFIG_LOADER_ARGS`. Conviene usarlos con mesura: Cada resolvedor es lógica escondida en la configuración, y quien lea `stress_limit_mpa: ${kpa_to_mpa:45000}` tendrá que buscar en otro archivo qué hace esa función. Una conversión de unidades es un buen candidato; una regla de negocio, no.
+
+### Caché
+
+Cerremos la configuración con un tema que en <strong><font color='darkmagenta'>Kedro</font></strong> se resuelve, justamente, configurando: El **caché**, es decir, guardar un resultado para no volver a calcularlo o leerlo. El framework ofrece dos formas, que operan a escalas distintas.
+
+La primera opera **dentro de una corrida**. La tabla `model_input_table` la leen varios nodos: El que separa los datos y los dos que agregan la ubicación de cada pilar a las predicciones. Por defecto, cada uno la leería del disco. Para leerla una sola vez, la envolvemos en un `CachedDataset`, un dataset que guarda en memoria lo que lee o escribe otro dataset:
+
+```yaml
+model_input_table:
+  type: CachedDataset
+  dataset:
+    <<: *parquet
+    filepath: ${globals:paths.model_input}/model_input_table.parquet
+```
+
+La entrada declara un dataset dentro de otro: El externo es el caché y el interno, bajo la clave `dataset`, es el archivo Parquet. Para los nodos no cambia nada, siguen pidiendo `model_input_table`. En una tabla de 923 filas la ganancia es despreciable, pero en una tabla de millones de registros leída desde un almacenamiento en la nube puede ahorrar minutos en cada corrida.
+
+La segunda opera **entre corridas**. El argumento `--only-missing-outputs` de `kedro run` revisa, antes de ejecutar, qué nodos ya tienen guardadas todas sus salidas persistentes (las que el catálogo escribe en disco) y los salta. Es útil cuando una corrida larga falló a mitad de camino: Al relanzarla, sólo se ejecuta lo que faltó. Lo veremos funcionar en el ejemplo final.
+
+::: {.callout-warning}
+## El caché no sabe si un resultado está vigente
+
+El argumento `--only-missing-outputs` revisa si una salida **existe**, no si está **vigente**. Si cambiamos un parámetro del modelo y relanzamos con ese argumento, <strong><font color='darkmagenta'>Kedro</font></strong> encontrará el clasificador anterior en disco y no lo volverá a entrenar. Después de cambiar la configuración o el código, la corrida debe ser completa, o al menos debe partir desde el nodo afectado, como veremos al estudiar los cortes de pipelines.
+:::
+
+## El catálogo de datos
+
+En la clase anterior definimos el **catálogo de datos** como el objeto que asocia cada nombre con un dataset, es decir, con un objeto que sabe cargar y guardar un conjunto de datos en un formato y un lugar concretos. Esa separación es la que permite que los nodos hablen sólo de nombres (`pillars_primary`, `model_input_table`) y que el catálogo decida dónde y cómo vive cada uno. Ahora lo recorreremos en profundidad: Cómo se escribe una entrada, qué tipos de datasets existen, cómo se declaran muchas entradas con un solo patrón, cómo se versionan y cómo se ordenan en capas.
+
+### Anatomía de una entrada
+
+Leamos el catálogo completo de nuestro proyecto. Es largo, pero cada entrada lleva un comentario que explica su propósito:
+
+```{python}
+# Mostramos el catálogo de datos del proyecto.
+print((project_dir / "conf/base/catalog.yml").read_text(encoding="utf-8"))
+```
+
+Cada entrada es una clave de primer nivel, el **nombre** del dataset, seguida de un bloque con su definición. Las claves que pueden aparecer en ese bloque son siempre las mismas, aunque cada tipo de dataset usa sólo algunas:
+
+| Clave | Qué define | Ejemplo en nuestro catálogo |
+|---|---|---|
+| `type` | La clase que lee y escribe el dataset, con la forma `módulo.Clase` de <strong><font color='darkmagenta'>kedro-datasets</font></strong> | `pandas.ParquetDataset` |
+| `filepath` | Dónde vive el archivo. Puede ser una ruta local o una dirección de almacenamiento en la nube, como `s3://` | `data/03_primary/pillars_primary.parquet` |
+| `load_args` y `save_args` | Argumentos que se entregan a la función que lee o escribe, por ejemplo a `pd.read_csv()` o `to_csv()` | `index: False` al escribir un CSV |
+| `credentials` | El nombre de una entrada del archivo de credenciales | `geotechnical_db` |
+| `versioned` | Si cada escritura se guarda como una versión nueva, sin borrar las anteriores | `True` en los clasificadores |
+| `metadata` | Información adicional para otras herramientas, que el dataset no usa | La capa de cada dataset para <strong><font color='darkmagenta'>Kedro-Viz</font></strong> |
+
+: Claves de una entrada del catálogo de datos de <strong><font color='darkmagenta'>Kedro</font></strong>. Sólo `type` es obligatoria; las demás dependen del tipo de dataset. {#tbl-catalogo-claves}
+
+Las direcciones en la nube funcionan gracias a <strong><font color='darkmagenta'>fsspec</font></strong>, una librería que ofrece una misma interfaz para leer y escribir archivos en sistemas de almacenamiento distintos. Cambiar `data/03_primary/pillars_primary.parquet` por `s3://geotecnia/primary/pillars_primary.parquet` basta para que el mismo pipeline lea y escriba en un *bucket* de <strong><font color='dodgerblue'>Amazon S3</font></strong>, sin tocar el código de los nodos (siempre que la máquina tenga instalados el conector y las credenciales correspondientes).
+
+### Tipos de datasets
+
+La librería <strong><font color='darkmagenta'>kedro-datasets</font></strong> ofrece decenas de tipos de datasets, uno por cada combinación de librería y formato. Los más frecuentes en un proyecto de análisis de datos con <strong><font color='darkmagenta'>Pandas</font></strong> son los siguientes:
+
+| Tipo | Qué lee y escribe | Ejemplo en una faena |
+|---|---|---|
+| `pandas.CSVDataset` | Archivos CSV | Exportación diaria de un historizador tipo PI |
+| `pandas.ExcelDataset` | Planillas de <strong><font color='dodgerblue'>Excel</font></strong>, una o varias hojas | Plan de producción mensual entregado por planificación |
+| `pandas.ParquetDataset` | Tablas en formato Parquet, columnar y comprimido | Tablas intermedias y de entrada de los modelos |
+| `pandas.SQLQueryDataset` | El resultado de una consulta <strong><font color='firebrick'>SQL</font></strong>, sólo en lectura | Pilares de la base de datos geotécnica |
+| `pandas.SQLTableDataset` | Una tabla completa de una base de datos, en lectura y escritura | Tabla de predicciones que consulta un tablero de control |
+| `pickle.PickleDataset` | Cualquier objeto de Python, serializado con pickle | Clasificador entrenado |
+| `json.JSONDataset` | Diccionarios y listas en formato JSON | Métricas de un modelo |
+| `matplotlib.MatplotlibDataset` | Figuras de <strong><font color='darkmagenta'>Matplotlib</font></strong>, guardadas como imagen | Gráfico de control para el informe semanal |
+| `MemoryDataset` | Objetos en la memoria del proceso, sin escribir en disco | Resultados intermedios que no vale la pena guardar |
+| `CachedDataset` | Una copia en memoria de otro dataset | Tabla leída por varios nodos |
+
+: Tipos de datasets frecuentes en un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> con <strong><font color='darkmagenta'>Pandas</font></strong>. Los dos últimos vienen con <strong><font color='darkmagenta'>Kedro</font></strong>; los demás, con <strong><font color='darkmagenta'>kedro-datasets</font></strong>. {#tbl-tipos-datasets}
+
+Cada tipo exige su propio *extra* al instalar <strong><font color='darkmagenta'>kedro-datasets</font></strong>, como vimos en la clase anterior. Nuestro proyecto agrega el de las consultas <strong><font color='firebrick'>SQL</font></strong> a los que ya usaba:
+
+```bash
+pip install "kedro-datasets[pandas-csvdataset,pandas-parquetdataset,pandas-sqlquerydataset,pickle-pickledataset]"
+```
+
+### Una primera corrida
+
+Para ver el catálogo en acción, ejecutemos el proyecto completo. El registro de una corrida de este tamaño es largo, así que lo pasamos por `summarize_run()`, que conserva sólo las líneas de los nodos ejecutados y la del resultado final:
+
+```{python}
+# Ejecutamos el proyecto completo y resumimos su registro.
+first_run = run_kedro(["run"], cwd=project_dir)
+print(summarize_run(first_run))
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> ejecutó diez nodos: Dos de procesamiento, la partición, tres por cada modelo y el de reporte. Los nombres de los nodos de cada modelo llevan como prefijo su namespace (`logistic.` o `random_forest.`); volveremos a esto al estudiar los pipelines. Veamos dónde quedó cada dataset:
+
+```{python}
+# Revisamos los archivos que produjo la corrida.
+print_tree(project_dir / "data")
+```
+
+Cada dataset quedó en la capa que declara su ruta. Las salidas de cada modelo quedaron en una subcarpeta con el nombre de su namespace, y los dos clasificadores, que son datasets versionados, quedaron en una carpeta con forma de archivo (`collapse_classifier.pkl/`) que contiene una subcarpeta por versión. Lo veremos en detalle en un momento.
+
+### El catálogo desde un notebook
+
+Hasta aquí hemos ejecutado el proyecto desde afuera, con comandos. A veces queremos lo contrario: Abrir el proyecto desde un notebook para explorar sus datos, con el mismo catálogo y los mismos parámetros que usa `kedro run`. Para eso existen dos piezas de `kedro.framework`. La función `bootstrap_project()` prepara el proceso de Python para trabajar con un proyecto: Lee su `pyproject.toml`, agrega la carpeta `src/` a las rutas donde Python busca paquetes y aplica su `settings.py`. La clase `KedroSession` representa una **sesión**, es decir, una conexión con el proyecto que carga su configuración y su catálogo, y que se abre con `KedroSession.create()` y se cierra al salir de un bloque `with`.
+
+Como la cadena de conexión a la base de datos usa una ruta relativa, debemos trabajar desde la raíz del proyecto. Para eso usamos `contextlib.chdir()`, que cambia la carpeta de trabajo sólo dentro del bloque:
+
+```{python}
+# Abrimos el proyecto desde su propia carpeta, como lo haría kedro run.
+with contextlib.chdir(project_dir):
+    bootstrap_project(project_dir)
+    with KedroSession.create(project_path=project_dir) as session:
+        catalog = session.load_context().catalog
+        pillars_from_db = catalog.load("pillars_raw")
+
+print(f"Pilares leídos desde la base de datos: {pillars_from_db.shape[0]}")
+print(f"Columnas: {pillars_from_db.shape[1]}")
+```
+
+El método `load_context()` de la sesión retorna el **contexto** del proyecto, el objeto que reúne la configuración, los parámetros y el catálogo ya construidos. El método `load()` del catálogo leyó la tabla con el dataset declarado en `catalog.yml`: La misma consulta <strong><font color='firebrick'>SQL</font></strong>, con la misma credencial. Revisemos ahora qué nombres conoce el catálogo, separando los datasets de los parámetros:
+
+```{python}
+# Separamos los nombres de los datasets de los de los parámetros.
+dataset_names = [name_i for name_i in catalog.keys() if not name_i.startswith("params:")]
+parameter_names = [name_i for name_i in catalog.keys() if name_i.startswith("params:")]
+
+print("Datasets:", dataset_names)
+print(f"Entradas de parámetros: {len(parameter_names)}")
+print(parameter_names[:6])
+```
+
+La lista de datasets contiene las entradas explícitas del catálogo y una entrada `parameters`, que guarda el diccionario completo de parámetros. Las entradas de parámetros son muchas más que las seis claves de primer nivel que vimos antes, porque <strong><font color='darkmagenta'>Kedro</font></strong> crea una entrada `params:` por cada nivel de anidamiento: `params:logistic`, `params:logistic.model_options`, y así sucesivamente. Cada una es un `MemoryDataset` que contiene el valor correspondiente, de modo que un nodo puede pedir exactamente el nivel que necesita:
+
+```{python}
+# Cargamos un parámetro anidado, tal como lo recibiría un nodo.
+print(catalog.load("params:split_options.test_size"))
+```
+
+Notemos lo que falta en la lista de datasets: Los clasificadores, las métricas y las predicciones de cada modelo. No es un descuido, sino la consecuencia de cómo los declaramos, que es el tema siguiente.
+
+### Patrones de datasets
+
+Cada modelo produce tres datasets: Su clasificador, sus métricas y sus predicciones. Con dos modelos son seis entradas, y con cinco modelos serían quince, todas idénticas salvo por el nombre del modelo en la ruta. En lugar de escribirlas una por una, nuestro catálogo declara tres **patrones de datasets** (en la documentación de <strong><font color='darkmagenta'>Kedro</font></strong>, *dataset factories*):
+
+```yaml
+"{namespace}.collapse_classifier":
+  type: pickle.PickleDataset
+  filepath: ${globals:paths.models}/{namespace}/collapse_classifier.pkl
+  versioned: True
+```
+
+El nombre de la entrada contiene un campo entre llaves, `{namespace}`. Cuando un nodo pide un dataset que no está declarado explícitamente, por ejemplo `random_forest.collapse_classifier`, el catálogo busca un patrón que calce con ese nombre, asigna al campo el texto correspondiente (`random_forest`) y lo reemplaza en el resto de la definición. Por eso los datasets de los modelos no aparecían en la lista anterior: El catálogo los crea en el momento en que alguien los pide:
+
+```{python}
+# Comprobamos que el catálogo resuelve un nombre a partir de un patrón.
+print("¿Está en la lista de datasets?", "logistic.collapse_classifier" in dataset_names)
+print("¿Lo reconoce el catálogo?", "logistic.collapse_classifier" in catalog)
+print("Tipo:", type(catalog["logistic.collapse_classifier"]).__name__)
+```
+
+La interfaz de línea de comandos ofrece dos comandos para inspeccionar los patrones. El primero, `kedro catalog list-patterns`, lista los patrones en el orden en que el catálogo los prueba:
+
+```{python}
+# Listamos los patrones de datasets del proyecto.
+print(run_kedro(["catalog", "list-patterns"], cwd=project_dir))
+```
+
+Además de nuestros tres patrones aparece `{default}`, un patrón implícito que calza con cualquier nombre: Es el que convierte en `MemoryDataset` a los datasets que ningún otro patrón ni entrada declara. Cuando varios patrones calzan con un mismo nombre, el catálogo prefiere el más específico, es decir, el que tiene más caracteres fijos fuera de las llaves. El segundo comando, `kedro catalog resolve-patterns`, muestra la definición que resulta para cada dataset que usan los pipelines. Su salida es larga, así que extraemos sólo la del clasificador logístico:
+
+```{python}
+# Resolvemos los patrones y extraemos la definición de un dataset.
+resolved_catalog = run_kedro(["catalog", "resolve-patterns"], cwd=project_dir)
+classifier_block = re.search(
+    r"^logistic\.collapse_classifier:\n(?:  .*\n?)+",
+    resolved_catalog,
+    flags=re.MULTILINE,
+)
+print(classifier_block.group(0))
+```
+
+La ruta quedó con `logistic` en el lugar del campo, y la referencia a `${globals:paths.models}` ya fue reemplazada por su valor. Ese es el poder de combinar patrones con valores globales: Para agregar un tercer modelo al proyecto no tendremos que escribir una sola línea en el catálogo.
+
+### Versionado de datasets
+
+Los clasificadores se declararon con `versioned: True`. En un dataset **versionado**, cada escritura crea una versión nueva sin borrar las anteriores, y cada lectura usa, por defecto, la más reciente. Veamos qué contiene la carpeta del clasificador logístico:
+
+```{python}
+# Listamos las versiones guardadas del clasificador logístico.
+classifier_versions = project_dir / "data/06_models/logistic/collapse_classifier.pkl"
+print([path_i.name for path_i in sorted(classifier_versions.iterdir())])
+```
+
+Cada versión es una subcarpeta cuyo nombre es la fecha y hora de la escritura, en tiempo universal coordinado (UTC), con el formato `AAAA-MM-DDTHH.MM.SS.sssZ`. Dentro de ella está el archivo `collapse_classifier.pkl` propiamente tal. Por ahora hay una sola versión, porque hemos ejecutado el proyecto una sola vez.
+
+¿Para qué guardar versiones? Para poder responder, semanas después, qué modelo produjo una predicción. Si el informe de riesgo de pilares de la semana pasada priorizó la fortificación de un sector, y hoy el modelo es otro, necesitamos recuperar el clasificador exacto que se usó. El argumento `--load-versions` de `kedro run` permite cargar una versión específica de un dataset en lugar de la más reciente; lo usaremos en el ejemplo final. Ahora bien, <strong><font color='darkmagenta'>Kedro</font></strong> nunca borra versiones antiguas, así que el versionado debe reservarse para los datasets que realmente lo justifican (modelos, predicciones entregadas a la operación), no para cada tabla intermedia.
+
+### Capas de datos y arquitectura medallón
+
+En la clase anterior presentamos las **capas de datos** de <strong><font color='darkmagenta'>Kedro</font></strong>: Ocho carpetas numeradas, desde `01_raw` hasta `08_reporting`, que ordenan los datos según su etapa de procesamiento. Nuestro catálogo las usa de dos maneras. La primera es la ruta de cada dataset, que ya vimos. La segunda es la clave `metadata`, donde cada entrada declara su capa para <strong><font color='darkmagenta'>Kedro-Viz</font></strong>:
+
+```yaml
+metadata:
+  kedro-viz:
+    layer: primary
+```
+
+Con esa información, <strong><font color='darkmagenta'>Kedro-Viz</font></strong> dibuja el pipeline en franjas horizontales, una por capa, de modo que el flujo de los datos se lee de arriba hacia abajo.
+
+Las capas de <strong><font color='darkmagenta'>Kedro</font></strong> no son la única convención para ordenar datos, y es útil conocer la más difundida fuera del framework. En las plataformas de datos en la nube se habla de un **lago de datos** (en inglés, *data lake*), un almacenamiento central donde una organización guarda datos de todas sus fuentes, en su formato original y a gran escala. Para que ese lago no se convierta en un pantano, la **arquitectura medallón**, popularizada por <strong><font color='dodgerblue'>Databricks</font></strong> ([Databricks, s.f.](https://docs.databricks.com/aws/en/lakehouse/medallion)), propone ordenarlo en tres capas de calidad creciente, nombradas como los metales de una premiación:
+
+- **Bronce:** Los datos tal como llegan de cada fuente, sin limpiar, conservando su historia completa. Si algo sale mal más adelante, siempre se puede reprocesar desde aquí.
+- **Plata:** Los datos limpios, validados, sin duplicados y con formatos uniformes, a menudo integrados entre fuentes. Describen el dominio del problema.
+- **Oro:** Los datos listos para su consumo: Indicadores de negocio, tablas agregadas para tableros y conjuntos preparados para modelos.
+
+La correspondencia con las capas de <strong><font color='darkmagenta'>Kedro</font></strong> es directa en las primeras etapas y aproximada en las últimas:
+
+| Capa medallón | Capas de <strong><font color='darkmagenta'>Kedro</font></strong> | Datasets de nuestro proyecto |
+|---|---|---|
+| Bronce | `01_raw` y `02_intermediate` | `pillars_raw` |
+| Plata | `03_primary` y `04_feature` | `pillars_primary` |
+| Oro | `05_model_input`, `07_model_output` y `08_reporting` | `model_input_table`, predicciones, métricas y `model_comparison` |
+| Sin equivalente | `06_models` | Los clasificadores entrenados |
+
+: Correspondencia aproximada entre la arquitectura medallón y las capas de datos de <strong><font color='darkmagenta'>Kedro</font></strong>. {#tbl-capas-medallon}
+
+La @fig-capas-medallon muestra la misma correspondencia como un flujo:
+
+```{mermaid}
+%%| label: fig-capas-medallon
+%%| fig-cap: "Capas de datos de <strong><font color='darkmagenta'>Kedro</font></strong> agrupadas según la arquitectura medallón. Los modelos entrenados no tienen un lugar natural en el medallón, que fue pensado para datos y no para artefactos de aprendizaje automático."
+flowchart TB
+    subgraph BR["Bronce"]
+        R1["01_raw"] --> R2["02_intermediate"]
+    end
+    subgraph PL["Plata"]
+        P1["03_primary"] --> P2["04_feature"]
+    end
+    subgraph OR["Oro"]
+        G1["05_model_input"]
+        G2["07_model_output"]
+        G3["08_reporting"]
+    end
+    M["06_models<br/>Modelos<br/>entrenados"]
+    BR --> PL
+    PL --> OR
+    G1 --> M
+    M --> G2
+    G2 --> G3
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef model fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class R1,R2,P1,P2,G1,G2,G3 data
+    class M model
+    style BR fill:#6B4423,stroke:#C08552,stroke-width:1.5px,color:#FFFFFF
+    style PL fill:#4B5563,stroke:#D1D5DB,stroke-width:1.5px,color:#FFFFFF
+    style OR fill:#7A5A16,stroke:#FCD34D,stroke-width:1.5px,color:#FFFFFF
+```
+
+La diferencia de granularidad tiene una razón. El medallón nació para organizar datos de toda una organización, que consumen muchos equipos con propósitos distintos, y le basta con tres niveles de confianza. Las capas de <strong><font color='darkmagenta'>Kedro</font></strong> nacieron para organizar un proyecto de aprendizaje automático, y por eso distinguen etapas que al medallón no le interesan, como las características, los modelos y sus predicciones. En la práctica conviven sin problema: Un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> puede leer su capa `01_raw` desde la capa de plata del lago de datos de la compañía, y escribir su capa `08_reporting` en la capa de oro, donde la consulta un tablero. Lo importante no es qué convención elegimos, sino que el nombre de cada carpeta diga qué tan confiable es lo que contiene.
+
+## Nodos y pipelines a fondo
+
+La configuración y el catálogo responden *con qué* y *dónde*. Los nodos y los pipelines responden *qué* se calcula y *en qué orden*. En la clase anterior conocimos lo esencial: Un nodo envuelve una función pura junto con los nombres de sus entradas y salidas, y un pipeline es el grafo dirigido acíclico que esos nombres definen. Ahora veremos todos los argumentos de ambos objetos y las herramientas que permiten armar con ellos un proyecto grande: Namespaces, etiquetas, registro y cortes.
+
+### El objeto `Node`
+
+La clase `Node` recibe siete argumentos. Los tres primeros son los que ya conocemos; los demás agregan información para organizar y seleccionar nodos:
+
+| Argumento | Qué recibe | Para qué sirve |
+|---|---|---|
+| `func` | Una función de Python | El cálculo que hace el nodo |
+| `inputs` | `None`, un nombre, una lista de nombres o un diccionario | Los datasets y parámetros que recibe la función |
+| `outputs` | `None`, un nombre, una lista de nombres o un diccionario | Los datasets donde se guarda lo que retorna la función |
+| `name` | Un texto | Identifica al nodo en los registros, en la línea de comandos y en <strong><font color='darkmagenta'>Kedro-Viz</font></strong> |
+| `tags` | Un texto o una lista de textos | Etiquetas para seleccionar grupos de nodos |
+| `namespace` | Un texto | Un prefijo que agrupa al nodo con otros, como veremos más adelante |
+| `confirms` | Un nombre o una lista de nombres | Datasets a los que se les avisa que el nodo terminó, por ejemplo para marcar como leídos ciertos registros |
+
+: Argumentos de la clase `Node` de <strong><font color='darkmagenta'>Kedro</font></strong>. {#tbl-argumentos-node}
+
+Los argumentos `inputs` y `outputs` merecen atención, porque cada forma que admiten se asocia de una manera distinta con la función:
+
+- **`None`:** La función no recibe argumentos, o no retorna nada que deba guardarse.
+- **Un nombre:** La función recibe un solo argumento, o retorna un solo objeto.
+- **Una lista:** Los argumentos se asignan por **posición**: El primer nombre al primer argumento, y así sucesivamente. En las salidas, la función debe retornar una tupla o una lista del mismo largo.
+- **Un diccionario:** Los argumentos se asignan por **nombre**: Cada clave es el nombre de un argumento de la función y cada valor es el dataset que lo alimenta. En las salidas, la función debe retornar un diccionario con esas mismas claves.
+
+Para verlo en acción, definamos tres funciones pequeñas en torno a un cálculo geomecánico simple: La carga vertical que soporta un pilar, igual al área de su sección transversal por el esfuerzo vertical que actúa sobre ella. Como 1 MPa equivale a 10⁶ N/m², multiplicar un área en m² por un esfuerzo en MPa entrega una fuerza en MN. Los umbrales de carga que usaremos son ilustrativos, no valores de diseño:
+
+```{python}
+def compute_pillar_load(pillar_area, vertical_stress):
+    """
+    Calcula la carga vertical que soporta un pilar.
+
+    Parámetros:
+        pillar_area: Área de la sección transversal del pilar, en m².
+        vertical_stress: Esfuerzo vertical sobre el pilar, en MPa.
+
+    Retorna:
+        La carga vertical, en MN.
+    """
+    return pillar_area * vertical_stress
+
+
+def reference_load_limits():
+    """
+    Entrega los umbrales de carga de referencia.
+
+    Retorna:
+        Diccionario con los umbrales de alerta y crítico, en MN.
+    """
+    return {"warning": 8000.0, "critical": 11000.0}
+
+
+def classify_load(pillar_load, load_limits):
+    """
+    Clasifica la carga de un pilar según dos umbrales.
+
+    Parámetros:
+        pillar_load: Carga vertical del pilar, en MN.
+        load_limits: Diccionario con los umbrales de alerta y crítico, en MN.
+
+    Retorna:
+        Diccionario con la clase de carga y el margen respecto del umbral crítico, en MN.
+    """
+    if pillar_load >= load_limits["critical"]:
+        load_class = "crítica"
+    elif pillar_load >= load_limits["warning"]:
+        load_class = "alerta"
+    else:
+        load_class = "normal"
+
+    return {
+        "load_class": load_class,
+        "load_margin": load_limits["critical"] - pillar_load,
+    }
+```
+
+Ahora envolvemos cada función en un nodo, usando una forma distinta de entradas y salidas en cada caso:
+
+```{python}
+# El diccionario de entradas asocia cada argumento de la función con un nombre.
+load_node = Node(
+    func=compute_pillar_load,
+    inputs={
+        "pillar_area": "pillar_area_m2",
+        "vertical_stress": "params:design_stress_mpa",
+    },
+    outputs="pillar_load_mn",
+    name="compute_pillar_load_node",
+)
+
+# Un nodo sin entradas: La función no recibe argumentos.
+limits_node = Node(
+    func=reference_load_limits,
+    inputs=None,
+    outputs="load_limits_mn",
+    name="reference_load_limits_node",
+)
+
+# Entradas por posición y salidas por nombre, con una etiqueta.
+classify_node = Node(
+    func=classify_load,
+    inputs=["pillar_load_mn", "load_limits_mn"],
+    outputs={
+        "load_class": "pillar_load_class",
+        "load_margin": "pillar_load_margin_mn",
+    },
+    name="classify_load_node",
+    tags=["geomechanics"],
+)
+```
+
+Cada nodo expone sus nombres de entrada y salida en los atributos `inputs` y `outputs`, siempre como listas, sin importar la forma en que los declaramos:
+
+```{python}
+# Revisamos las entradas y salidas de cada nodo.
+for node_i in [load_node, limits_node, classify_node]:
+    print(f"{node_i.name}: {node_i.inputs} -> {node_i.outputs}")
+```
+
+El argumento `name` es opcional, pero conviene escribirlo siempre. Si lo omitimos, <strong><font color='darkmagenta'>Kedro</font></strong> genera un nombre a partir de la función y de un código calculado con sus entradas y salidas:
+
+```{python}
+# Creamos un nodo sin nombre explícito.
+unnamed_node = Node(
+    func=compute_pillar_load,
+    inputs=["pillar_area_m2", "params:design_stress_mpa"],
+    outputs="pillar_load_mn",
+)
+print(unnamed_node.name)
+```
+
+Un nombre así es estable mientras no cambien las entradas ni las salidas, pero no le dice nada a quien lee un registro, y no se puede escribir de memoria en la línea de comandos. Por la misma razón, la convención del proyecto es terminar cada nombre con `_node`, de modo que un nodo nunca se confunda con un dataset en un registro. Por último, un nodo no puede tener una misma entrada y salida: Eso sería un ciclo de un solo nodo, que <strong><font color='darkmagenta'>Kedro</font></strong> rechaza al crearlo:
+
+```{python}
+# Intentamos crear un nodo cuya salida es también su entrada.
+try:
+    Node(
+        func=compute_pillar_load,
+        inputs=["pillar_load_mn", "params:design_stress_mpa"],
+        outputs="pillar_load_mn",
+    )
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Esta restricción tiene una consecuencia de diseño: En <strong><font color='darkmagenta'>Kedro</font></strong>, un dataset nunca se modifica "en su lugar". Si una tabla se limpia, el resultado es un dataset nuevo con otro nombre (`pillars_raw` se convierte en `pillars_primary`), lo que deja trazable cada paso. Es la misma lección del estado oculto de los notebooks, ahora impuesta por el framework.
+
+### Ejecutar un nodo y un pipeline
+
+Un nodo se puede ejecutar por sí solo con su método `run()`, que recibe un diccionario con el valor de cada entrada y retorna un diccionario con cada salida. Probemos con un pilar de 323 m², cercano al área media del nivel, sometido a un esfuerzo vertical de 30 MPa:
+
+```{python}
+# Ejecutamos un nodo aislado, entregando sus entradas a mano.
+load_node.run(
+    {
+        "pillar_area_m2": 323.0,
+        "params:design_stress_mpa": 30.0,
+    }
+)
+```
+
+El pilar soporta 9690 MN. El método `run()` es útil para depurar un nodo sin armar un pipeline, y es la razón por la que las pruebas unitarias de un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> pueden probar cada función con datos controlados. Para ejecutar los tres nodos juntos, los reunimos en un pipeline, construimos un catálogo con sus entradas libres y se lo entregamos a un runner, tal como en la clase anterior:
+
+```{python}
+# Reunimos los tres nodos en un pipeline, en un orden cualquiera.
+load_pipeline = Pipeline([classify_node, load_node, limits_node])
+
+# Construimos un catálogo con las entradas libres del pipeline.
+load_catalog = DataCatalog(
+    {
+        "pillar_area_m2": MemoryDataset(323.0),
+        "params:design_stress_mpa": MemoryDataset(30.0),
+    }
+)
+
+# Ejecutamos el pipeline y recuperamos sus salidas finales.
+load_outputs = SequentialRunner().run(load_pipeline, load_catalog)
+print({name_i: dataset_i.load() for name_i, dataset_i in load_outputs.items()})
+```
+
+El pilar queda en alerta, con un margen de 1310 MN respecto del umbral crítico. El nodo de los umbrales, que no tiene entradas, se ejecutó sin que nadie le entregara nada.
+
+<strong><font color='darkmagenta'>Kedro</font></strong> ofrece tres runners, que se eligen con el argumento `--runner` de `kedro run`:
+
+- **`SequentialRunner`:** Ejecuta un nodo a la vez, en orden topológico. Es el que se usa por defecto, y el más fácil de depurar.
+- **`ThreadRunner`:** Ejecuta en paralelo, mediante hilos de un mismo proceso, los nodos que no dependen entre sí. Conviene cuando los nodos pasan la mayor parte del tiempo esperando, por ejemplo consultas a bases de datos o descargas desde la nube.
+- **`ParallelRunner`:** Ejecuta en paralelo, mediante procesos independientes, los nodos que no dependen entre sí. Conviene cuando los nodos hacen cálculos intensivos, como entrenar varios modelos a la vez, pero exige que las funciones y los datasets se puedan serializar para enviarlos a otro proceso, lo que descarta a los `MemoryDataset`.
+
+En nuestro proyecto, los dos nodos de entrenamiento no dependen entre sí, así que `kedro run --runner ParallelRunner` podría entrenar ambos modelos a la vez. Esta es otra ventaja de declarar las dependencias en lugar de escribir el orden: <strong><font color='darkmagenta'>Kedro</font></strong> sabe qué se puede paralelizar sin que se lo digamos.
+
+Al armar un pipeline, <strong><font color='darkmagenta'>Kedro</font></strong> verifica que el grafo sea válido. La primera condición es que cada dataset tenga un solo productor:
+
+```{python}
+# Intentamos armar un pipeline con dos nodos que producen el mismo dataset.
+second_load_node = Node(
+    func=compute_pillar_load,
+    inputs=["pillar_area_m2", "params:residual_stress_mpa"],
+    outputs="pillar_load_mn",
+    name="second_load_node",
+)
+try:
+    Pipeline([load_node, second_load_node])
+except OutputNotUniqueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+La segunda es que no haya ciclos:
+
+```{python}
+# Intentamos armar un pipeline con dos nodos que dependen uno del otro.
+try:
+    Pipeline(
+        [
+            Node(
+                func=compute_pillar_load,
+                inputs=["load_a", "params:factor"],
+                outputs="load_b",
+                name="a_to_b_node",
+            ),
+            Node(
+                func=compute_pillar_load,
+                inputs=["load_b", "params:factor"],
+                outputs="load_a",
+                name="b_to_a_node",
+            ),
+        ]
+    )
+except CircularDependencyError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Ambos errores ocurren al **construir** el pipeline, no al ejecutarlo. Es una diferencia importante con un script: Un proyecto mal armado falla antes de leer el primer dato, y no después de una hora de cálculo.
+
+### Nombres de parámetros
+
+Ya vimos que el catálogo crea una entrada `params:` por cada nivel de los parámetros. Eso da tres formas de entregar parámetros a un nodo:
+
+- **Un valor o bloque concreto:** `"params:split_options"` entrega el bloque completo como diccionario, y `"params:split_options.test_size"` sólo la fracción de prueba. Es la forma preferida, porque el nodo declara exactamente lo que usa.
+- **Todos los parámetros:** `"parameters"` entrega el diccionario completo. Es cómodo, pero oculta de qué depende el nodo: <strong><font color='darkmagenta'>Kedro-Viz</font></strong> mostrará que el nodo depende de todo, y cualquier cambio en cualquier parámetro lo afecta.
+- **Un parámetro en un namespace:** Dentro de un pipeline con namespace, `"params:model_options"` se convierte en `"params:logistic.model_options"`. Lo veremos en la sección siguiente.
+
+La modularidad vuelve a aparecer en los nombres. Un parámetro de primer nivel llamado `threshold` es una invitación a los conflictos que mencionamos al comenzar la clase. Agruparlo bajo un bloque con el nombre de su propósito (`split_options`, `model_options`) evita las colisiones entre pipelines y permite entregar el bloque completo a un nodo. Lo mismo vale para los datasets: Un nombre como `pillars_primary` dice qué contiene y en qué capa está, mientras que `df2` no dice nada.
+
+### Pipelines modulares y namespaces
+
+Volvamos al proyecto. Tenemos dos modelos que siguen exactamente los mismos pasos: Entrenar, evaluar y predecir. Podríamos escribir seis nodos, tres por modelo, con nombres distintos. Pero entonces cualquier mejora al proceso habría que hacerla dos veces, y con el tercer modelo, tres. La alternativa es un **pipeline modular**: Un pipeline que se escribe una vez, como una plantilla, y se instancia tantas veces como haga falta, cada una con sus propios datasets y parámetros. Veamos cómo lo implementa el archivo `pipeline.py` del pipeline de ciencia de datos:
+
+```{python}
+# Mostramos el pipeline de ciencia de datos.
+print(
+    (project_dir / "src/pillar_collapse/pipelines/data_science/pipeline.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+El archivo tiene tres funciones. La función `create_split_pipeline()` crea el nodo de la partición, que se ejecuta una sola vez. La función `create_model_pipeline()` es la plantilla: Tres nodos que hablan de `collapse_classifier`, `classification_metrics` y `params:model_options`, sin mencionar ningún modelo en particular. Y la función `create_pipeline()` instancia la plantilla una vez por cada nombre de la lista `MODEL_NAMESPACES`, usando el argumento `namespace` de la clase `Pipeline`.
+
+Para entender qué hace ese argumento, importemos la plantilla desde el paquete del proyecto. Lo podemos hacer porque `bootstrap_project()` agregó la carpeta `src/` a las rutas donde Python busca paquetes; por eso esta importación aparece aquí, y no junto a las demás al comienzo de la clase:
+
+```{python}
+# Importamos la plantilla del pipeline de modelamiento desde el proyecto.
+from pillar_collapse.pipelines.data_science.pipeline import create_model_pipeline
+
+# Revisamos sus nodos, tal como están escritos.
+model_pipeline = create_model_pipeline()
+for node_i in model_pipeline.nodes:
+    print(f"{node_i.name}: {node_i.inputs} -> {node_i.outputs}")
+```
+
+Ahora envolvamos la plantilla en un namespace, sin más argumentos:
+
+```{python}
+# Envolvemos la plantilla en el namespace logistic.
+naive_pipeline = Pipeline(model_pipeline, namespace="logistic")
+for node_i in naive_pipeline.nodes:
+    print(f"{node_i.name}: {node_i.inputs} -> {node_i.outputs}")
+```
+
+El **namespace** agregó el prefijo `logistic.` a todo: A los nombres de los nodos, a los datasets y a los parámetros. Es justo lo que queremos para lo propio de cada modelo, pero no para lo compartido. Así como está, el modelo buscaría un dataset `logistic.X_train` que nadie produce, en lugar del `X_train` de la partición común. Los argumentos `inputs` y `parameters` de la clase `Pipeline` indican qué nombres quedan fuera del namespace:
+
+```{python}
+# Envolvemos la plantilla dejando fuera del namespace lo compartido.
+logistic_pipeline = Pipeline(
+    model_pipeline,
+    namespace="logistic",
+    inputs={"X_train", "X_test", "y_train", "y_test", "model_input_table"},
+    parameters={"params:location_columns"},
+)
+for node_i in logistic_pipeline.nodes:
+    print(f"{node_i.name}: {node_i.inputs} -> {node_i.outputs}")
+```
+
+Ahora el modelo lee la partición compartida y la tabla de entrada sin prefijo, pide sus propios hiperparámetros en `params:logistic.model_options` y escribe sus propios resultados en `logistic.collapse_classifier`, `logistic.classification_metrics` y `logistic.test_predictions`. Esos tres nombres son, precisamente, los que resuelven los patrones `{namespace}.*` del catálogo. Las tres piezas encajan: El namespace pone el prefijo, el patrón lo convierte en una carpeta y el bloque `logistic:` de los parámetros entrega los hiperparámetros. Agregar un tercer modelo exige una línea en `MODEL_NAMESPACES`, un bloque en `parameters_data_science.yml` y su clase en el diccionario `ESTIMATORS` de `nodes.py`. Ni el catálogo ni la plantilla cambian.
+
+El pipeline de reporte muestra el camino inverso: Un nodo fuera de todo namespace que necesita leer las métricas de ambos modelos:
+
+```{python}
+# Mostramos el pipeline de reporte.
+print(
+    (project_dir / "src/pillar_collapse/pipelines/reporting/pipeline.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+El nodo usa un diccionario de entradas para asociar cada argumento de `compare_models()` con el dataset de un namespace. Como <strong><font color='darkmagenta'>Kedro</font></strong> reserva el punto para los namespaces, advierte cuando un nodo usa nombres con punto fuera de ellos, porque a menudo es señal de un error de tipeo. Aquí lo hacemos a propósito, y por eso el archivo silencia sólo esa advertencia, sólo al crear ese nodo y con un comentario que explica por qué. Silenciar advertencias de forma global, en cambio, es una mala práctica: Esconde también las que sí indican problemas.
+
+### Etiquetas
+
+Una **etiqueta** (en inglés, *tag*) es un texto que se asocia a uno o más nodos para seleccionarlos en grupo. Se puede asignar a un nodo, con el argumento `tags` de `Node`, o a todos los nodos de un pipeline a la vez, con el argumento `tags` de `Pipeline`. Nuestro proyecto usa cinco: `preprocessing` para el pipeline de procesamiento, `split` para la partición, `training` y `evaluation` para los nodos de cada modelo, y `reporting` para el reporte. Para verlas sobre el pipeline completo, usamos el objeto `pipelines` que importamos al comienzo, un diccionario con los pipelines registrados del proyecto que `bootstrap_project()` dejó configurado:
+
+```{python}
+# Tomamos el pipeline por defecto del proyecto.
+full_pipeline = pipelines["__default__"]
+
+# Listamos los nodos de cada etiqueta.
+for tag_i in ["preprocessing", "split", "training", "evaluation", "reporting"]:
+    names_i = [node_j.name for node_j in full_pipeline.only_nodes_with_tags(tag_i).nodes]
+    print(f"{tag_i}: {names_i}")
+```
+
+El método `only_nodes_with_tags()` retorna un pipeline nuevo con los nodos que tienen alguna de las etiquetas indicadas. Desde la línea de comandos, el mismo efecto se obtiene con `kedro run --tags evaluation`. Las etiquetas y los namespaces son formas complementarias de agrupar: El namespace agrupa por **instancia** (todo lo del modelo logístico), y la etiqueta agrupa por **función** (toda la evaluación, de todos los modelos).
+
+### Registro de pipelines
+
+Ya conocemos el archivo `pipeline_registry.py`, cuya función `register_pipelines()` le dice a <strong><font color='darkmagenta'>Kedro</font></strong> qué pipelines existen. En la clase anterior usaba la función `find_pipelines()`, que descubre automáticamente cada subpaquete de `pipelines/`. Nuestro proyecto modular lo escribe de forma explícita:
+
+```{python}
+# Mostramos el registro de pipelines del proyecto.
+print(
+    (project_dir / "src/pillar_collapse/pipeline_registry.py")
+    .read_text(encoding="utf-8")
+)
+```
+
+El registro declara cinco pipelines: Los tres del proyecto, uno compuesto llamado `training`, que reúne procesamiento y modelamiento sin el reporte, y el pipeline por defecto, que los reúne todos. Los pipelines compuestos son la razón para escribir el registro a mano. La función `find_pipelines()` es perezosa: Cuando pedimos un pipeline por su nombre desde la línea de comandos, por ejemplo con `kedro run --pipelines reporting`, sólo carga ese pipeline, y un registro que armara `training` a partir de `data_processing` y `data_science` fallaría al no encontrarlos. Un registro explícito construye siempre todas las piezas. El costo es que, al crear un pipeline nuevo, debemos agregarlo al registro, pero ese costo es también una ventaja: Basta abrir el archivo para saber qué se puede ejecutar.
+
+El comando `kedro registry list` muestra los pipelines registrados:
+
+```{python}
+# Listamos los pipelines registrados.
+print(run_kedro(["registry", "list"], cwd=project_dir))
+```
+
+Y `kedro registry describe` muestra los nodos de uno de ellos:
+
+```{python}
+# Describimos el pipeline compuesto de entrenamiento.
+print(run_kedro(["registry", "describe", "training"], cwd=project_dir))
+```
+
+### Cortes de pipelines
+
+Un **corte** de un pipeline (en inglés, *slicing*) es un pipeline nuevo que contiene sólo una parte de sus nodos. Ya usamos uno: `only_nodes_with_tags()`. La clase `Pipeline` ofrece varios más, y cada uno tiene su equivalente en la línea de comandos:
+
+| Método | Argumento de `kedro run` | Qué conserva |
+|---|---|---|
+| `from_nodes()` | `--from-nodes` | Los nodos indicados y todos los que dependen de ellos |
+| `to_nodes()` | `--to-nodes` | Los nodos indicados y todos aquellos de los que dependen |
+| `from_inputs()` | `--from-inputs` | Los nodos que dependen, directa o indirectamente, de los datasets indicados |
+| `to_outputs()` | `--to-outputs` | Los nodos necesarios para producir los datasets indicados |
+| `only_nodes()` | `--nodes` | Sólo los nodos indicados |
+| `only_nodes_with_tags()` | `--tags` | Los nodos con alguna de las etiquetas indicadas |
+| `only_nodes_with_namespaces()` | `--namespaces` | Los nodos de los namespaces indicados |
+
+: Métodos para cortar un pipeline de <strong><font color='darkmagenta'>Kedro</font></strong> y su argumento equivalente en `kedro run`. {#tbl-cortes-pipeline}
+
+Probemos algunos sobre el pipeline completo:
+
+```{python}
+# Construimos tres cortes del pipeline completo.
+pipeline_slices = {
+    "to_outputs('model_input_table')": full_pipeline.to_outputs("model_input_table"),
+    "from_nodes('split_data_node')": full_pipeline.from_nodes("split_data_node"),
+    "only_nodes_with_namespaces(['random_forest'])": (
+        full_pipeline.only_nodes_with_namespaces(["random_forest"])
+    ),
+}
+
+# Listamos los nodos de cada corte.
+for label_i, slice_i in pipeline_slices.items():
+    print(f"{label_i}: {[node_j.name for node_j in slice_i.nodes]}")
+```
+
+El primer corte contiene sólo el procesamiento, porque son los únicos nodos necesarios para producir la tabla de entrada. El segundo parte en la partición y arrastra todo lo que viene después, incluido el reporte. El tercero contiene sólo los nodos del bosque aleatorio. Los pipelines también se combinan con operadores: El operador `+` reúne los nodos de dos pipelines, `-` quita de un pipeline los nodos de otro, `&` conserva los nodos comunes y `|` los reúne, igual que `+`. Por ejemplo, todo salvo el procesamiento:
+
+```{python}
+# Quitamos del pipeline completo los nodos de procesamiento.
+without_preprocessing = full_pipeline - full_pipeline.only_nodes_with_tags("preprocessing")
+print([node_i.name for node_i in without_preprocessing.nodes])
+```
+
+Los cortes tienen una condición que no es evidente: Un corte sólo se puede ejecutar si sus **entradas libres** están disponibles en el catálogo. Revisemos las entradas libres del corte de evaluación:
+
+```{python}
+# Revisamos qué necesita desde afuera el corte de evaluación.
+evaluation_slice = full_pipeline.only_nodes_with_tags("evaluation")
+print(sorted(evaluation_slice.inputs()))
+```
+
+El corte necesita los clasificadores, la partición de prueba, la tabla de entrada y un parámetro. En una corrida completa, esos datasets los producen nodos anteriores. En un corte, deben existir de antes. Si se los pedimos a un catálogo vacío, el runner se niega a comenzar:
+
+```{python}
+# Intentamos ejecutar el corte de evaluación con un catálogo vacío.
+try:
+    SequentialRunner().run(evaluation_slice, DataCatalog())
+except ValueError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Esto explica una decisión del catálogo de nuestro proyecto. En la clase anterior, `X_train`, `X_test`, `y_train` e `y_test` no estaban declarados, así que vivían en memoria (eran `MemoryDataset`) y desaparecían al terminar cada corrida. Con ese diseño, `kedro run --tags evaluation` fallaría exactamente con este error. Ahora los guardamos en disco con `pickle.PickleDataset`, de modo que cualquier corte que comience después de la partición encuentra sus datos. La regla general es que todo dataset en el que queramos poder **retomar** una ejecución debe ser persistente.
+
+### La interfaz de línea de comandos de Kedro
+
+Hemos usado muchos comandos de <strong><font color='darkmagenta'>Kedro</font></strong> a lo largo de dos clases. La **interfaz de línea de comandos** (en inglés, *command line interface* o CLI) es el conjunto de comandos que se escriben en una terminal, y es la forma principal de trabajar con un proyecto. Reunámoslos en una sola tabla. Los tres primeros funcionan en cualquier carpeta; los demás, sólo dentro de un proyecto:
+
+| Comando | Qué hace |
+|---|---|
+| `kedro info` | Muestra la versión de <strong><font color='darkmagenta'>Kedro</font></strong> y los complementos instalados |
+| `kedro new` | Crea un proyecto nuevo, opcionalmente a partir de un iniciador o de un archivo de configuración |
+| `kedro starter list` | Lista los iniciadores oficiales |
+| `kedro run` | Ejecuta un pipeline del proyecto |
+| `kedro pipeline create` | Crea la estructura de un pipeline nuevo, con su código, parámetros y pruebas |
+| `kedro pipeline delete` | Elimina un pipeline y sus archivos |
+| `kedro registry list` | Lista los pipelines registrados |
+| `kedro registry describe` | Muestra los nodos de un pipeline registrado |
+| `kedro catalog describe-datasets` | Agrupa por tipo los datasets que usa cada pipeline |
+| `kedro catalog list-patterns` | Lista los patrones de datasets |
+| `kedro catalog resolve-patterns` | Muestra la definición resuelta de cada dataset |
+| `kedro jupyter lab` | Abre <strong><font color="dodgerblue">JupyterLab</font></strong> con el catálogo, el contexto y los pipelines del proyecto ya cargados |
+| `kedro ipython` | Lo mismo, en una consola de <strong><font color="dodgerblue">IPython</font></strong> |
+| `kedro package` | Empaqueta el proyecto como una librería instalable de Python |
+| `kedro viz run` | Abre <strong><font color='darkmagenta'>Kedro-Viz</font></strong> en el navegador |
+
+: Comandos principales de la interfaz de línea de comandos de <strong><font color='darkmagenta'>Kedro</font></strong>. El último lo agrega <strong><font color='darkmagenta'>Kedro-Viz</font></strong> al instalarse. {#tbl-kedro-cli}
+
+El comando `kedro run` merece su propia tabla, porque sus argumentos concentran casi todo lo que vimos en esta clase:
+
+| Argumento | Qué controla |
+|---|---|
+| `--pipelines` | Qué pipelines registrados se ejecutan, separados por comas |
+| `--env` | El ambiente de ejecución |
+| `--params` | Parámetros en tiempo de ejecución, con la forma `clave.subclave=valor` |
+| `--tags` | Sólo los nodos con alguna de las etiquetas indicadas |
+| `--namespaces` | Sólo los nodos de los namespaces indicados |
+| `--nodes`, `--from-nodes` y `--to-nodes` | Cortes por nombre de nodo |
+| `--from-inputs` y `--to-outputs` | Cortes por nombre de dataset |
+| `--load-versions` | La versión que se carga de un dataset versionado, con la forma `dataset:versión` |
+| `--runner` | El runner que ejecuta el pipeline |
+| `--only-missing-outputs` | Salta los nodos cuyas salidas persistentes ya existen |
+
+: Argumentos principales de `kedro run`. {#tbl-kedro-run}
+
+Con esto conocemos todas las piezas. Pongámoslas a trabajar juntas.
+
+## Un proyecto modular completo
+
+**Ejemplo 2.1 – Comparación de dos clasificadores con un pipeline modular:** Volvamos al nivel de producción de la @fig-mapa-pilares. El clasificador de la clase anterior, una regresión logística, ordenaba razonablemente bien a los pilares según su riesgo de daño, pero dejaba una pregunta abierta: ¿Mejoraría la priorización un modelo más flexible, capaz de capturar interacciones entre las características, como un bosque aleatorio? Responderla es exactamente el tipo de cambio que hace crecer un proyecto, y nuestro proyecto modular ya está preparado para ella: Los dos modelos comparten la partición y la plantilla de modelamiento, y el pipeline de reporte los reúne en una tabla.
+
+El proyecto ya se ejecutó completo cuando estudiamos el catálogo de datos. Leamos la tabla comparativa que dejó en la capa de reporte:
+
+```{python}
+# Leemos la comparación de los dos modelos.
+comparison = pd.read_csv(project_dir / "data/08_reporting/model_comparison.csv")
+comparison.round(3)
+```
+
+La tabla está ordenada según la métrica declarada en `parameters_reporting.yml`, el área bajo la curva ROC, y el bosque aleatorio supera a la regresión logística en las tres métricas. Para ver la diferencia con más detalle, comparemos sus **curvas ROC**. Recordemos que la curva ROC de un clasificador muestra, para cada umbral de decisión posible, la fracción de pilares dañados que el modelo detecta (la tasa de verdaderos positivos) frente a la fracción de pilares sanos que marca erróneamente como dañados (la tasa de falsos positivos). Un clasificador perfecto pasa por la esquina superior izquierda, y uno que decide al azar sigue la diagonal. Calculamos las curvas a partir de las predicciones que cada modelo guardó en su carpeta de `07_model_output`:
+
+```{python}
+# Asociamos cada namespace con un nombre legible.
+model_labels = {
+    "logistic": "Regresión logística",
+    "random_forest": "Bosque aleatorio",
+}
+
+# Calculamos la curva ROC de cada modelo a partir de sus predicciones de prueba.
+roc_curves = {}
+for namespace_i in model_labels:
+    predictions_i = pd.read_csv(
+        project_dir / f"data/07_model_output/{namespace_i}/test_predictions.csv"
+    )
+    fpr_i, tpr_i, _ = roc_curve(predictions_i["collapse_flag"], predictions_i["collapse_proba"])
+    roc_curves[namespace_i] = (fpr_i, tpr_i)
+
+# Tomamos el área bajo la curva de cada modelo desde la tabla comparativa.
+auc_by_model = comparison.set_index("model")["roc_auc"]
+```
+
+La @fig-curvas-roc muestra ambas curvas:
+
+```{python}
+#| label: fig-curvas-roc
+#| fig-cap: "Curvas ROC de la regresión logística y del bosque aleatorio sobre los pilares del conjunto de prueba. La curva del bosque aleatorio domina a la de la regresión logística en casi todo el rango de umbrales. La diagonal punteada corresponde a un clasificador que decide al azar."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 6))
+
+# Dibujamos la curva de cada modelo.
+for model_i, color_i in [("logistic", "#1b9e77"), ("random_forest", "#d95f02")]:
+    fpr_i, tpr_i = roc_curves[model_i]
+    ax.plot(
+        fpr_i,
+        tpr_i,
+        color=color_i,
+        linewidth=2,
+        label=f"{model_labels[model_i]} (AUC = {auc_by_model[model_i]:.3f})",
+    )
+
+# Dibujamos la referencia de un clasificador al azar.
+ax.plot(
+    [0, 1],
+    [0, 1],
+    color="gray",
+    linestyle="--",
+    linewidth=1,
+    label="Clasificador al azar",
+)
+
+ax.set_xlim(0, 1)
+ax.set_ylim(0, 1.02)
+ax.set_xlabel("Tasa de falsos positivos")
+ax.set_ylabel("Tasa de verdaderos positivos")
+ax.set_title("Curvas ROC de los dos clasificadores en el conjunto de prueba", fontweight="bold")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+En la zona de umbrales que más interesa a la operación, la de pocos falsos positivos (porque cada pilar marcado como dañado moviliza una inspección o una fortificación), el bosque aleatorio detecta una fracción mucho mayor de los pilares dañados. Antes de concluir que es el mejor modelo para este nivel, sin embargo, debemos recordar la advertencia de la clase anterior. La partición sortea los pilares al azar, sin mirar dónde están, y la @fig-mapa-pilares mostró que los pilares dañados forman zonas contiguas. Muchos pilares de prueba tienen, por lo tanto, vecinos inmediatos en el conjunto de entrenamiento, con características casi idénticas. Un bosque aleatorio con hojas de apenas cinco pilares puede aprovechar esa cercanía mucho más que una regresión logística, que sólo ajusta una frontera lineal: Le basta con reconocer combinaciones de características propias de una zona dañada. Parte de la ventaja que vemos puede ser, entonces, una ventaja para **interpolar dentro de zonas conocidas**, que no se trasladaría a un sector nuevo del nivel. La forma de distinguir ambas explicaciones es repetir la comparación con una partición por bloques espaciales, que deje zonas completas fuera del entrenamiento. En nuestro proyecto, ese cambio vive en un solo nodo, `split_data()`, y se aplicaría a los dos modelos a la vez, porque ambos comparten la partición.
+
+Usemos ahora el proyecto como lo usaría el equipo que lo mantiene. Supongamos que queremos ajustar sólo la regresión logística, sin volver a entrenar el bosque aleatorio. Seleccionamos su namespace:
+
+```{python}
+# Ejecutamos sólo los nodos del modelo logístico.
+print(summarize_run(run_kedro(["run", "--namespaces", "logistic"], cwd=project_dir)))
+```
+
+Se ejecutaron los tres nodos del modelo logístico y nada más: Ni el procesamiento, ni la partición, ni el otro modelo. Esto funciona porque la partición quedó guardada en disco en la corrida anterior. Si sólo quisiéramos recalcular las métricas y predicciones de ambos modelos, por ejemplo después de corregir la función de evaluación, seleccionaríamos por etiqueta:
+
+```{python}
+# Ejecutamos sólo los nodos de evaluación de todos los modelos.
+print(summarize_run(run_kedro(["run", "--tags", "evaluation"], cwd=project_dir)))
+```
+
+Ahora simulemos una corrida que falló a mitad de camino y dejó sin escribir la tabla comparativa. Borramos el archivo y relanzamos con `--only-missing-outputs`:
+
+```{python}
+# Eliminamos la tabla comparativa para simular una corrida incompleta.
+(project_dir / "data/08_reporting/model_comparison.csv").unlink()
+
+# Relanzamos ejecutando sólo los nodos cuyas salidas faltan.
+print(summarize_run(run_kedro(["run", "--only-missing-outputs"], cwd=project_dir)))
+```
+
+<strong><font color='darkmagenta'>Kedro</font></strong> revisó las salidas persistentes de los diez nodos, saltó los nueve que ya tenían las suyas y ejecutó sólo el de reporte.
+
+Veamos ahora el versionado. La corrida con `--namespaces logistic` volvió a entrenar la regresión logística, así que su clasificador debería tener dos versiones:
+
+```{python}
+# Listamos las versiones guardadas del clasificador logístico.
+version_names = [path_i.name for path_i in sorted(classifier_versions.iterdir())]
+print(version_names)
+```
+
+Supongamos que necesitamos reproducir las métricas del primer clasificador, el de la corrida completa. Ejecutamos sólo su nodo de evaluación, indicando con `--load-versions` qué versión del clasificador debe cargar:
+
+```{python}
+# Evaluamos la primera versión del clasificador logístico.
+first_version = version_names[0]
+print(
+    summarize_run(
+        run_kedro(
+            [
+                "run",
+                "--nodes",
+                "logistic.evaluate_model_node",
+                "--load-versions",
+                f"logistic.collapse_classifier:{first_version}",
+            ],
+            cwd=project_dir,
+        )
+    )
+)
+```
+
+Leamos las métricas que produjo esa evaluación:
+
+```{python}
+# Leemos las métricas de la primera versión del clasificador logístico.
+first_version_metrics = pd.read_csv(
+    project_dir / "data/08_reporting/logistic/classification_metrics.csv"
+)
+first_version_metrics.round(3)
+```
+
+Son idénticas a las de la tabla comparativa. No es una coincidencia: Ambas versiones se entrenaron con la misma partición, los mismos parámetros y la misma semilla, así que son el mismo modelo guardado dos veces. Esa igualdad es, en sí misma, una prueba de reproducibilidad: Volver a ejecutar el proyecto con la misma configuración entrega el mismo resultado.
+
+Por último, probemos el ambiente de desarrollo, que reduce el bosque aleatorio a 50 árboles. Como vimos al estudiar las credenciales, ese ambiente necesita su propio archivo de credenciales. En un proyecto real apuntaría a una base de datos de pruebas; aquí apuntamos a la misma:
+
+```{python}
+# Escribimos el archivo de credenciales del ambiente dev.
+(project_dir / "conf/dev/credentials.yml").write_text(credentials_text, encoding="utf-8")
+
+# Entrenamos sólo el bosque aleatorio en el ambiente dev.
+print(
+    summarize_run(
+        run_kedro(
+            ["run", "--env", "dev", "--namespaces", "random_forest"],
+            cwd=project_dir,
+        )
+    )
+)
+```
+
+La línea que registra el entrenamiento confirma que el bosque se construyó con 50 árboles y conservó el resto de sus hiperparámetros, gracias a la fusión *soft*. Leamos sus métricas:
+
+```{python}
+# Leemos las métricas del bosque aleatorio entrenado en el ambiente dev.
+dev_metrics = pd.read_csv(
+    project_dir / "data/08_reporting/random_forest/classification_metrics.csv"
+)
+dev_metrics.round(3)
+```
+
+Con 50 árboles en lugar de 300, el bosque aleatorio pierde poco: El área bajo la curva ROC baja de 0.925 a 0.919, la exactitud de 0.849 a 0.822 y el F1 de 0.794 a 0.763. Para probar un cambio en el código o en la configuración, esa pérdida no importa: Lo que buscamos en el ambiente `dev` es que el pipeline corra completo y rápido, no la mejor métrica. Ojo, eso sí: La corrida escribió sus métricas en las mismas rutas que la corrida de `base`, así que la carpeta `08_reporting/random_forest/` ahora contiene las del modelo liviano. En un proyecto real, el ambiente de desarrollo apuntaría también a sus propias carpetas de datos, por ejemplo con otro valor de `paths` en `conf/dev/globals.yml`, para no mezclar sus resultados con los oficiales.
+
+Por último, la vista de <strong><font color='darkmagenta'>Kedro-Viz</font></strong> del proyecto, construida con `kedro viz build`. Las capas declaradas en el catálogo aparecen como franjas horizontales, y cada namespace aparece como un bloque que se puede expandir para ver sus tres nodos o contraer para leer la arquitectura de un vistazo. El panel izquierdo permite filtrar por pipeline registrado y por etiqueta:
+
+<iframe class="source-explorer-frame" src="kedro-viz/" title="Kedro-Viz del proyecto pillar-collapse en su versión modular" width="100%" height="680" loading="lazy"></iframe>
+
+[Abrir <strong><font color='darkmagenta'>Kedro-Viz</font></strong> en una pestaña](kedro-viz/){.btn .btn-outline-primary target="_blank"}
+
+::: {.callout-note}
+## Las pruebas del proyecto
+
+El proyecto conserva las tres pruebas unitarias de los nodos de procesamiento y agrega, en `tests/pipelines/data_science/test_pipeline.py`, tres pruebas de **estructura**: Que cada modelo tenga sus nodos en su propio namespace, que la partición se calcule una sola vez y no tenga prefijo, y que los parámetros de cada modelo lleven el prefijo de su namespace mientras las columnas de ubicación se compartan. Estas pruebas no ejecutan ningún nodo: Sólo construyen el pipeline y revisan sus nombres. Protegen justamente lo que esta clase enseñó a construir, porque un error en los argumentos `inputs` o `parameters` del namespace no rompería ninguna función, sino las conexiones entre ellas.
+:::
+
+◼︎
+
+Terminado el ejemplo, borramos la carpeta temporal con todo lo que creamos en ella. Antes debemos cerrar la conexión con la base de datos que abrimos al leer `pillars_raw` desde el notebook: <strong><font color='darkmagenta'>SQLAlchemy</font></strong> mantiene un grupo de conexiones abiertas para reutilizarlas, y en Windows un archivo abierto no se puede borrar. El atributo `engine` del dataset da acceso al motor de <strong><font color='darkmagenta'>SQLAlchemy</font></strong>, y su método `dispose()` cierra todas sus conexiones:
+
+```{python}
+# Cerramos las conexiones que el dataset SQL mantiene abiertas con la base de datos.
+catalog["pillars_raw"].engine.dispose()
+
+# Eliminamos la carpeta temporal de trabajo.
+shutil.rmtree(WORK_DIR)
+```
+
+## Comentarios finales
+
+Partimos de una pregunta sencilla: ¿Qué ocurre con un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> cuando crece? La respuesta de la clase fue la modularidad, aplicada en tres frentes. En la **configuración**, cada archivo tiene una sola responsabilidad y cada valor vive en un solo lugar: Los parámetros se reparten por pipeline, los valores compartidos viven en `globals.yml`, los ambientes declaran sólo sus diferencias gracias a la fusión *soft*, las credenciales se nombran en el catálogo pero se leen de variables de entorno, y los parámetros de una corrida puntual se entregan en la línea de comandos. En el **catálogo**, las plantillas de YAML y los patrones de datasets evitan las repeticiones, el versionado guarda la historia de lo que importa y las capas dicen qué tan confiable es cada dato, ya sea con la convención de <strong><font color='darkmagenta'>Kedro</font></strong> o con la arquitectura medallón. En los **pipelines**, una plantilla instanciada en varios namespaces reemplaza al código copiado, las etiquetas agrupan por función, el registro declara qué se puede ejecutar y los cortes permiten retomar una ejecución desde cualquier punto, siempre que los datos intermedios sean persistentes.
+
+En la operación, esa organización es la diferencia entre un proyecto que sólo entiende quien lo escribió y uno que un equipo puede mantener. Cuando el área de geomecánica pida evaluar un tercer modelo, el cambio será un bloque de parámetros y una línea de código; cuando pregunte con qué modelo se priorizó la fortificación de un sector hace un mes, la respuesta estará en una carpeta de versiones; y cuando la base de datos cambie de servidor, bastará con actualizar una variable de entorno. El ejemplo también mostró el límite de todo esto: <strong><font color='darkmagenta'>Kedro</font></strong> hizo trivial comparar dos modelos, pero no puede decirnos si la comparación es justa. Eso sigue dependiendo de cómo diseñamos la evaluación, y en este nivel, con pilares dañados agrupados en zonas, la partición al azar probablemente favorece al modelo más flexible.
+
+Con estas dos clases recorrimos el núcleo de <strong><font color='darkmagenta'>Kedro</font></strong>: Cómo se estructura un proyecto, cómo se configura y cómo se arman sus pipelines. Hay una pregunta que todavía no respondimos: Quién ejecuta el proyecto. Hasta ahora lo lanzamos a mano, con `kedro run`, y para que corra todas las noches, reaccione cuando lleguen datos nuevos o avise cuando falle, necesitaremos herramientas que trabajen por encima de él.

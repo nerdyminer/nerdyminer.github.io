@@ -1,0 +1,98 @@
+# Catálogo de datos del proyecto.
+#
+# Las claves que empiezan con "_" no son datasets: Son plantillas que se reutilizan
+# con anclas de YAML (&nombre) y se insertan con la clave de fusión (<<: *nombre).
+
+_parquet: &parquet
+  type: pandas.ParquetDataset
+
+_csv: &csv
+  type: pandas.CSVDataset
+  save_args:
+    index: False
+
+# Capa raw: La base de datos geotécnica de la faena. La cadena de conexión vive en
+# conf/local/credentials.yml, nunca en este archivo.
+pillars_raw:
+  type: pandas.SQLQueryDataset
+  sql: SELECT * FROM pillars
+  credentials: geotechnical_db
+  metadata:
+    kedro-viz:
+      layer: raw
+
+# Capa primary: Pilares validados.
+pillars_primary:
+  <<: *parquet
+  filepath: ${globals:paths.primary}/pillars_primary.parquet
+  metadata:
+    kedro-viz:
+      layer: primary
+
+# Capa model input: Tabla de entrada de los modelos. La envolvemos en un
+# CachedDataset porque la leen varios nodos: Se lee del disco una sola vez.
+model_input_table:
+  type: CachedDataset
+  dataset:
+    <<: *parquet
+    filepath: ${globals:paths.model_input}/model_input_table.parquet
+  metadata:
+    kedro-viz:
+      layer: model_input
+
+# La partición de entrenamiento y prueba también se guarda en disco. Así podemos
+# ejecutar un solo modelo, o sólo su evaluación, sin repetir la partición. Usamos
+# pickle porque conserva el índice de los pilares y el tipo Series del vector y.
+_split: &split
+  type: pickle.PickleDataset
+  metadata:
+    kedro-viz:
+      layer: model_input
+
+X_train:
+  <<: *split
+  filepath: ${globals:paths.model_input}/X_train.pkl
+
+X_test:
+  <<: *split
+  filepath: ${globals:paths.model_input}/X_test.pkl
+
+y_train:
+  <<: *split
+  filepath: ${globals:paths.model_input}/y_train.pkl
+
+y_test:
+  <<: *split
+  filepath: ${globals:paths.model_input}/y_test.pkl
+
+# Patrones de datasets: Cada modelo, identificado por su namespace, guarda sus
+# propios archivos sin que tengamos que declararlos uno por uno.
+"{namespace}.collapse_classifier":
+  type: pickle.PickleDataset
+  filepath: ${globals:paths.models}/{namespace}/collapse_classifier.pkl
+  versioned: True
+  metadata:
+    kedro-viz:
+      layer: models
+
+"{namespace}.test_predictions":
+  <<: *csv
+  filepath: ${globals:paths.model_output}/{namespace}/test_predictions.csv
+  metadata:
+    kedro-viz:
+      layer: model_output
+
+"{namespace}.classification_metrics":
+  <<: *csv
+  filepath: ${globals:paths.reporting}/{namespace}/classification_metrics.csv
+  metadata:
+    kedro-viz:
+      layer: reporting
+
+# Capa reporting: Comparación de los modelos.
+model_comparison:
+  <<: *csv
+  filepath: ${globals:paths.reporting}/model_comparison.csv
+  metadata:
+    kedro-viz:
+      layer: reporting
