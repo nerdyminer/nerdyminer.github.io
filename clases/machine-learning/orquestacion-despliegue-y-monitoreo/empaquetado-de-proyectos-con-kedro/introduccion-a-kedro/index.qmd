@@ -19,7 +19,7 @@ execute:
 ::: {.callout-important}
 ## Idea central
 
-Un notebook es una herramienta maravillosa para explorar, pero un pésimo contenedor para una solución que otra persona debe ejecutar, revisar y mantener. En esta clase recorreremos el camino que va desde el notebook hasta un proyecto ordenado: Separaremos el código en scripts y funciones, sacaremos de él todo lo que cambia (rutas, parámetros, credenciales) hacia archivos de configuración en YAML y, finalmente, conoceremos <strong><font color='darkmagenta'>Kedro</font></strong>, un framework que organiza ese proyecto mediante nodos, pipelines, un catálogo de datos y una estructura de carpetas estándar. Cerraremos empaquetando un clasificador de daño en pilares de una mina subterránea, ejecutándolo con un solo comando y visualizando su flujo con <strong><font color='darkmagenta'>Kedro-Viz</font></strong>.
+Supongamos que, a partir de los antecedentes geotécnicos de un nivel de producción, construimos un modelo para estimar la probabilidad de daño de sus pilares. Un colega nos pide repetir el ejercicio con los datos de otro nivel. ¿Qué tendríamos que entregarle, además del notebook, para que pueda hacerlo? En esta clase separaremos el cálculo de las características, el entrenamiento y la evaluación del clasificador en funciones de Python. Veremos cómo indicar en archivos YAML las rutas, los parámetros y las referencias a las credenciales que utilizaremos. Finalmente, organizaremos estas funciones en nodos y pipelines de Kedro, declararemos sus entradas y salidas en un catálogo de datos y revisaremos en Kedro-Viz el proyecto que ejecutaremos con `kedro run`.
 :::
 
 ::: {.class-keywords}
@@ -34,7 +34,9 @@ Un notebook es una herramienta maravillosa para explorar, pero un pésimo conten
 [Ingeniería de software]{.class-keyword}
 :::
 
-Hasta ahora, todas las clases del blog han vivido en un formato muy particular: Celdas de código intercaladas con texto, ejecutadas de arriba hacia abajo, donde cada resultado aparece justo debajo de la instrucción que lo produjo. Es el formato ideal para aprender, porque nos permite detenernos, inspeccionar un objeto y seguir. Pero cuando un modelo deja de ser un ejercicio y pasa a ser algo que una operación usa para tomar decisiones (por ejemplo, para priorizar la fortificación de los pilares de un nivel de producción), ese mismo formato empieza a jugar en contra.
+En varias de las clases de aprendizaje automático hemos dejado en una misma celda la selección de un conjunto de características, la instancia de un estimador y su ajuste. Mientras estamos ensayando distintas alternativas resulta bastante cómodo modificar esa celda y volver a ejecutarla. De hecho, buena parte de la gracia de trabajar en un notebook es que podemos examinar, entre una operación y la siguiente, qué le hicimos a nuestros datos.
+
+Ahora bien, supongamos que ayer obtuvimos dos matrices de confusión y hoy queremos reproducir la primera de ellas. ¿Qué columnas habíamos seleccionado? ¿Conservamos la partición de los datos al cambiar de estimador? Si seguimos trabajando sobre las mismas variables, es bastante probable que al abrir el notebook nos encontremos con el código correspondiente al segundo ajuste y con las salidas de ambos.
 
 Esta es la primera clase del blog dedicada a prácticas de ingeniería de software, y quiero partir con una confesión. Mi primer trabajo serio en aprendizaje automático, del que se usa en una faena y no sólo en una presentación, fue junto a QuantumBlack (QB), el equipo de inteligencia artificial de McKinsey donde nació <strong><font color='darkmagenta'>Kedro</font></strong>. Llegué con mis notebooks, mis celdas ejecutadas en desorden y mis rutas a carpetas de mi escritorio, y tuve que aprender <strong><font color='darkmagenta'>Kedro</font></strong> a la fuerza y en tiempo récord, porque el proyecto no esperaba a nadie. Fue horrible: Durante semanas sentí que el framework me ponía trabas para hacer cosas que en un notebook me tomaban dos líneas. Pero esas trabas resultaron ser mi introducción a las buenas prácticas de ingeniería de software, y hoy no podría estar más agradecido. Casi todo lo que sé sobre cómo ordenar un proyecto de datos lo aprendí ahí.
 
@@ -257,10 +259,13 @@ completed = subprocess.run(
     capture_output=True,
     text=True,
 )
+completed.check_returncode()
 print(completed.stdout)
 ```
 
-El resumen muestra 579 pilares sanos y 344 dañados, con densidades medias de energía sísmica prácticamente iguales (35.27 y 35.21 kJ/m²): Por sí sola, esta variable no distingue a los pilares dañados de los sanos en este nivel. Pero lo importante aquí es otra cosa: Si queremos resumir otra columna, por ejemplo la resistencia a la tracción del macizo rocoso, no tocamos el script. Escribimos otra configuración y lo volvemos a lanzar:
+En el nivel de producción tenemos 579 pilares sanos y 344 dañados. Las medias de la densidad de energía sísmica de ambos grupos son 35.27 y 35.21 kJ/m², respectivamente. Observemos que podríamos obtener medias prácticamente iguales aun cuando las dispersiones de los dos grupos fuesen bastante distintas. Con estos dos valores tendríamos poco que decir acerca de la capacidad de la variable para discriminar entre los grupos.
+
+Repitamos el cálculo para la resistencia a la tracción del macizo rocoso. ¿Qué parte de `pillar_summary.py` tendríamos que modificar? Revisemos primero dónde indicamos el nombre de la columna que nos interesa.
 
 ```{python}
 # Escribimos una segunda configuración, sin modificar el script.
@@ -276,10 +281,11 @@ completed = subprocess.run(
     capture_output=True,
     text=True,
 )
+completed.check_returncode()
 print(completed.stdout)
 ```
 
-Esta vez sí aparece una diferencia: El macizo rocoso de los pilares dañados tiene, en promedio, una resistencia a la tracción de 0.21 MPa, contra 0.26 MPa en los sanos. Y la obtuvimos sin editar una sola línea del script. El mismo código produjo un análisis distinto porque cambió su configuración, no su lógica. Esa separación parece un detalle, pero es la idea más importante de la clase.
+Obtuvimos una resistencia media a la tracción de 0.21 MPa para los pilares dañados y de 0.26 MPa para los sanos. Comparemos las dos llamadas a `pillar_summary.py`. Al cambiar el archivo que le entregamos como argumento cambiamos la característica que resumimos, conservando el criterio de agrupación y el cálculo de la media. Más adelante repetiremos este procedimiento para seleccionar las características que ingresarán al clasificador.
 
 ### Módulos y paquetes
 
@@ -364,7 +370,7 @@ YAML infiere el tipo de cada valor a partir de su forma, y algunas reglas sorpre
 yaml.safe_load("answer: no\nquoted_answer: 'no'\nshort: 1e3\nlong: 1.0e+3")
 ```
 
-La regla práctica es simple: Cuando un valor deba ser texto, lo escribimos entre comillas, y cuando deba ser un número en notación científica, incluimos el punto decimal.
+Si, por ejemplo, el identificador de un pilar fuese `"0012"`, nos interesaría conservar también los dos ceros de la izquierda. Para ello escribiremos el identificador entre comillas. Para los valores numéricos en notación científica incluiremos el punto decimal y comprobaremos el tipo que nos devuelve el lector de YAML.
 :::
 
 ### Un curso aún más rápido de TOML
@@ -485,7 +491,11 @@ def run_kedro(arguments, cwd, logging_config, last_lines=None):
     # Conservamos sólo las últimas líneas cuando se solicita.
     if last_lines is not None:
         lines = lines[-last_lines:]
-    return "\n".join(lines).strip()
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
 ```
 
 La función usa como configuración de logging un archivo YAML que imprime cada mensaje en una sola línea de texto plano. Es el mismo que trae el proyecto de ejemplo que construiremos al final de la clase, así que lo copiamos a la carpeta de trabajo y lo revisamos:
@@ -526,7 +536,9 @@ pip install kedro-viz
 
 ## Nodos y pipelines
 
-Con <strong><font color='darkmagenta'>Kedro</font></strong> instalado, conozcamos sus dos objetos fundamentales. Un **nodo** es una función de Python envuelta junto con los *nombres* de sus entradas y de sus salidas. La función hace el trabajo; los nombres le dicen a <strong><font color='darkmagenta'>Kedro</font></strong> de dónde vienen los datos que recibe y cómo se llama lo que produce. Un **pipeline** es una colección de nodos. Cuando la salida de un nodo tiene el mismo nombre que la entrada de otro, <strong><font color='darkmagenta'>Kedro</font></strong> entiende que el segundo depende del primero.
+Volvamos a las funciones que utilizamos para procesar los antecedentes de los pilares. Supongamos que una de ellas entrega una tabla y que otra recibe esa misma tabla para calcular un conjunto de características. ¿Cómo le indicamos a Kedro que debe ejecutar la primera antes que la segunda?
+
+Al construir un **nodo** asociamos a la función de Python los nombres de sus entradas y salidas. Si le asignamos a la tabla de salida del primer nodo el mismo nombre que a la tabla de entrada del segundo, queda establecida la dependencia entre ambos. A la colección de nodos conectados de esta forma le denominamos **pipeline**. En los ejemplos procuraremos escribir las funciones de modo que podamos probarlas con una tabla pequeña, independientemente de dónde hayamos almacenado los antecedentes del nivel.
 
 Esa colección de dependencias forma un **grafo dirigido acíclico** (en inglés, *directed acyclic graph* o DAG): Un conjunto de nodos unidos por flechas que indican qué alimenta a qué, sin ciclos, es decir, sin que ningún nodo dependa indirectamente de sí mismo. La ausencia de ciclos garantiza que siempre existe un orden de ejecución en el que cada nodo corre después de todos los que alimentan sus entradas. Ese orden se llama **orden topológico**, y <strong><font color='darkmagenta'>Kedro</font></strong> lo calcula por nosotros.
 
@@ -929,14 +941,23 @@ La función `find_pipelines()` recorre la carpeta `pipelines/` del paquete y reg
 
 ### Ejecución de un proyecto
 
-Un proyecto se ejecuta desde su carpeta raíz con `kedro run`. El comando busca `pyproject.toml`, lee `settings.py`, carga la configuración de `conf/`, construye el catálogo a partir de `catalog.yml`, pide los pipelines a `register_pipelines()` y entrega el pipeline por defecto a un runner. Probémoslo con nuestro proyecto vacío. Como debe fallar, conservamos sólo la última línea de la salida, que contiene el mensaje de error:
+Desde la raíz del proyecto ejecutamos `kedro run`. A partir de los antecedentes de `pyproject.toml` y de `settings.py`, Kedro carga la configuración de `conf/`, construye el catálogo y consulta los pipelines que retorna `register_pipelines()`. A continuación el runner debe ejecutar el pipeline por defecto. ¿Qué le hemos pedido ejecutar hasta aquí?
+
+Observemos que el proceso que ejecuta Kedro es distinto del que ejecuta las celdas de este notebook. Si el primero termina con un código distinto de cero, nuestra función `run_kedro()` levanta la excepción `subprocess.CalledProcessError`. Revisemos el mensaje correspondiente al proyecto que acabamos de crear.
 
 ```{python}
 # Intentamos ejecutar el proyecto vacío.
-print(run_kedro(["run"], cwd=new_project, logging_config=PLAIN_LOGGING, last_lines=1))
+try:
+    run_kedro(["run"], cwd=new_project, logging_config=PLAIN_LOGGING, last_lines=1)
+except subprocess.CalledProcessError as error:
+    if "Pipeline contains no nodes" not in error.output:
+        raise
+    print(error.output)
+else:
+    raise AssertionError("Esperábamos que fallara la ejecución del pipeline vacío.")
 ```
 
-El error es honesto: No hay nodos que ejecutar. Para crear un pipeline, <strong><font color='darkmagenta'>Kedro</font></strong> ofrece el comando `kedro pipeline create`, que genera la estructura de un pipeline nuevo con su código, sus parámetros y sus pruebas:
+Hasta aquí sólo hemos creado la estructura de carpetas. Aún no hemos registrado un solo nodo. Utilicemos `kedro pipeline create` para generar los módulos de Python, los parámetros y las pruebas de nuestro primer pipeline.
 
 ```{python}
 # Creamos la estructura de un pipeline de procesamiento de datos.
@@ -1176,7 +1197,7 @@ Por último, la vista de <strong><font color='darkmagenta'>Kedro-Viz</font></str
 
 [Abrir <strong><font color='darkmagenta'>Kedro-Viz</font></strong> en una pestaña](kedro-viz/){.btn .btn-outline-primary target="_blank"}
 
-La vista confirma, de un vistazo, la arquitectura que describimos en palabras: Una cadena de procesamiento que desemboca en `model_input_table`, de donde nacen las ramas de entrenamiento, evaluación y predicción. Para quien recibe el proyecto, esta figura reemplaza varias páginas de documentación, y tiene la ventaja de que no puede quedar desactualizada: Se genera a partir del código.
+Identifiquemos en Kedro-Viz el dataset `model_input_table` y recorramos las conexiones que salen de él. ¿En qué nodo se separan los pilares de entrenamiento de los de prueba? Siguiendo los nombres de las entradas y salidas podemos reconstruir el recorrido de las observaciones hasta la evaluación del clasificador. La vista que dejamos en esta página corresponde a la versión descargable del ejemplo. Si modificamos las conexiones en nuestra copia del proyecto tendremos que volver a generar la vista para observar los cambios.
 
 ::: {.callout-note}
 ## Las pruebas del proyecto
@@ -1195,10 +1216,12 @@ shutil.rmtree(WORK_DIR)
 
 ## Comentarios finales
 
-Partimos de un problema que todos hemos sufrido alguna vez: Un notebook que entregaba un número que después nadie pudo reproducir. Vimos que la causa no es la falta de cuidado de quien lo escribió, sino el propio formato, que mezcla lógica, configuración, datos y exploración en un documento con estado oculto. La salida tiene tres pasos, y ninguno exige un framework: Llevar la lógica a funciones y scripts que se ejecutan completos cada vez, sacar todo lo que cambia hacia archivos de configuración en YAML y organizar el código como un paquete que se pueda versionar, probar e instalar.
+Volvamos a las dos matrices de confusión que comentamos al comenzar la clase. Supongamos que al revisar la primera descubrimos que habíamos utilizado la resistencia a la tracción del macizo rocoso y que en la segunda habíamos omitido esa característica. En el proyecto del ejemplo (1.1) podemos revisar la lista de características en el archivo de parámetros y seguir en Kedro-Viz el recorrido de la tabla hasta el nodo que ajusta la regresión logística.
 
-<strong><font color='darkmagenta'>Kedro</font></strong> toma esas tres ideas y las convierte en convenciones compartidas. Los nodos son funciones puras unidas por los nombres de sus entradas y salidas; los pipelines son los grafos que esos nombres definen; el catálogo separa el *qué* del *dónde*; y la configuración por ambientes separa lo compartido de lo personal. El ejemplo de los pilares mostró el resultado: Un clasificador que cualquiera puede descargar, ejecutar con `kedro run` y recorrer en <strong><font color='darkmagenta'>Kedro-Viz</font></strong>, donde cambiar una característica es editar una línea de YAML y cambiar la forma de evaluar el modelo es reescribir un solo nodo. También mostró sus límites, que no son de <strong><font color='darkmagenta'>Kedro</font></strong> sino del modelamiento: El framework garantiza que el experimento sea reproducible, no que esté bien diseñado.
+¿Bastaría con volver a incorporar la columna y ejecutar `kedro run`? Si entre ambas corridas actualizamos los antecedentes de los pilares, incluso con la misma semilla podríamos estar evaluando el modelo sobre observaciones distintas. Para repetir el ejercicio nos interesa conservar, junto con la versión del código y sus dependencias, los datos de entrada, la configuración efectiva de la corrida y los identificadores de los pilares que destinamos a prueba.
 
-En la operación, ese orden es lo que separa un análisis que vive en el computador de una persona de un producto que la faena puede usar: Que corra de noche sin que nadie presione un botón, que otro ingeniero pueda revisarlo y que, cuando falle, sepamos qué nodo falló y con qué datos.
+Fijémonos en que para calcular la resistencia media de los dos grupos ya habíamos separado el cálculo de los parámetros sin haber instalado siquiera Kedro. Al empaquetar el clasificador aprovechamos esa misma separación. Pudimos ensayar las funciones de procesamiento con apenas dos pilares y, mediante el catálogo, indicar dónde leer y escribir las tablas del nivel completo.
 
-Esta fue una primera mirada. En las próximas clases de este módulo profundizaremos en las piezas que aquí sólo presentamos, partiendo por el catálogo de datos y la configuración, y avanzaremos hacia proyectos más grandes, con pipelines modulares y reutilizables.
+En una faena podríamos recibir una actualización de la base geotécnica durante la noche. Quien revise el informe a la mañana siguiente querrá saber a qué actualización corresponden las probabilidades y si se completó la evaluación. Con el registro de la ejecución podemos comenzar por identificar qué nodos alcanzaron a ejecutarse. La programación de las corridas y el aviso ante una falla los estudiaremos más adelante.
+
+En la [clase siguiente](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/configuracion-catalogo-y-pipelines/) ajustaremos también un bosque aleatorio. Nos interesará que ambos clasificadores reciban exactamente los mismos pilares de entrenamiento y de prueba. Veremos qué partes de nuestro pipeline podemos compartir, cuáles tendremos que instanciar para cada estimador y cómo distinguir sus resultados en el catálogo.

@@ -1,0 +1,1302 @@
+---
+title: "Una introducción a MLflow"
+subtitle: "Experimentos, corridas y registro automático de entrenamientos con Scikit-Learn, XGBoost, LightGBM, CatBoost y Optuna, aplicados al sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+resources:
+  - datasets/p80_training_days.csv
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que ajustamos una red elástica para estimar el P80 del rebose de una batería de hidrociclones. Cambiamos el valor de $\alpha$, ejecutamos nuevamente la celda del notebook y obtenemos un RMSE de 15.85 µm. ¿Cuánto obtuvimos la vez anterior? ¿Utilizamos los mismos días para calcular ambos errores? En esta clase veremos cómo conservar los antecedentes de cada ajuste en una **corrida** de <strong><font color='darkmagenta'>MLflow</font></strong> y cómo agrupar las corridas en un **experimento** para comparar las estimaciones de distintos modelos.
+:::
+
+::: {.class-keywords}
+[MLflow]{.class-keyword}
+[Experimento]{.class-keyword}
+[Corrida]{.class-keyword}
+[Parámetros y métricas]{.class-keyword}
+[Artefactos]{.class-keyword}
+[Registro automático]{.class-keyword}
+[Métricas posteriores al entrenamiento]{.class-keyword}
+[Corridas anidadas]{.class-keyword}
+[Optuna]{.class-keyword}
+:::
+
+Al terminar la [última clase de Pydantic](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/proyecto-integrado-con-kedro-dagster-y-pydantic/) nos encontramos con una situación bastante curiosa. El modelo que teníamos guardado en el catálogo de <strong><font color='darkmagenta'>Kedro</font></strong> era justamente el que acabábamos de rechazar. El chequeo de <strong><font color='darkmagenta'>Dagster</font></strong> había impedido que se actualizaran las estimaciones, pero a esas alturas ya habíamos sobrescrito el archivo del modelo y su ficha.
+
+Ahora bien, para encontrarnos con un problema similar nos basta con ajustar dos veces un modelo en un notebook. ¿A cuántos de nosotros se nos ha ocurrido guardar el resultado en un archivo denominado `modelo_final_v3_bueno.pkl`? Si al cabo de un mes quisiésemos repetir el ejercicio, probablemente nos costaría bastante recordar qué tenía de bueno la tercera versión.
+
+Retomemos el sensor virtual de P80 y registremos los ajustes que efectuemos con <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, <strong><font color='darkmagenta'>XGBoost</font></strong>, <strong><font color='darkmagenta'>LightGBM</font></strong> y <strong><font color='darkmagenta'>CatBoost</font></strong>. Aprovecharemos también de revisar las distintas combinaciones de hiperparámetros que ensayemos con <strong><font color='darkmagenta'>Optuna</font></strong>. En las dos clases siguientes estudiaremos cómo identificar los datos utilizados en cada ajuste y cómo consultar y monitorear una versión del sensor en operación.
+
+::: {.callout-note}
+## Una guía de lectura
+
+Esta clase sigue la [documentación oficial de <strong><font color='darkmagenta'>MLflow</font></strong>](https://mlflow.org/docs/latest/ml/) en su versión 3.18, en particular las páginas de seguimiento, registro automático y ajuste de hiperparámetros. Las bases del *gradient boosting* y de la búsqueda de hiperparámetros con <strong><font color='darkmagenta'>Optuna</font></strong> están en las clases de [modelos de ensamble](/clases/machine-learning/aprendizaje-supervisado/modelos-no-lineales/modelos-de-ensamble/), [boosting especializado](/clases/machine-learning/aprendizaje-supervisado/modelos-no-lineales/modelos-de-ensamble-especializados/) y [selección y evaluación de modelos](/clases/machine-learning/seleccion-de-variables-metricas-y-tuning/seleccion-y-evaluacion-de-modelos/). Aquí no repetiremos esa teoría: Nos interesa qué queda registrado de cada entrenamiento y cómo lo consultamos después.
+:::
+
+## ¿Qué problema resuelve MLflow?
+
+Pensemos en lo que necesitamos saber de un modelo que estima el P80 de la alimentación a flotación cuando alguien de la planta cuestiona una estimación. Hay al menos cuatro preguntas:
+
+1. **¿Con qué se entrenó?** Qué días, qué variables, qué limpieza de la etiqueta y qué versión del código.
+2. **¿Cómo se configuró?** Qué algoritmo y qué hiperparámetros.
+3. **¿Cuánto se equivoca?** En qué periodo se evaluó y contra qué línea base.
+4. **¿Cuál está en uso?** Entre todos los modelos que entrenamos, cuál entrega hoy las estimaciones y desde cuándo.
+
+Un notebook responde las tres primeras mientras está abierto, y ninguna después de reiniciar el kernel. <strong><font color='darkmagenta'>MLflow</font></strong> es una plataforma de código abierto para administrar el ciclo de vida de los modelos de aprendizaje automático. Fue presentada por <strong><font color='dodgerblue'>Databricks</font></strong> en 2018 ([Zaharia et al., 2018](http://sites.computer.org/debull/A18dec/p39.pdf)), se distribuye con licencia Apache 2.0 y desde 2020 es un proyecto de la Linux Foundation. Hoy es probablemente la herramienta más usada para este fin, en parte porque funciona igual en un computador personal, en un servidor propio y en las nubes que la integran como servicio gestionado, como <strong><font color='dodgerblue'>Databricks</font></strong> y Azure Machine Learning.
+
+La plataforma se organiza en componentes que responden a esas preguntas por separado. La @fig-componentes-mlflow muestra los que usaremos en el módulo:
+
+```{mermaid}
+%%| label: fig-componentes-mlflow
+%%| fig-cap: "Componentes de MLflow que usaremos en el módulo y la pregunta que responde cada uno. El código de entrenamiento escribe en el almacén de seguimiento (corridas con sus parámetros, métricas y artefactos) y guarda los modelos en un formato común. El registro de modelos asigna nombres y versiones a los modelos aprobados, y el servicio de modelos los expone a otros sistemas. Los colores indican la función de cada elemento: código y datos en azul, componentes de MLflow en gris, el registro en rojo y los consumidores del modelo en verde."
+flowchart TB
+    CODE["Código de<br/>entrenamiento"] --> TR("Seguimiento<br/><br/>¿Con qué y cómo<br/>se entrenó?")
+    CODE --> MOD("Modelos<br/><br/>¿Cómo se carga<br/>y se usa?")
+    TR --> EV("Evaluación<br/><br/>¿Cuánto se<br/>equivoca?")
+    MOD --> EV
+    EV --> REG{{"Registro de<br/>modelos<br/><br/>¿Cuál está<br/>en uso?"}}
+    REG --> SRV("Servicio de<br/>modelos")
+    SRV --> APP["Sistemas de<br/>la planta"]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class CODE data
+    class TR,MOD,EV,SRV step
+    class REG central
+    class APP result
+```
+
+En esta clase nos concentraremos en el **seguimiento** (del inglés *tracking*) y en una primera mirada a los **modelos**. Desde la versión 3, <strong><font color='darkmagenta'>MLflow</font></strong> incluye además herramientas para aplicaciones de inteligencia artificial generativa, como el trazado de llamadas a modelos de lenguaje y la evaluación de sus respuestas. No las abordaremos: Nuestro foco es el aprendizaje automático clásico sobre datos de planta.
+
+Antes de escribir código conviene fijar el vocabulario, porque <strong><font color='darkmagenta'>MLflow</font></strong> usa palabras comunes con un significado preciso:
+
+- **Corrida** (del inglés *run*)**:** Una ejecución de código de entrenamiento o de evaluación, con un identificador único (`run_id`), una hora de inicio y de término, y un estado (en curso, terminada o fallida). Es la unidad básica del registro.
+- **Experimento:** Un conjunto de corridas que vale la pena comparar entre sí, por ejemplo todos los intentos de estimar el P80. Cada corrida pertenece a un solo experimento.
+- **Parámetro:** Un valor de entrada de la corrida que no cambia durante ella, como la profundidad de un árbol o el inicio del periodo de prueba. Se guarda como texto.
+- **Métrica:** Un valor numérico que mide un resultado, como el error en el periodo de prueba. Puede registrarse varias veces en una misma corrida, con un número de paso, para formar una curva.
+- **Etiqueta** (del inglés *tag*)**:** Un par de texto clave y valor que describe la corrida, como el autor o el motivo del experimento. <strong><font color='darkmagenta'>MLflow</font></strong> agrega por su cuenta etiquetas de sistema, cuyo nombre empieza con `mlflow.`.
+- **Artefacto:** Cualquier archivo asociado a la corrida: Una figura, una tabla, un reporte o el propio modelo.
+- **Modelo registrado** (del inglés *logged model*)**:** Desde la versión 3, el modelo es una entidad propia, con su identificador (`model_id`), sus parámetros y sus métricas, vinculada a la corrida que lo produjo. No hay que confundirlo con un modelo del **registro de modelos**, que veremos en la tercera clase.
+
+::: {.callout-note}
+## Dónde guarda MLflow lo que registra
+
+<strong><font color='darkmagenta'>MLflow</font></strong> separa dos almacenes. El **almacén de seguimiento** (del inglés *backend store*) guarda los metadatos: Experimentos, corridas, parámetros, métricas y etiquetas. Es una base de datos, por ejemplo <strong><font color='dodgerblue'>SQLite</font></strong> en un computador personal o <strong><font color='dodgerblue'>PostgreSQL</font></strong> en un servidor. El **almacén de artefactos** (del inglés *artifact store*) guarda los archivos: Una carpeta local, un contenedor de almacenamiento en la nube o un volumen de <strong><font color='dodgerblue'>Databricks</font></strong>. La separación tiene sentido: Las métricas son pequeñas y se consultan mucho, mientras que los modelos y las figuras pesan más y se leen pocas veces.
+:::
+
+## Instalación y configuración
+
+<strong><font color='darkmagenta'>MLflow</font></strong> se instala como cualquier librería de Python:
+
+```bash
+pip install mlflow
+```
+
+El paquete completo incluye la interfaz web y el servidor de seguimiento. Existe también `mlflow-skinny`, una versión liviana sin la interfaz, pensada para los equipos que sólo envían registros a un servidor remoto. Las integraciones con <strong><font color='darkmagenta'>XGBoost</font></strong>, <strong><font color='darkmagenta'>LightGBM</font></strong>, <strong><font color='darkmagenta'>CatBoost</font></strong> y <strong><font color='darkmagenta'>Optuna</font></strong> no requieren extras: Basta con tener instaladas esas librerías.
+
+```{python}
+#| include: false
+# Silenciamos los avisos y la telemetría de MLflow antes de importarlo.
+import os
+import warnings
+
+os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
+os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "false"
+os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["LOGNAME"] = "nerdyminer"
+warnings.filterwarnings("ignore")
+```
+
+Importemos las librerías de la clase:
+
+```{python}
+import logging
+import shutil
+import tempfile
+from pathlib import Path
+
+import catboost as cb
+import lightgbm as lgb
+import matplotlib.pyplot as plt
+import mlflow
+import numpy as np
+import optuna
+import pandas as pd
+import seaborn as sns
+import sklearn
+import xgboost as xgb
+from mlflow import MlflowClient
+from sklearn import metrics
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import ElasticNet
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+from sklearn.model_selection import TimeSeriesSplit, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+```
+
+Revisemos las versiones con que trabajaremos:
+
+```{python}
+# Mostramos la versión de cada librería.
+for module_i in [mlflow, sklearn, xgb, lgb, cb, optuna]:
+    print(f"{module_i.__name__:<10} {module_i.__version__}")
+```
+
+Fijemos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+<strong><font color='darkmagenta'>MLflow</font></strong> escribe sus mensajes con el módulo `logging` de Python, en el logger `mlflow`. Al crear la base de datos informa cada paso de su construcción, y al guardar un modelo advierte sobre detalles del entorno que no nos interesan en esta clase. Subimos el nivel de ese logger para ver sólo los errores:
+
+```{python}
+# Mostramos sólo los errores de MLflow y de Alembic, la librería que crea su base de datos.
+logging.getLogger("mlflow").setLevel(logging.ERROR)
+logging.getLogger("alembic").setLevel(logging.ERROR)
+```
+
+El paso más importante de la configuración es decirle a <strong><font color='darkmagenta'>MLflow</font></strong> dónde registrar. Lo hacemos con la **URI de seguimiento** (del inglés *tracking URI*), una dirección cuyo prefijo indica el tipo de almacén:
+
+| URI de seguimiento | Almacén | Uso típico |
+|---|---|---|
+| `sqlite:///mlflow.db` | Un archivo de <strong><font color='dodgerblue'>SQLite</font></strong> en el computador | Trabajo individual, como esta clase |
+| `postgresql://usuario@servidor/mlflow` | Una base de datos compartida | Un servidor de seguimiento propio |
+| `http://servidor:5000` | Un servidor de <strong><font color='darkmagenta'>MLflow</font></strong> | Un equipo que comparte experimentos |
+| `databricks` | El servicio gestionado de <strong><font color='dodgerblue'>Databricks</font></strong> | Proyectos en esa plataforma |
+
+: URI de seguimiento más comunes y el almacén que designa cada una. {#tbl-uri-seguimiento}
+
+Si no fijamos ninguna, <strong><font color='darkmagenta'>MLflow</font></strong> crea un archivo `mlflow.db` en la carpeta de trabajo. Preferimos ser explícitos. Creamos una carpeta temporal para la clase, de modo que la base de datos y los artefactos no ensucien la carpeta del sitio, y apuntamos a una base de datos dentro de ella:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y apuntamos MLflow a una base de datos dentro de ella.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="mlflow-clase-1-")).resolve()
+mlflow.set_tracking_uri(f"sqlite:///{(WORK_DIR / 'mlflow.db').as_posix()}")
+print(mlflow.get_tracking_uri().split(":")[0])
+```
+
+La función `set_tracking_uri()` afecta sólo a este proceso de Python. En un proyecto conviene fijarla con la variable de entorno `MLFLOW_TRACKING_URI`, que leen tanto el código como la línea de comandos de <strong><font color='darkmagenta'>MLflow</font></strong>.
+
+## El caso de estudio en una página
+
+Seguiremos con el sensor virtual de P80 de los módulos anteriores. El P80 es el tamaño bajo el cual pasa el 80% de la masa de un material particulado. En el rebose de los hidrociclones indica cuán fino llega el mineral a la flotación, y el laboratorio lo mide una vez al día, a las 18:00. El sensor virtual lo estima a partir de las señales horarias del circuito de molienda, que la @fig-circuito-molienda-p80 ubica en el circuito:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales que alimentan el sensor virtual. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"water_m3_t"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_kwh_t<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_ratio"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_kwh_t")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+En los módulos anteriores construimos, a partir de las señales horarias, una tabla con una fila por día de producción: Las variables del circuito promediadas sobre los bloques de dos horas de cada día, normalizadas por la alimentación cuando corresponde, y el ensayo de P80 válido de ese día. El archivo <strong><font color="forestgreen">`p80_training_days.csv`</font></strong> contiene esa tabla, ya construida, entre junio de 2016 y octubre de 2018:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/p80_training_days.csv" download="p80_training_days.csv">Descargar p80_training_days.csv</a>
+</div>
+
+Las variables de la tabla son las siguientes:
+
+| Columna | Descripción | Unidad |
+|---|---|---|
+| `day` | Día de producción, que termina a las 19:00 | Fecha |
+| `feed_tph` | Alimentación al molino SAG | t/h |
+| `sag_kwh_t` | Energía específica del molino SAG | kWh/t |
+| `ball_mill_kwh_t` | Energía específica del molino de bolas | kWh/t |
+| `sag_solids_pct` | Porcentaje de sólidos en el molino SAG | % |
+| `cyclone_pressure_bar` | Presión de alimentación a los hidrociclones | bar |
+| `pebbles_ratio` | Pebbles recirculados por tonelada alimentada | t/t |
+| `water_m3_t` | Agua agregada al molino SAG por tonelada alimentada | m³/t |
+| `ore_bwi_kwh_t` | Índice de trabajo de Bond del mineral, del modelo de bloques | kWh/t |
+| `ore_axb` | Parámetro de resistencia al impacto A $\times$ b del mineral | Adimensional |
+| `n_blocks` | Bloques de dos horas con operación normal en el día | Bloques |
+| `p80_um` | P80 del rebose de los hidrociclones, ensayo de laboratorio | µm |
+
+: Columnas de la tabla diaria del sensor virtual de P80. {#tbl-columnas-p80}
+
+Carguemos la tabla:
+
+```{python}
+# Leemos la tabla diaria, indexada por día de producción.
+days = pd.read_csv(
+    "datasets/p80_training_days.csv",
+    parse_dates=["day"],
+    index_col="day",
+)
+print(days.shape)
+days.head()
+```
+
+Tenemos 759 días con ensayo válido. Para comparar modelos sin engañarnos, dividimos el tiempo en tres periodos consecutivos, siempre en orden cronológico:
+
+- **Entrenamiento:** Desde junio de 2016 hasta septiembre de 2017. Con estos días ajustamos los modelos.
+- **Validación:** Desde octubre de 2017 hasta marzo de 2018. Con estos días comparamos modelos y elegimos hiperparámetros.
+- **Prueba:** Desde abril hasta julio de 2018. Con estos días medimos, una sola vez, el error del modelo elegido. Es el mismo periodo de prueba que usamos en el módulo de <strong><font color='darkmagenta'>Pydantic</font></strong>.
+
+Los días posteriores a julio de 2018 quedan reservados para la tercera clase, donde simularemos la operación del sensor después de desplegarlo. Separemos los periodos:
+
+```{python}
+# Definimos las variables del modelo y la etiqueta.
+FEATURES = [
+    "feed_tph",
+    "sag_kwh_t",
+    "ball_mill_kwh_t",
+    "sag_solids_pct",
+    "cyclone_pressure_bar",
+    "pebbles_ratio",
+    "water_m3_t",
+    "ore_bwi_kwh_t",
+    "ore_axb",
+]
+TARGET = "p80_um"
+
+# Separamos los tres periodos en orden cronológico.
+train = days.loc[:"2017-09-30"]
+valid = days.loc["2017-10-01":"2018-03-31"]
+test = days.loc["2018-04-01":"2018-07-31"]
+
+X_train, y_train = train[FEATURES], train[TARGET]
+X_valid, y_valid = valid[FEATURES], valid[TARGET]
+X_test, y_test = test[FEATURES], test[TARGET]
+
+# Contamos los días de cada periodo.
+periods = [("entrenamiento", train), ("validación", valid), ("prueba", test)]
+for name_i, part_i in periods:
+    first_i = part_i.index.min()
+    last_i = part_i.index.max()
+    print(f"{name_i:<14} {len(part_i):>4} días, del {first_i:%Y-%m-%d} al {last_i:%Y-%m-%d}")
+```
+
+Preparemos una figura con los tres periodos. Para la segunda serie de la figura necesitamos la **persistencia**, la línea base que usamos en todo el módulo de orquestación: Estimar el P80 de hoy con el último ensayo válido anterior. Si un modelo no se equivoca menos que esa regla, no vale la pena operarlo:
+
+```{python}
+# Calculamos la persistencia: El último ensayo válido anterior a cada día.
+persistence = days[TARGET].shift(1)
+
+# Etiquetamos cada día con su periodo para la figura.
+period = pd.Series("Entrenamiento", index=days.index)
+period.loc[valid.index] = "Validación"
+period.loc[test.index] = "Prueba"
+period.loc[days.index > test.index.max()] = "Reservado"
+```
+
+```{python}
+#| label: fig-periodos-p80
+#| fig-cap: "Ensayos diarios de P80 del rebose de los hidrociclones entre junio de 2016 y octubre de 2018, coloreados según el periodo al que pertenecen. Los modelos se ajustan con los días de entrenamiento, se comparan con los de validación y se evalúan una sola vez con los de prueba. Los días posteriores a julio de 2018 quedan reservados para simular la operación del sensor. Notemos que los periodos no se parecen del todo: En 2017 abundan los ensayos bajos y dispersos, mientras que desde 2018 los ensayos se concentran entre 250 y 300 µm."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 4))
+colors = {
+    "Entrenamiento": "#0072B2",
+    "Validación": "#E69F00",
+    "Prueba": "#009E73",
+    "Reservado": "#999999",
+}
+for name_i, color_i in colors.items():
+    days_i = days.loc[period.eq(name_i), TARGET]
+    ax.plot(days_i.index, days_i, ".", markersize=4, color=color_i, label=name_i)
+ax.set_ylabel("P80 (µm)")
+ax.set_title("Ensayos diarios de P80 y periodos de la clase", loc="left", fontweight="bold")
+ax.set_ylim(top=375)
+ax.legend(loc="upper left", ncols=4, markerscale=2.5)
+fig.autofmt_xdate()
+plt.show()
+```
+
+La métrica con que juzgaremos los modelos es la raíz del error cuadrático medio (del inglés *root mean squared error*, RMSE), en micrones. Si $y_{i}$ es el ensayo del día $i$ y $\hat{y}_{i}$ la estimación, para $m$ días se define como:
+
+::: {.eq-scroll}
+$$
+\mathrm{RMSE} = \sqrt{\frac{1}{m}\sum_{i=1}^{m}\left(y_{i} - \hat{y}_{i}\right)^{2}} \tag{1.1}
+$$
+:::
+
+Tiene las mismas unidades que el P80, así que un RMSE de 12 µm se lee como “el modelo se equivoca, típicamente, en unos 12 µm”. Calculemos el de la persistencia en cada periodo, que será la referencia de toda la clase:
+
+```{python}
+# Calculamos el RMSE de la persistencia en validación y en prueba.
+persistence_rmse = {
+    "validación": root_mean_squared_error(y_valid, persistence.loc[valid.index]),
+    "prueba": root_mean_squared_error(y_test, persistence.loc[test.index]),
+}
+for name_i, rmse_i in persistence_rmse.items():
+    print(f"RMSE de la persistencia en {name_i}: {rmse_i:.2f} µm")
+```
+
+## Una primera corrida, a mano
+
+Empecemos por registrar un entrenamiento sin ninguna ayuda automática, para ver cada pieza por separado. Lo primero es crear el experimento. La función `create_experiment()` recibe su nombre y, opcionalmente, la ubicación de su almacén de artefactos. Si no la indicamos, <strong><font color='darkmagenta'>MLflow</font></strong> crea una carpeta `mlruns` en la carpeta desde donde ejecutamos el código, que en un proyecto suele terminar mezclada con el código fuente. Por eso la fijamos dentro de nuestra carpeta de trabajo:
+
+```{python}
+# Creamos el experimento con sus artefactos en la carpeta de trabajo.
+experiment_id = mlflow.create_experiment(
+    "p80-soft-sensor",
+    artifact_location=(WORK_DIR / "artifacts").as_uri(),
+)
+```
+
+Luego lo activamos con `set_experiment()`, que lo busca por su nombre. Si no existiera, lo crearía con la ubicación por defecto:
+
+```{python}
+# Activamos el experimento del sensor virtual.
+experiment = mlflow.set_experiment("p80-soft-sensor")
+print(f"Experimento: {experiment.name}, identificador {experiment.experiment_id}")
+```
+
+Todas las corridas que abramos desde ahora quedarán en ese experimento. Entrenemos una red elástica estandarizada, el mismo tipo de modelo de los módulos anteriores, y registremos lo que hicimos. Una corrida se abre con `start_run()`, preferentemente como **administrador de contexto** (la instrucción `with`), que la cierra sola al terminar el bloque y la marca como fallida si ocurre un error dentro de él. Adentro usamos cuatro funciones:
+
+- `log_params()` registra un diccionario de parámetros. Hay una versión en singular, `log_param()`, para un solo valor.
+- `log_metrics()` registra un diccionario de métricas, y `log_metric()` una sola.
+- `set_tags()` agrega etiquetas descriptivas.
+- `log_figure()` guarda una figura de <strong><font color='darkmagenta'>Matplotlib</font></strong> como artefacto, sin pasar por un archivo intermedio.
+
+Primero definimos una función que dibuja las estimaciones de un modelo contra los ensayos, para guardarla como artefacto de cada corrida:
+
+```{python}
+def plot_estimates(y_true, y_pred, title):
+    """
+    Dibuja los ensayos de P80 y las estimaciones de un modelo en un mismo periodo.
+
+    Parámetros:
+        y_true: Ensayos de P80, indexados por día.
+        y_pred: Estimaciones del modelo para los mismos días.
+        title: Título del panel.
+
+    Retorna:
+        La figura de Matplotlib, sin mostrarla.
+    """
+    fig, ax = plt.subplots(figsize=(9, 3.5))
+    ax.plot(y_true.index, y_true, ".", color="#333333", label="Ensayo")
+    ax.plot(y_true.index, y_pred, "-", color="#0072B2", label="Modelo")
+    ax.set_ylabel("P80 (µm)")
+    ax.set_title(title, loc="left", fontweight="bold")
+    ax.legend(loc="lower left", ncols=2)
+    fig.autofmt_xdate()
+    plt.close(fig)
+    return fig
+```
+
+Ahora sí, la corrida:
+
+```{python}
+# Fijamos los hiperparámetros de la red elástica.
+enet_params = {"alpha": 0.4, "l1_ratio": 1.0}
+
+with mlflow.start_run(run_name="red-elastica-manual") as run:
+    # Ajustamos el modelo con los días de entrenamiento.
+    enet = make_pipeline(
+        StandardScaler(),
+        ElasticNet(**enet_params, max_iter=50_000),
+    ).fit(X_train, y_train)
+    valid_pred = enet.predict(X_valid)
+
+    # Registramos los parámetros, las métricas, las etiquetas y una figura.
+    mlflow.log_params(
+        {
+            **enet_params,
+            "train_end": "2017-09-30",
+            "n_features": len(FEATURES),
+        }
+    )
+    mlflow.log_metrics(
+        {
+            "rmse_valid": root_mean_squared_error(y_valid, valid_pred),
+            "mae_valid": mean_absolute_error(y_valid, valid_pred),
+        }
+    )
+    mlflow.set_tags({"model_family": "lineal", "author": "nerdyminer"})
+    mlflow.log_figure(
+        plot_estimates(y_valid, valid_pred, "Red elástica en el periodo de validación"),
+        "estimates_valid.png",
+    )
+
+manual_run_id = run.info.run_id
+print(f"Corrida {manual_run_id[:8]}..., con estado {run.info.status} al abrirla")
+```
+
+Al salir del bloque `with`, la corrida quedó cerrada. El objeto `run` que entrega `start_run()` sigue disponible, pero refleja el estado del momento en que se abrió; para leer lo que efectivamente quedó guardado, consultamos el almacén con `get_run()`:
+
+```{python}
+# Leemos la corrida desde el almacén de seguimiento.
+stored_run = mlflow.get_run(manual_run_id)
+own_tags = {
+    key_i: value_i
+    for key_i, value_i in stored_run.data.tags.items()
+    if not key_i.startswith("mlflow.")
+}
+print("Estado:", stored_run.info.status)
+print("Parámetros:", stored_run.data.params)
+print("Métricas:", {key_i: round(value_i, 2) for key_i, value_i in stored_run.data.metrics.items()})
+print("Etiquetas propias:", own_tags)
+```
+
+Notemos dos detalles. El estado cambió a `FINISHED`, porque el bloque terminó sin errores. Y los parámetros volvieron como texto (`'0.4'`, `'437'`): <strong><font color='darkmagenta'>MLflow</font></strong> guarda todos los parámetros como cadenas, porque su propósito es documentar la configuración, no hacer cálculos con ella. Las métricas, en cambio, se guardan como números de punto flotante.
+
+Las etiquetas de sistema, las que empiezan con `mlflow.`, las agregó <strong><font color='darkmagenta'>MLflow</font></strong> por su cuenta. Revisémoslas:
+
+```{python}
+# Mostramos las etiquetas que agregó MLflow.
+system_tags = {
+    key_i: value_i
+    for key_i, value_i in stored_run.data.tags.items()
+    if key_i.startswith("mlflow.") and key_i != "mlflow.source.name"
+}
+for key_i, value_i in sorted(system_tags.items()):
+    print(f"{key_i:<22} {value_i}")
+```
+
+La etiqueta `mlflow.runName` guarda el nombre que le dimos a la corrida; `mlflow.source.type` indica que se lanzó desde un proceso local, y `mlflow.user` el usuario del sistema operativo. Hay una más, `mlflow.source.name`, que no mostramos porque contiene la ruta del programa que ejecutó la corrida (en un proyecto real, el archivo `.py` del entrenamiento). Cuando el código vive en un repositorio de git, <strong><font color='darkmagenta'>MLflow</font></strong> agrega también `mlflow.source.git.commit`, el identificador de la versión exacta del código. Con eso la primera pregunta del inicio, “¿con qué se entrenó?”, empieza a tener respuesta.
+
+La figura quedó guardada como artefacto. Podemos listar los artefactos de la corrida con el **cliente** de <strong><font color='darkmagenta'>MLflow</font></strong>, la clase `MlflowClient`, que expone las operaciones de bajo nivel sobre el almacén:
+
+```{python}
+# Listamos los artefactos de la corrida.
+client = MlflowClient()
+for artifact_i in client.list_artifacts(manual_run_id):
+    print(f"{artifact_i.path:<20} {artifact_i.file_size:>7} bytes")
+```
+
+La API de <strong><font color='darkmagenta'>MLflow</font></strong> tiene así dos niveles. El módulo `mlflow` ofrece funciones de alto nivel que actúan sobre la **corrida activa**, la que abrimos con `start_run()`; por eso `log_metric()` no necesita que le digamos en qué corrida escribir. `MlflowClient` trabaja siempre con identificadores explícitos y sirve para consultar o modificar corridas ya cerradas.
+
+**Ejemplo 1.1 – La persistencia como una corrida más:**
+
+La persistencia no es un modelo entrenado, pero es la referencia con que juzgaremos todos los demás. Si la registramos como una corrida del mismo experimento, cualquier comparación posterior la tendrá a mano, con las mismas métricas y en la misma tabla. Registremos sus errores en validación y en prueba, con una etiqueta que la distinga de los modelos:
+
+```{python}
+# Registramos la línea base de persistencia como una corrida del experimento.
+with mlflow.start_run(run_name="persistencia") as run:
+    mlflow.log_param("rule", "último ensayo válido anterior")
+    mlflow.log_metrics(
+        {
+            "rmse_valid": persistence_rmse["validación"],
+            "rmse_test": persistence_rmse["prueba"],
+        }
+    )
+    mlflow.set_tag("model_family", "línea base")
+
+baseline_run_id = run.info.run_id
+```
+
+Ahora el experimento tiene dos corridas. La función `search_runs()` las entrega como un DataFrame de <strong><font color='darkmagenta'>Pandas</font></strong>, con una columna por parámetro (`params.*`), métrica (`metrics.*`) y etiqueta (`tags.*`):
+
+```{python}
+# Buscamos las corridas del experimento y mostramos las columnas que nos interesan.
+runs = mlflow.search_runs(experiment_names=["p80-soft-sensor"])
+runs[
+    [
+        "tags.mlflow.runName",
+        "tags.model_family",
+        "params.alpha",
+        "metrics.rmse_valid",
+        "metrics.mae_valid",
+        "metrics.rmse_test",
+    ]
+].round(2)
+```
+
+Notemos que el RMSE de validación de la red elástica es de 15.85 µm y el de la persistencia, de 17.53 µm. ¿A qué se deben los valores ausentes de la tabla? Para la persistencia carece de sentido especificar un valor de `alpha` y tampoco calculamos su MAE. En cambio, bien podríamos calcular el RMSE de prueba de la red elástica, aunque hacerlo ahora nos tentaría a utilizarlo para escoger el modelo. Fíjense además en que si hubiésemos escrito `rmse_val` en una de las corridas y `rmse_valid` en la otra, habríamos obtenido dos columnas distintas.
+
+`search_runs()` acepta además un filtro escrito en una sintaxis parecida a la cláusula `WHERE` de <strong><font color='firebrick'>SQL</font></strong> y un orden. Busquemos sólo los modelos, ordenados por su error de validación:
+
+```{python}
+# Filtramos por etiqueta y ordenamos por el error de validación.
+mlflow.search_runs(
+    experiment_names=["p80-soft-sensor"],
+    filter_string="tags.model_family != 'línea base'",
+    order_by=["metrics.rmse_valid ASC"],
+)[["tags.mlflow.runName", "metrics.rmse_valid"]].round(2)
+```
+
+El registro de la persistencia no requirió ningún entrenamiento: Una corrida es simplemente un lugar donde dejar constancia de un resultado, venga de donde venga. ◼︎
+
+## Registro automático
+
+Registrar a mano tiene un costo: Hay que acordarse de anotar cada hiperparámetro, y los modelos de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> tienen muchos más de los que solemos ajustar. El **registro automático** (del inglés *autologging*) resuelve eso. Al activarlo, <strong><font color='darkmagenta'>MLflow</font></strong> reemplaza en memoria algunos métodos de la librería, como `fit()`, por versiones que hacen lo mismo y además registran lo que encuentran. Esta técnica de modificar el comportamiento de una librería ya importada se conoce como *monkey patching*.
+
+Activemos el registro automático de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> y entrenemos un bosque aleatorio sin escribir ninguna llamada de registro:
+
+```{python}
+# Activamos el registro automático de Scikit-Learn, sin mensajes informativos.
+mlflow.sklearn.autolog(silent=True)
+
+with mlflow.start_run(run_name="bosque-aleatorio") as run:
+    forest = RandomForestRegressor(
+        n_estimators=300,
+        min_samples_leaf=5,
+        random_state=42,
+    ).fit(X_train, y_train)
+
+forest_run_id = run.info.run_id
+```
+
+Veamos qué quedó registrado:
+
+```{python}
+# Revisamos los parámetros, las métricas y los artefactos de la corrida.
+forest_run = mlflow.get_run(forest_run_id)
+print(f"Parámetros registrados: {len(forest_run.data.params)}")
+print(sorted(forest_run.data.params)[:6], "...")
+print("Métricas:")
+for key_i, value_i in sorted(forest_run.data.metrics.items()):
+    print(f"  {key_i:<35} {value_i:8.3f}")
+print("Artefactos:", [artifact_i.path for artifact_i in client.list_artifacts(forest_run_id)])
+```
+
+Con una sola línea de configuración obtuvimos:
+
+- **Todos los hiperparámetros** del estimador, también los que dejamos en su valor por defecto. Eso es importante: Si una versión futura de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> cambia un valor por defecto, la corrida conserva el que efectivamente se usó.
+- **Métricas de entrenamiento** con el prefijo `training_`, calculadas sobre los mismos datos con que se ajustó el modelo. Sirven para detectar problemas groseros (por ejemplo, un $R^{2}$ negativo en entrenamiento), pero no miden la capacidad de generalizar: Un bosque aleatorio se ajusta muy bien a los días que ya vio.
+- **El artefacto `estimator.html`**, la representación visual del estimador que <strong><font color='darkmagenta'>Scikit-Learn</font></strong> muestra en los notebooks.
+- **El modelo**, guardado como un modelo registrado aparte, que revisaremos en la sección siguiente.
+
+### Métricas posteriores al entrenamiento
+
+Falta lo más importante: El error en validación. El registro automático también lo puede capturar. Mientras está activo, <strong><font color='darkmagenta'>MLflow</font></strong> vigila las funciones del módulo `sklearn.metrics`. Si una de ellas recibe predicciones que salieron de un modelo registrado automáticamente, registra su resultado en la corrida de ese modelo, aunque la corrida ya esté cerrada. Son las **métricas posteriores al entrenamiento** (del inglés *post-training metrics*). Estimemos el periodo de validación y calculemos tres métricas con las funciones que importamos al comienzo de la clase:
+
+```{python}
+# Estimamos el periodo de validación y calculamos tres métricas.
+valid_pred = forest.predict(X_valid)
+forest_valid_metrics = {
+    "mae": mean_absolute_error(y_valid, valid_pred),
+    "r2": r2_score(y_valid, valid_pred),
+    "rmse": root_mean_squared_error(y_valid, valid_pred),
+}
+{key_i: round(value_i, 3) for key_i, value_i in forest_valid_metrics.items()}
+```
+
+Volvamos a leer las métricas de la corrida, buscando las que mencionen a `X_valid`:
+
+```{python}
+def valid_metrics(run_id):
+    """
+    Retorna las métricas de una corrida calculadas sobre `X_valid`.
+
+    Parámetros:
+        run_id: Identificador de la corrida.
+
+    Retorna:
+        Un diccionario con el nombre de cada métrica y su valor, redondeado a tres decimales.
+    """
+    run_metrics = mlflow.get_run(run_id).data.metrics
+    return {
+        key_i: round(value_i, 3)
+        for key_i, value_i in sorted(run_metrics.items())
+        if "X_valid" in key_i
+    }
+```
+
+```{python}
+# Releemos las métricas de validación de la corrida del bosque aleatorio.
+valid_metrics(forest_run_id)
+```
+
+No hay ninguna. La razón está en cómo funciona el *monkey patching*. <strong><font color='darkmagenta'>MLflow</font></strong> reemplazó las funciones *dentro del módulo* `sklearn.metrics` en el momento en que llamamos a `autolog()`. Pero nosotros habíamos importado `mean_absolute_error()`, `r2_score()` y `root_mean_squared_error()` antes, con `from sklearn.metrics import ...`, y esa instrucción copia en nuestro espacio de nombres una referencia a la función original. Nuestras llamadas nunca pasaron por la versión vigilada. La solución es llamar a las funciones a través del módulo, como `metrics.mean_absolute_error()`, que siempre busca la versión vigente:
+
+```{python}
+# Calculamos las mismas métricas a través del módulo sklearn.metrics.
+forest_valid_metrics = {
+    "mae": metrics.mean_absolute_error(y_valid, valid_pred),
+    "r2": metrics.r2_score(y_valid, valid_pred),
+    "rmse": metrics.root_mean_squared_error(y_valid, valid_pred),
+}
+valid_metrics(forest_run_id)
+```
+
+Ahora aparecieron las tres, y su nombre combina la función y la variable con que se calculó la estimación: `mean_absolute_error_X_valid`, `r2_score_X_valid` y `root_mean_squared_error_X_valid`. <strong><font color='darkmagenta'>MLflow</font></strong> rastreó que `valid_pred` salió de `forest.predict(X_valid)` y usó el nombre de la variable `X_valid` como sufijo. Si hubiéramos llamado a nuestros datos `datos_octubre`, la métrica se llamaría `r2_score_datos_octubre`. Conviene, entonces, nombrar las variables de forma que el sufijo se entienda.
+
+Con el bosque aleatorio obtuvimos un RMSE de 16.78 µm. Mejoramos en unas 0.75 µm respecto de la persistencia y en estos mismos días la red elástica obtuvo un RMSE de 15.85 µm. Para averiguar cuánto depende esta diferencia de los 437 días que utilizamos para entrenar tendríamos que repetir la comparación desplazando en el tiempo los períodos de entrenamiento y validación.
+
+Hay métricas que ninguna función de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> calcula. Una que nos interesa en todo el módulo es la **habilidad** frente a la persistencia (del inglés *skill score*), la fracción del error de la persistencia que el modelo elimina:
+
+::: {.eq-scroll}
+$$
+\mathrm{skill} = 1 - \frac{\mathrm{RMSE}_{\text{modelo}}}{\mathrm{RMSE}_{\text{persistencia}}} \tag{1.2}
+$$
+:::
+
+Una habilidad de 0 significa que el modelo no mejora a la persistencia, y una negativa que la empeora. Para agregarla a una corrida ya cerrada basta con reabrirla por su identificador. Aprovechamos de registrar también el RMSE con el nombre `rmse_valid` que usamos en la red elástica, y la familia del modelo, para que las corridas sean comparables:
+
+```{python}
+# Reabrimos la corrida del bosque aleatorio y agregamos su habilidad frente a la persistencia.
+forest_skill = 1 - forest_valid_metrics["rmse"] / persistence_rmse["validación"]
+with mlflow.start_run(run_id=forest_run_id):
+    mlflow.log_metrics(
+        {
+            "rmse_valid": forest_valid_metrics["rmse"],
+            "skill_valid": forest_skill,
+        }
+    )
+    mlflow.set_tag("model_family", "bosques")
+
+print(f"Habilidad del bosque aleatorio en validación: {forest_skill:.3f}")
+```
+
+::: {.callout-warning}
+## Las métricas posteriores al entrenamiento no distinguen periodos
+
+Fíjense en que el sufijo `X_valid` proviene del nombre que le dimos a la variable. Si utilizásemos `X_test` mientras comparamos los modelos, también podríamos terminar registrando y consultando sus errores de prueba. Reservaremos esos días para evaluar el modelo que escojamos a partir de los errores de validación.
+:::
+
+El registro automático queda activo para todo el proceso hasta que lo desactivemos. Lo apagamos antes de pasar a otras librerías, para que cada sección registre sólo lo que dice registrar:
+
+```{python}
+# Desactivamos el registro automático de Scikit-Learn.
+mlflow.sklearn.autolog(disable=True)
+```
+
+También existe `mlflow.autolog()`, que activa en una sola llamada el registro automático de todas las librerías compatibles que estén instaladas. Es cómodo en un notebook exploratorio; en un proyecto preferimos activar explícitamente la integración que necesitamos.
+
+## Integración con librerías de gradient boosting
+
+En las clases de [modelos de ensamble](/clases/machine-learning/aprendizaje-supervisado/modelos-no-lineales/modelos-de-ensamble/) y [boosting especializado](/clases/machine-learning/aprendizaje-supervisado/modelos-no-lineales/modelos-de-ensamble-especializados/) estudiamos el *gradient boosting*: Un ensamble de árboles poco profundos que se ajustan uno tras otro, cada uno sobre el error que dejaron los anteriores. Tres librerías dominan esta familia en datos tabulares: <strong><font color='darkmagenta'>XGBoost</font></strong>, <strong><font color='darkmagenta'>LightGBM</font></strong> y <strong><font color='darkmagenta'>CatBoost</font></strong>. Las tres pueden registrarse en <strong><font color='darkmagenta'>MLflow</font></strong>, pero no del mismo modo.
+
+Un concepto atraviesa toda esta sección. <strong><font color='darkmagenta'>MLflow</font></strong> llama **sabor** (del inglés *flavor*) a cada formato en que sabe guardar y cargar modelos de una librería. Hay un sabor `sklearn`, uno `xgboost`, uno `lightgbm`, uno `catboost` y muchos más. Cada sabor vive en un módulo con su nombre (`mlflow.xgboost`, por ejemplo), que ofrece al menos `log_model()` y `load_model()`. Algunos ofrecen además `autolog()`.
+
+El *boosting* tiene una particularidad que vale la pena aprovechar: Su entrenamiento es iterativo. Si le entregamos un conjunto de evaluación, cada librería calcula el error sobre él después de agregar cada árbol, y el registro automático guarda ese error como una métrica con un paso por iteración. Así queda registrada la **curva de aprendizaje** completa, no sólo el resultado final. Usaremos el periodo de validación como conjunto de evaluación.
+
+::: {.callout-warning}
+## El conjunto de evaluación del boosting también es una forma de elegir
+
+Al pasar el periodo de validación como conjunto de evaluación, las librerías pueden usarlo para detener el entrenamiento cuando el error deja de bajar (del inglés *early stopping*). Esa detención es una elección de hiperparámetro hecha con los datos de validación, igual que comparar modelos con ellos. Por eso nunca usamos el periodo de prueba como conjunto de evaluación.
+:::
+
+### XGBoost
+
+Activamos el registro automático de <strong><font color='darkmagenta'>XGBoost</font></strong> y entrenamos con su interfaz compatible con <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, `XGBRegressor`. El argumento `eval_set` recibe la lista de conjuntos sobre los que la librería medirá el error en cada iteración:
+
+```{python}
+# Activamos el registro automático de XGBoost.
+mlflow.xgboost.autolog(silent=True)
+
+with mlflow.start_run(run_name="xgboost") as run:
+    xgb_model = xgb.XGBRegressor(
+        n_estimators=400,
+        max_depth=3,
+        learning_rate=0.03,
+        subsample=0.8,
+        random_state=42,
+    ).fit(
+        X_train,
+        y_train,
+        eval_set=[(X_valid, y_valid)],
+        verbose=False,
+    )
+
+mlflow.xgboost.autolog(disable=True)
+xgb_run_id = run.info.run_id
+```
+
+Revisemos qué quedó registrado:
+
+```{python}
+def describe_run(run_id):
+    """
+    Resume una corrida: Cuántos parámetros tiene, sus métricas y sus artefactos.
+
+    Parámetros:
+        run_id: Identificador de la corrida.
+    """
+    run_data = mlflow.get_run(run_id).data
+    print(f"Parámetros registrados: {len(run_data.params)}")
+    print("Métricas (último valor):")
+    for key_i, value_i in sorted(run_data.metrics.items()):
+        print(f"  {key_i:<25} {value_i:9.3f}")
+    print("Artefactos:", [artifact_i.path for artifact_i in client.list_artifacts(run_id)])
+```
+
+```{python}
+# Resumimos la corrida de XGBoost.
+describe_run(xgb_run_id)
+```
+
+El registro automático de <strong><font color='darkmagenta'>XGBoost</font></strong> guardó sus parámetros, la métrica `validation_0-rmse` (el error sobre el primer conjunto de `eval_set`, en la última iteración), la **importancia de variables** como tabla JSON y como figura, y el modelo. Cuando una métrica tiene varios pasos, `get_run()` entrega sólo el último valor. Para leer la curva completa usamos `get_metric_history()` del cliente:
+
+```{python}
+# Leemos la curva de aprendizaje de XGBoost desde el almacén.
+xgb_history = pd.Series(
+    {
+        point_i.step: point_i.value
+        for point_i in client.get_metric_history(xgb_run_id, "validation_0-rmse")
+    }
+)
+print(f"Iteraciones registradas: {len(xgb_history)}")
+print(f"Mínimo de {xgb_history.min():.2f} µm en la iteración {xgb_history.idxmin()}")
+```
+
+### LightGBM
+
+El registro automático de <strong><font color='darkmagenta'>LightGBM</font></strong> funciona igual. El parámetro `verbose=-1` silencia los mensajes que la librería imprime durante el ajuste:
+
+```{python}
+# Activamos el registro automático de LightGBM.
+mlflow.lightgbm.autolog(silent=True)
+
+with mlflow.start_run(run_name="lightgbm") as run:
+    lgb_model = lgb.LGBMRegressor(
+        n_estimators=400,
+        num_leaves=8,
+        learning_rate=0.03,
+        subsample=0.8,
+        subsample_freq=1,
+        random_state=42,
+        verbose=-1,
+    ).fit(
+        X_train,
+        y_train,
+        eval_set=[(X_valid, y_valid)],
+        eval_metric="rmse",
+    )
+
+mlflow.lightgbm.autolog(disable=True)
+lgb_run_id = run.info.run_id
+describe_run(lgb_run_id)
+```
+
+La métrica se llama ahora `valid_0-rmse`, según la convención de nombres de <strong><font color='darkmagenta'>LightGBM</font></strong>, y aparece también `valid_0-l2`, el error cuadrático medio que la librería calcula por defecto para la regresión. Notemos que cada integración usa los nombres de su librería: Si queremos comparar corridas de distintas librerías en una sola columna, tendremos que registrar además una métrica común con nombre propio, como `rmse_valid`.
+
+### CatBoost
+
+<strong><font color='darkmagenta'>CatBoost</font></strong> no tiene registro automático en <strong><font color='darkmagenta'>MLflow</font></strong>: Su módulo `mlflow.catboost` sólo ofrece `log_model()` y `load_model()`. Es un caso frecuente con librerías menos difundidas, y la solución es registrar a mano lo que el registro automático habría hecho. <strong><font color='darkmagenta'>CatBoost</font></strong> guarda internamente su curva de aprendizaje, así que podemos copiarla paso a paso:
+
+```{python}
+with mlflow.start_run(run_name="catboost") as run:
+    # Ajustamos CatBoost con el periodo de validación como conjunto de evaluación.
+    cb_model = cb.CatBoostRegressor(
+        iterations=400,
+        depth=4,
+        learning_rate=0.03,
+        random_seed=42,
+        verbose=0,
+        allow_writing_files=False,
+    ).fit(X_train, y_train, eval_set=(X_valid, y_valid))
+
+    # Registramos los hiperparámetros que fijamos y la curva de aprendizaje.
+    mlflow.log_params(cb_model.get_params())
+    cb_curve = cb_model.get_evals_result()["validation"]["RMSE"]
+    for step_i, rmse_i in enumerate(cb_curve):
+        mlflow.log_metric("validation-rmse", rmse_i, step=step_i)
+
+    # Guardamos el modelo con su sabor y un ejemplo de entrada.
+    mlflow.catboost.log_model(cb_model, name="model", input_example=X_train.head(3))
+
+cb_run_id = run.info.run_id
+describe_run(cb_run_id)
+```
+
+Registrar una métrica paso a paso con `log_metric()` dentro de un bucle es exactamente lo que hacen por dentro los registros automáticos. La diferencia es que aquí `get_params()` sólo entrega los hiperparámetros que fijamos nosotros: <strong><font color='darkmagenta'>CatBoost</font></strong> no expone sus valores por defecto de la misma forma que <strong><font color='darkmagenta'>Scikit-Learn</font></strong>. Si quisiéramos la configuración completa, tendríamos que registrar `cb_model.get_all_params()`, que incluye más de cien valores internos.
+
+Comparemos ahora las tres curvas de aprendizaje, leyéndolas desde el almacén de seguimiento y no desde los modelos en memoria. Ésa es la ventaja de registrar: Mañana podemos rehacer esta figura sin volver a entrenar:
+
+```{python}
+# Leemos las tres curvas de aprendizaje desde el almacén.
+curves = {
+    name_i: pd.Series(
+        {
+            point_i.step: point_i.value
+            for point_i in client.get_metric_history(run_id_i, metric_i)
+        }
+    )
+    for name_i, run_id_i, metric_i in [
+        ("XGBoost", xgb_run_id, "validation_0-rmse"),
+        ("LightGBM", lgb_run_id, "valid_0-rmse"),
+        ("CatBoost", cb_run_id, "validation-rmse"),
+    ]
+}
+
+# Ubicamos el mínimo de cada curva.
+for name_i, curve_i in curves.items():
+    print(f"{name_i:<9} mínimo de {curve_i.min():.2f} µm en la iteración {curve_i.idxmin()}")
+```
+
+```{python}
+#| label: fig-curvas-aprendizaje
+#| fig-cap: "Error en el periodo de validación después de cada iteración de las tres librerías de gradient boosting, leído desde el almacén de seguimiento de MLflow. La línea discontinua marca el error de la persistencia. Las tres curvas bajan hasta un mínimo y luego vuelven a subir: Desde ese punto, cada árbol nuevo aprende detalles de los días de entrenamiento que no se repiten en la validación."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 4))
+for (name_i, curve_i), color_i in zip(curves.items(), ["#0072B2", "#009E73", "#D55E00"]):
+    ax.plot(curve_i.index, curve_i, color=color_i, label=name_i)
+ax.axhline(
+    persistence_rmse["validación"],
+    color="#666666",
+    linestyle="--",
+    label="Persistencia",
+)
+ax.set_xlabel("Iteración")
+ax.set_ylabel("RMSE de validación (µm)")
+ax.set_title("Curvas de aprendizaje registradas en MLflow", loc="left", fontweight="bold")
+ax.legend(loc="upper right")
+plt.show()
+```
+
+¿En qué iteración habríamos detenido el ajuste si nos hubiésemos guiado por el RMSE de validación? En la 89 para <strong><font color='darkmagenta'>XGBoost</font></strong> (17.32 µm), en la 75 para <strong><font color='darkmagenta'>LightGBM</font></strong> (16.53 µm) y en la 196 para <strong><font color='darkmagenta'>CatBoost</font></strong> (16.46 µm). En los tres casos el error vuelve a aumentar, comportamiento característico del **sobreajuste**. Al completar las 400 iteraciones, los dos primeros modelos terminan incluso con un RMSE superior al de la persistencia. Veamos qué ocurre si variamos también la profundidad de los árboles y la tasa de aprendizaje.
+
+Para cerrar la sección, registremos en cada corrida la métrica común `rmse_valid` y la habilidad frente a la persistencia, que nos permitirán comparar todos los modelos en una sola tabla:
+
+```{python}
+# Registramos el error de validación y la habilidad con nombres comunes.
+boosting_models = {
+    xgb_run_id: xgb_model,
+    lgb_run_id: lgb_model,
+    cb_run_id: cb_model,
+}
+for run_id_i, model_i in boosting_models.items():
+    rmse_i = root_mean_squared_error(y_valid, model_i.predict(X_valid))
+    with mlflow.start_run(run_id=run_id_i):
+        mlflow.log_metrics(
+            {
+                "rmse_valid": rmse_i,
+                "skill_valid": 1 - rmse_i / persistence_rmse["validación"],
+            }
+        )
+        mlflow.set_tag("model_family", "boosting")
+```
+
+La @tbl-integraciones resume lo que hace cada integración:
+
+| Librería | Registro automático | Curva de aprendizaje | Importancia de variables | Modelo |
+|---|---|---|---|---|
+| <strong><font color='darkmagenta'>Scikit-Learn</font></strong> | Sí | No aplica | No | Sabor `sklearn` |
+| <strong><font color='darkmagenta'>XGBoost</font></strong> | Sí | Con `eval_set` | Tabla y figura | Sabor `xgboost` |
+| <strong><font color='darkmagenta'>LightGBM</font></strong> | Sí | Con `eval_set` | Tabla y figura | Sabor `lightgbm` |
+| <strong><font color='darkmagenta'>CatBoost</font></strong> | No | A mano, con `log_metric()` | A mano | Sabor `catboost` |
+
+: Qué registra cada integración de MLflow con las librerías de la clase. {#tbl-integraciones}
+
+## El registro completo de un modelo
+
+Hasta aquí hemos registrado modelos sin mirar qué se guardó. Detengámonos en eso, porque es la diferencia entre un archivo `modelo.pkl` suelto y un modelo que otra persona puede cargar meses después. Desde la versión 3, cada modelo registrado es una entidad propia, con su identificador. Busquemos los modelos de nuestro experimento:
+
+```{python}
+# Listamos los modelos registrados del experimento.
+logged_models = mlflow.search_logged_models(
+    experiment_ids=[experiment.experiment_id],
+    output_format="list",
+)
+for model_i in logged_models:
+    run_name_i = mlflow.get_run(model_i.source_run_id).info.run_name
+    print(f"{model_i.model_id[:12]}...  creado por la corrida {run_name_i}")
+```
+
+Cada modelo guarda una carpeta con un archivo descriptor, `MLmodel`, y los archivos que necesita para reconstruirse. Descarguemos la del modelo de <strong><font color='darkmagenta'>CatBoost</font></strong> y revisemos su contenido:
+
+```{python}
+# Descargamos los archivos del modelo de CatBoost a la carpeta de trabajo.
+cb_logged = next(
+    model_i for model_i in logged_models if model_i.source_run_id == cb_run_id
+)
+cb_model_dir = Path(
+    mlflow.artifacts.download_artifacts(
+        artifact_uri=cb_logged.artifact_location,
+        dst_path=str(WORK_DIR / "catboost-model"),
+    )
+)
+for file_i in sorted(cb_model_dir.iterdir()):
+    print(f"{file_i.name:<20} {file_i.stat().st_size:>8} bytes")
+```
+
+Cada archivo responde una pregunta distinta:
+
+- **`model.cb`:** El modelo en el formato nativo de <strong><font color='darkmagenta'>CatBoost</font></strong>.
+- **`MLmodel`:** El descriptor. Dice con qué sabores puede cargarse el modelo, qué forma tienen sus entradas y salidas, y con qué versión de <strong><font color='darkmagenta'>MLflow</font></strong> se guardó.
+- **`requirements.txt`, `python_env.yaml` y `conda.yaml`:** Las dependencias necesarias para cargarlo, en tres formatos según la herramienta con que se recree el entorno.
+- **`input_example.json` y `serving_input_example.json`:** El ejemplo de entrada que entregamos, como datos y como una petición lista para el servicio de modelos que veremos en la tercera clase.
+
+Leamos el descriptor:
+
+```{python}
+# Mostramos el descriptor, sin los identificadores internos ni la ruta de los artefactos.
+mlmodel_text = (cb_model_dir / "MLmodel").read_text(encoding="utf-8")
+hidden_keys = ("_id:", "artifact_path:")
+print(
+    "\n".join(
+        line_i
+        for line_i in mlmodel_text.splitlines()
+        if not any(key_i in line_i for key_i in hidden_keys)
+    )
+)
+```
+
+El descriptor declara dos sabores. El sabor `catboost` permite cargar el objeto original con `mlflow.catboost.load_model()`. El sabor `python_function`, abreviado **pyfunc**, es una interfaz común a todos los modelos de <strong><font color='darkmagenta'>MLflow</font></strong>: Cualquier modelo cargado como pyfunc tiene un método `predict()` que recibe un DataFrame y entrega predicciones, sin importar la librería con que se entrenó. Gracias a eso, el código que consume el sensor no necesita saber si es una red elástica o un *boosting*.
+
+La sección `signature` es la **firma** del modelo: Los nombres y tipos de las columnas de entrada y la forma de la salida. <strong><font color='darkmagenta'>MLflow</font></strong> la infirió a partir del ejemplo de entrada. Al predecir, la usará para validar los datos, de forma parecida a como un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong> valida un registro. Veremos las firmas en detalle en la próxima clase.
+
+Carguemos el modelo como pyfunc, usando su URI `models:/<model_id>`, y estimemos tres días de validación:
+
+```{python}
+# Cargamos el modelo de CatBoost con la interfaz común y estimamos tres días.
+cb_pyfunc = mlflow.pyfunc.load_model(f"models:/{cb_logged.model_id}")
+print(type(cb_pyfunc).__name__)
+cb_pyfunc.predict(X_valid.head(3)).round(1)
+```
+
+Probemos ahora qué ocurre si le entregamos una tabla a la que le falta una columna, como pasaría si el historizador dejara de enviar la presión de los hidrociclones:
+
+```{python}
+# Intentamos estimar sin la presión de los hidrociclones.
+try:
+    cb_pyfunc.predict(X_valid.head(3).drop(columns="cyclone_pressure_bar"))
+except mlflow.exceptions.MlflowException as error:
+    if "missing inputs" not in str(error) or "cyclone_pressure_bar" not in str(error):
+        raise
+    print(f"{type(error).__name__}: {str(error).split('Error: ')[-1]}")
+else:
+    raise AssertionError("El modelo aceptó una consulta sin la presión de los hidrociclones.")
+```
+
+Observemos que el mensaje identifica la presión de los hidrociclones por el nombre que le dimos a la columna al inferir la firma. La revisión se efectuó al invocar `predict()` sobre `cb_pyfunc`, antes de entregar los datos a <strong><font color='darkmagenta'>CatBoost</font></strong>.
+
+## Ajuste de hiperparámetros con Optuna
+
+Las curvas de aprendizaje dejaron una pregunta abierta: ¿Cuántos árboles, de qué profundidad y con qué tasa de aprendizaje? Responderla es buscar hiperparámetros, y en la clase de [selección y evaluación de modelos](/clases/machine-learning/seleccion-de-variables-metricas-y-tuning/seleccion-y-evaluacion-de-modelos/) lo hicimos con <strong><font color='darkmagenta'>Optuna</font></strong>, una librería de optimización Bayesiana. Recordemos su vocabulario: Un **estudio** (`Study`) es una búsqueda completa; cada **prueba** (`Trial`) evalúa una combinación de hiperparámetros, y el **muestreador** (por defecto TPE, del inglés *tree-structured Parzen estimator*) propone la combinación siguiente a partir de las anteriores.
+
+Una búsqueda produce decenas de entrenamientos, y cada uno merece quedar registrado: Si una combinación rara resulta ser la mejor, queremos poder ver cuáles se le parecían y cómo les fue. Pero tampoco queremos cincuenta corridas sueltas mezcladas con los demás modelos del experimento. <strong><font color='darkmagenta'>MLflow</font></strong> resuelve esto con las **corridas anidadas**: Una corrida madre representa la búsqueda completa, y cada prueba es una corrida hija dentro de ella. Basta con abrir las corridas hijas con `start_run(nested=True)` mientras la madre está activa.
+
+Ahora bien, ¿con qué datos evalúa cada prueba? Si la evaluáramos con el periodo de validación, <strong><font color='darkmagenta'>Optuna</font></strong> elegiría los hiperparámetros que mejor se ajustan a esos 160 días, y el error de validación del ganador quedaría optimista. Preferimos una **validación cruzada temporal** dentro del periodo de entrenamiento: `TimeSeriesSplit` divide los 437 días en bloques consecutivos y, en cada partición, entrena con los bloques anteriores y evalúa con el siguiente. Así cada prueba se evalúa con datos posteriores a los que usó para ajustarse, como ocurrirá en la operación.
+
+Definamos la función objetivo. Recibe una prueba, le pide a <strong><font color='darkmagenta'>Optuna</font></strong> una combinación de hiperparámetros, la evalúa con validación cruzada y registra todo en una corrida hija:
+
+```{python}
+def objective(trial):
+    """
+    Evalúa una combinación de hiperparámetros de XGBoost con validación cruzada temporal.
+
+    Parámetros:
+        trial: Prueba de Optuna, que propone los hiperparámetros.
+
+    Retorna:
+        El RMSE medio de la validación cruzada, en micrones.
+    """
+    params = {
+        "n_estimators": trial.suggest_int("n_estimators", 50, 400),
+        "max_depth": trial.suggest_int("max_depth", 2, 5),
+        "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.2, log=True),
+        "subsample": trial.suggest_float("subsample", 0.6, 1.0),
+        "min_child_weight": trial.suggest_int("min_child_weight", 1, 20),
+        "reg_lambda": trial.suggest_float("reg_lambda", 0.1, 50, log=True),
+    }
+    with mlflow.start_run(run_name=f"prueba-{trial.number:02d}", nested=True):
+        scores = cross_val_score(
+            xgb.XGBRegressor(**params, random_state=42),
+            X_train,
+            y_train,
+            cv=TimeSeriesSplit(n_splits=5),
+            scoring="neg_root_mean_squared_error",
+        )
+        cv_rmse = -scores.mean()
+        mlflow.log_params(params)
+        mlflow.log_metric("cv_rmse", cv_rmse)
+    return cv_rmse
+```
+
+Notemos que la función no registra el modelo: Ninguna prueba produce un modelo que vayamos a usar, sólo una estimación de su error. Registrar 40 modelos que nadie cargará llenaría el almacén de artefactos sin aportar nada.
+
+Lancemos la búsqueda dentro de una corrida madre. Silenciamos los mensajes de <strong><font color='darkmagenta'>Optuna</font></strong>, que imprime una línea por prueba, y fijamos la semilla del muestreador para que la búsqueda sea reproducible:
+
+```{python}
+# Silenciamos los mensajes de Optuna.
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+with mlflow.start_run(run_name="optuna-xgboost") as parent_run:
+    # Buscamos hiperparámetros con 40 pruebas, cada una en una corrida hija.
+    study = optuna.create_study(
+        direction="minimize",
+        sampler=optuna.samplers.TPESampler(seed=42),
+    )
+    study.optimize(objective, n_trials=40)
+
+    # Reentrenamos con la mejor combinación y la evaluamos en el periodo de validación.
+    tuned_xgb = xgb.XGBRegressor(
+        **study.best_params,
+        random_state=42,
+    ).fit(X_train, y_train)
+    tuned_rmse = root_mean_squared_error(y_valid, tuned_xgb.predict(X_valid))
+
+    # Registramos en la corrida madre el resultado de la búsqueda y el modelo final.
+    mlflow.log_params(study.best_params)
+    mlflow.log_metrics(
+        {
+            "best_cv_rmse": study.best_value,
+            "rmse_valid": tuned_rmse,
+            "skill_valid": 1 - tuned_rmse / persistence_rmse["validación"],
+        }
+    )
+    mlflow.set_tags({"model_family": "boosting", "n_trials": len(study.trials)})
+    mlflow.xgboost.log_model(tuned_xgb, name="model", input_example=X_train.head(3))
+
+parent_run_id = parent_run.info.run_id
+print(f"Mejor RMSE de validación cruzada: {study.best_value:.2f} µm")
+print(f"RMSE en el periodo de validación: {tuned_rmse:.2f} µm")
+print("Mejores hiperparámetros:")
+for key_i, value_i in study.best_params.items():
+    print(f"  {key_i:<17} {round(value_i, 3)}")
+```
+
+La búsqueda eligió un modelo muy simple: Árboles de profundidad 2, apenas 86 de ellos y una tasa de aprendizaje de 0.012. Ese resultado tiene sentido después de ver las curvas de aprendizaje, donde la complejidad adicional sólo agregaba sobreajuste. Con esos hiperparámetros, el error de <strong><font color='darkmagenta'>XGBoost</font></strong> en validación bajó de 19.89 µm a 17.87 µm.
+
+Notemos además que el error de la validación cruzada (23.14 µm) es bastante mayor que el del periodo de validación. No es una contradicción: Las particiones de la validación cruzada evalúan sobre días de 2016 y 2017, cuando los ensayos eran más dispersos (lo vimos en la @fig-periodos-p80), mientras que el periodo de validación es más estable. La validación cruzada sirve para *ordenar* las combinaciones de hiperparámetros entre sí; su valor absoluto no es comparable con el error de otro periodo.
+
+<strong><font color='darkmagenta'>MLflow</font></strong> vincula cada corrida hija con su madre mediante la etiqueta de sistema `mlflow.parentRunId`. Podemos recuperar todas las pruebas de la búsqueda filtrando por ella:
+
+```{python}
+# Recuperamos las corridas hijas de la búsqueda, en el orden en que se ejecutaron.
+trials = mlflow.search_runs(
+    experiment_ids=[experiment.experiment_id],
+    filter_string=f"tags.mlflow.parentRunId = '{parent_run_id}'",
+    order_by=["start_time ASC"],
+)
+print(f"Pruebas registradas: {len(trials)}")
+trials[
+    [
+        "tags.mlflow.runName",
+        "params.n_estimators",
+        "params.max_depth",
+        "params.learning_rate",
+        "metrics.cv_rmse",
+    ]
+].sort_values("metrics.cv_rmse").head(5).round(3)
+```
+
+Con esa tabla podemos reconstruir la historia de la búsqueda sin conservar el objeto `study` en memoria. Preparemos los datos de la figura: El error de cada prueba y el mejor error alcanzado hasta ella:
+
+```{python}
+# Calculamos el mejor error acumulado a lo largo de la búsqueda.
+trial_errors = trials["metrics.cv_rmse"].reset_index(drop=True)
+best_so_far = trial_errors.cummin()
+```
+
+```{python}
+#| label: fig-busqueda-optuna
+#| fig-cap: "Historia de la búsqueda de hiperparámetros de XGBoost, reconstruida desde las corridas hijas registradas en MLflow. Cada punto es una prueba, con el RMSE medio de su validación cruzada temporal sobre el periodo de entrenamiento; la línea escalonada es el mejor error alcanzado hasta esa prueba. Las primeras pruebas, que el muestreador elige al azar, se dispersan mucho; después, las propuestas se concentran cerca del mejor valor."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(
+    trial_errors.index,
+    trial_errors,
+    "o",
+    color="#0072B2",
+    markersize=5,
+    label="Prueba",
+)
+ax.step(
+    best_so_far.index,
+    best_so_far,
+    where="post",
+    color="#D55E00",
+    label="Mejor hasta la prueba",
+)
+ax.set_ylim(top=trial_errors.max() + 0.8)
+ax.set_xlabel("Número de prueba")
+ax.set_ylabel("RMSE de validación cruzada (µm)")
+ax.set_title("Búsqueda de hiperparámetros registrada en MLflow", loc="left", fontweight="bold")
+ax.legend(loc="upper center", ncols=2)
+plt.show()
+```
+
+::: {.callout-note}
+## La integración de Optuna con MLflow
+
+Si ya tienen implementada la función objetivo, les recomiendo revisar también `MLflowCallback`, disponible en el paquete `optuna-integration` de <strong><font color='darkmagenta'>Optuna</font></strong>. En nuestro ejemplo abrimos explícitamente cada corrida con `start_run(nested=True)`. De esta manera podemos identificar en qué parte de la función registramos el error de cada prueba y distinguirlo del que obtenemos al volver a ajustar el modelo seleccionado.
+:::
+
+**Ejemplo 1.2 – ¿Qué modelo usamos para el sensor?:**
+
+Contemos las corridas que nos interesa comparar. Tenemos la persistencia, la red elástica, el bosque aleatorio, los tres modelos de *boosting* con hiperparámetros fijos y la búsqueda de <strong><font color='darkmagenta'>Optuna</font></strong>. Al filtrar por las corridas que carecen de una corrida madre dejamos fuera las pruebas individuales de la búsqueda. Conservemos el identificador de cada corrida y ordenemos la tabla por `rmse_valid`.
+
+```{python}
+# Comparamos las corridas de nivel superior por su error de validación.
+leaderboard = (
+    mlflow.search_runs(experiment_ids=[experiment.experiment_id])
+    .loc[lambda df: df["tags.mlflow.parentRunId"].isna()]
+    .set_index("tags.mlflow.runName")[["run_id", "tags.model_family", "metrics.rmse_valid"]]
+    .assign(
+        skill_valid=lambda df: 1 - df["metrics.rmse_valid"] / persistence_rmse["validación"],
+    )
+    .sort_values("metrics.rmse_valid")
+    # Conservamos la precisión de las métricas para seleccionar el modelo.
+)
+leaderboard.drop(columns="run_id").round(3)
+```
+
+Separamos los modelos de la línea base para la figura:
+
+```{python}
+# Dejamos sólo los modelos, sin la persistencia.
+models_only = leaderboard.drop(index="persistencia")
+```
+
+```{python}
+#| label: fig-comparacion-modelos
+#| fig-cap: "Error de cada modelo en el periodo de validación, leído desde el experimento de MLflow. La línea discontinua marca la persistencia: Los modelos a su izquierda mejoran la regla de repetir el último ensayo. La red elástica, CatBoost y el bosque aleatorio lo hacen, aunque sólo la primera con un margen claro. La búsqueda de Optuna reduce el error de XGBoost de 19.89 a 17.87 µm, sin alcanzar a la persistencia."
+#| echo: false
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(
+    models_only["metrics.rmse_valid"],
+    models_only.index,
+    "o",
+    color="#0072B2",
+    markersize=9,
+)
+ax.axvline(
+    persistence_rmse["validación"],
+    color="#666666",
+    linestyle="--",
+    label="Persistencia",
+)
+ax.invert_yaxis()
+ax.margins(y=0.15)
+ax.set_xlabel("RMSE de validación (µm)")
+ax.set_title("Comparación de modelos registrados en MLflow", loc="left", fontweight="bold")
+ax.legend(loc="upper right")
+plt.show()
+```
+
+Notemos que en la tabla redondeamos los errores a tres decimales únicamente para mostrarlos. Para escoger el modelo utilizaremos los valores originales. ¿Para qué guardamos además el identificador? Bien podríamos tener dos corridas denominadas `red-elastica-manual` en el mismo experimento. Si repitiésemos la búsqueda por nombre, correríamos el riesgo de registrar el error de prueba en la corrida equivocada.
+
+```{python}
+# Identificamos la corrida del modelo con menor error de validación.
+best_row = models_only.iloc[0]
+best_name = best_row.name
+best_run_id = best_row["run_id"]
+best_run = mlflow.get_run(best_run_id)
+assert best_run.data.metrics["rmse_valid"] == best_row["metrics.rmse_valid"]
+
+# Evaluamos el modelo elegido en el periodo de prueba y documentamos la elección.
+fitted_models = {
+    "red-elastica-manual": enet,
+    "bosque-aleatorio": forest,
+    "xgboost": xgb_model,
+    "lightgbm": lgb_model,
+    "catboost": cb_model,
+    "optuna-xgboost": tuned_xgb,
+}
+# Verificamos que el estimador en memoria reproduce el error de esa corrida.
+selected_model = fitted_models[best_name]
+np.testing.assert_allclose(
+    root_mean_squared_error(y_valid, selected_model.predict(X_valid)),
+    best_row["metrics.rmse_valid"],
+)
+best_test_rmse = root_mean_squared_error(y_test, selected_model.predict(X_test))
+with mlflow.start_run(run_id=best_run_id):
+    mlflow.log_metrics(
+        {
+            "rmse_test": best_test_rmse,
+            "skill_test": 1 - best_test_rmse / persistence_rmse["prueba"],
+        }
+    )
+    mlflow.set_tag("selected", "true")
+
+print(f"Modelo elegido: {best_name}")
+print(f"RMSE de prueba: {best_test_rmse:.2f} µm")
+print(f"RMSE de la persistencia en prueba: {persistence_rmse['prueba']:.2f} µm")
+```
+
+Entre abril y julio de 2018 obtuvimos un RMSE de 11.43 µm con la red elástica y de 16.90 µm repitiendo el último ensayo disponible. Recuperemos la corrida que acabamos de actualizar.
+
+```{python}
+selected_run = mlflow.get_run(best_run_id)
+assert selected_run.data.tags["selected"] == "true"
+for metric in ["rmse_valid", "rmse_test"]:
+    print(f"{metric}: {selected_run.data.metrics[metric]:.2f} µm")
+```
+
+En este caso disponemos de los dos errores para una misma red elástica. Para los otros modelos dejamos pendiente el cálculo del error de prueba, de modo que la comparación entre ellos sigue siendo la de la figura anterior. ◼︎
+
+## La interfaz de MLflow
+
+Todo lo que consultamos con código puede verse también en la **interfaz web** de <strong><font color='darkmagenta'>MLflow</font></strong>. Se lanza desde una terminal, apuntando al mismo almacén de seguimiento:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
+```
+
+El comando levanta un servidor web local, y la interfaz queda disponible en `http://localhost:5000`. A diferencia de la vista de Kedro-Viz del módulo de <strong><font color='darkmagenta'>Kedro</font></strong>, que es una página estática, esta interfaz necesita al servidor detrás: Cada tabla y cada gráfico es una consulta al almacén de seguimiento. Por eso no podemos incrustarla en esta página. Las figuras siguientes son capturas de la interfaz real, abierta sobre el experimento que acabamos de construir.
+
+La interfaz tiene dos modos, seleccionables arriba a la izquierda: Uno para aplicaciones de inteligencia artificial generativa y otro para el entrenamiento de modelos (*Model training*), que es el que nos interesa. La vista principal de un experimento es la tabla de corridas de la @fig-mlflow-ui-corridas:
+
+![Tabla de corridas del experimento `p80-soft-sensor` en la interfaz web de MLflow. Cada fila es una corrida de nivel superior; la búsqueda de Optuna aparece como una sola fila con un botón para desplegar sus 40 corridas hijas. La columna *Dataset* muestra que el registro automático de Scikit-Learn, XGBoost y LightGBM guardó además una referencia a los datos de entrenamiento y de validación, y la columna *Models*, los modelos registrados de cada corrida.](images/mlflow-ui-corridas.png){#fig-mlflow-ui-corridas}
+
+El cuadro de búsqueda superior acepta la misma sintaxis de los filtros de `search_runs()`, y el botón *Columns* agrega una columna por parámetro o métrica. Notemos la columna *Dataset*: Sin pedírselo, el registro automático de tres librerías guardó una referencia a los datos con que se entrenó cada modelo. Volveremos sobre eso en la próxima clase, dedicada a la trazabilidad de los datos.
+
+Al hacer clic en una corrida se abre su página de detalle, en la @fig-mlflow-ui-detalle-corrida. Reúne en una sola vista lo que leímos con `get_run()`: Métricas, parámetros, etiquetas, autor, duración y el programa que la ejecutó:
+
+![Página de detalle de la corrida `red-elastica-manual` en la interfaz web de MLflow. A la izquierda aparecen sus cuatro métricas y sus cuatro parámetros; a la derecha, el autor, el estado, la duración, el programa de origen y las etiquetas, entre ellas `selected: true`, que agregamos al elegirla en el ejemplo (1.2). Las pestañas superiores dan acceso a las curvas de las métricas y a los artefactos de la corrida.](images/mlflow-ui-detalle-corrida.png){#fig-mlflow-ui-detalle-corrida}
+
+La pestaña *Model metrics* de cada corrida dibuja sus métricas. Las que tienen un solo valor aparecen como barras, y las que registramos paso a paso, como curvas. La @fig-mlflow-ui-curva-xgboost muestra la de <strong><font color='darkmagenta'>XGBoost</font></strong>, la misma que dibujamos en la @fig-curvas-aprendizaje leyendo el historial con `get_metric_history()`:
+
+![Pestaña de métricas de la corrida `xgboost` en la interfaz web de MLflow. La curva de la derecha es la métrica `validation_0-rmse`, registrada por el registro automático en cada una de las 400 iteraciones: Su mínimo cerca de la iteración 90 y el repunte posterior son el sobreajuste que discutimos en la sección de gradient boosting.](images/mlflow-ui-curva-xgboost.png){#fig-mlflow-ui-curva-xgboost}
+
+Por último, el segundo botón sobre la tabla cambia a la vista de gráficos, en la @fig-mlflow-ui-graficos, que dibuja cada métrica para todas las corridas visibles a la vez. Es la forma más rápida de comparar modelos sin escribir código:
+
+![Vista de gráficos del experimento en la interfaz web de MLflow, con un panel por métrica. El panel `rmse_valid`, abajo a la derecha, compara el error de validación de todas las corridas que lo registraron, cada una con su color de la tabla de la izquierda. Los ojos junto a cada corrida permiten ocultarla de los gráficos.](images/mlflow-ui-graficos.png){#fig-mlflow-ui-graficos}
+
+Desde esa vista también podemos seleccionar varias corridas y compararlas en gráficos de coordenadas paralelas o de dispersión, útiles para ver cómo influye cada hiperparámetro en una búsqueda como la de <strong><font color='darkmagenta'>Optuna</font></strong>.
+
+El comando `mlflow ui` está pensado para uso individual. Para compartir experimentos con un equipo existe `mlflow server`, que agrega opciones para separar el almacén de artefactos y atender a varios usuarios. Lo usaremos en la tercera clase, cuando el sensor tenga que salir de nuestro computador.
+
+## Comentarios finales
+
+Volvamos al archivo `modelo_final_v3_bueno.pkl`. Si alguien nos preguntase qué tenía de bueno la red elástica, podríamos recuperar la corrida que etiquetamos con `selected` y comparar su RMSE de validación con el de la persistencia. También podríamos revisar cuánto ganamos al variar los hiperparámetros de <strong><font color='darkmagenta'>XGBoost</font></strong>.
+
+En este último caso pasamos de 19.89 a 17.87 µm. Ahora bien, si sólo dispusiésemos del último ensayo de laboratorio habríamos obtenido 17.53 µm con la persistencia. De ahí el interés de registrar esta última como una corrida más, por sencilla que nos parezca la estimación.
+
+Supongamos ahora que el laboratorio corrige uno de los 437 ensayos que utilizamos para ajustar los modelos. ¿Cómo identificaríamos las corridas que tenemos que revisar? En la [segunda clase del módulo](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/trazabilidad-modelos-y-datasets-en-mlflow/) estudiaremos cómo vincular los datos con las corridas y cómo empaquetar un modelo junto con el procesamiento que requieren sus entradas. En la tercera veremos cómo identificar la versión que se encuentra en uso.
+
+Para terminar, eliminamos la carpeta de trabajo con la base de datos y los artefactos de la clase. Antes debemos cerrar las conexiones que <strong><font color='darkmagenta'>MLflow</font></strong> mantiene abiertas con la base de datos, porque <strong><font color='dodgerblue'>Windows</font></strong> no permite borrar un archivo en uso. <strong><font color='darkmagenta'>MLflow</font></strong> no ofrece una función pública para eso, así que recurrimos al almacén interno que usa el cliente:
+
+```{python}
+# Cerramos las conexiones con la base de datos y eliminamos la carpeta de trabajo.
+mlflow.tracking._tracking_service.utils._get_store().engine.dispose()
+shutil.rmtree(WORK_DIR, ignore_errors=True)
+print(f"Carpeta de trabajo eliminada: {not WORK_DIR.exists()}")
+```

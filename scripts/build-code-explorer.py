@@ -8,6 +8,7 @@ tokens del diseño del sitio (`_styles-2b.scss`, `nm-light.theme` y `nm-dark.the
 
 import io
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -24,6 +25,27 @@ KEDRO_CLASS = (
 
 KEDRO_CLASS_2 = KEDRO_CLASS.parent / "configuracion-catalogo-y-pipelines"
 KEDRO_CLASS_3 = KEDRO_CLASS.parent / "desarrollo-herramientas-avanzadas-y-despliegue"
+
+DAGSTER_CLASS = (
+    SITE_ROOT
+    / "clases"
+    / "machine-learning"
+    / "orquestacion-despliegue-y-monitoreo"
+    / "orquestacion-de-flujos-con-dagster"
+    / "introduccion-a-dagster"
+)
+
+DAGSTER_CLASS_2 = DAGSTER_CLASS.parent / "construccion-automatizacion-y-operacion-con-dagster"
+DAGSTER_CLASS_3 = DAGSTER_CLASS.parent / "registro-depuracion-y-pruebas-con-dagster"
+
+PYDANTIC_CLASS_3 = (
+    SITE_ROOT
+    / "clases"
+    / "machine-learning"
+    / "orquestacion-despliegue-y-monitoreo"
+    / "validacion-de-datos-con-pydantic"
+    / "proyecto-integrado-con-kedro-dagster-y-pydantic"
+)
 
 # Cada explorador declara la carpeta del proyecto, el archivo de salida, el enlace de
 # regreso y los archivos en orden de lectura: (etapa, ruta relativa, descripción).
@@ -371,6 +393,515 @@ EXPLORERS = [
             ),
         ],
     },
+    {
+        "project_root": DAGSTER_CLASS / "p80-soft-sensor",
+        "output": DAGSTER_CLASS / "codigo" / "index.html",
+        "archive": DAGSTER_CLASS / "p80-soft-sensor.zip",
+        "back_href": "../",
+        "back_label": "Volver a la clase",
+        "eyebrow": "Proyecto Dagster",
+        "title": "p80-soft-sensor",
+        "subtitle": "De las funciones puras a la programación diaria, en orden de lectura.",
+        "steps": [
+            (
+                "Proyecto",
+                "pyproject.toml",
+                "Metadatos del paquete, dependencias y la sección [tool.dg], que "
+                "identifica la carpeta como un proyecto de Dagster.",
+            ),
+            (
+                "Proyecto",
+                "README.md",
+                "Instrucciones de instalación, datos y ejecución para quien recibe el "
+                "proyecto.",
+            ),
+            (
+                "Lógica",
+                "src/p80_soft_sensor/soft_sensor.py",
+                "Funciones puras del sensor: Variables, bloques de 2 h, limpieza de "
+                "la etiqueta, tabla diaria y ajuste del modelo.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/definitions.py",
+                "Punto de entrada: Carga todas las definiciones de la carpeta defs/.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/resources.py",
+                "Recurso de datos de planta y administrador de I/O que guarda cada asset "
+                "como pickle.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/assets.py",
+                "Configuración tipada y los ocho assets, desde la ingesta hasta la "
+                "estimación cada 2 h.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/checks.py",
+                "Los cuatro chequeos de calidad sobre la etiqueta, los bloques y el modelo.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/schedules.py",
+                "Job que materializa todos los assets y su programación diaria a las "
+                "19:30.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_soft_sensor.py",
+                "Pruebas unitarias de las funciones puras del sensor.",
+            ),
+            (
+                "Proyecto",
+                ".gitignore",
+                "Lo que nunca entra al repositorio: Entornos, cachés, datos y resultados "
+                "locales.",
+            ),
+        ],
+    },
+    {
+        "project_root": DAGSTER_CLASS_2 / "p80-soft-sensor",
+        "output": DAGSTER_CLASS_2 / "codigo" / "index.html",
+        "archive": DAGSTER_CLASS_2 / "p80-soft-sensor.zip",
+        "back_href": "../",
+        "back_label": "Volver a la clase",
+        "eyebrow": "Proyecto Dagster",
+        "title": "p80-soft-sensor (particiones y automatización)",
+        "subtitle": "De las fuentes externas a los sensores, en orden de lectura.",
+        "steps": [
+            (
+                "Proyecto",
+                "pyproject.toml",
+                "Metadatos del paquete, dependencias y la sección [tool.dg], que declara "
+                "también el módulo de componentes propios.",
+            ),
+            (
+                "Proyecto",
+                "README.md",
+                "Pasos para preparar las fuentes, fijar las variables de entorno, cargar "
+                "la historia y levantar la interfaz.",
+            ),
+            (
+                "Proyecto",
+                ".env.example",
+                "Plantilla de las variables de entorno con la ubicación del historizador "
+                "y de la carpeta del laboratorio.",
+            ),
+            (
+                "Proyecto",
+                "dagster_home/dagster.yaml",
+                "Configuración de la instancia: Cola de corridas, límite de los pools y "
+                "monitoreo de corridas.",
+            ),
+            (
+                "Datos",
+                "scripts/prepare_data.py",
+                "Carga las señales horarias en una base SQLite y reparte los ensayos en "
+                "un archivo por día.",
+            ),
+            (
+                "Lógica",
+                "src/p80_soft_sensor/soft_sensor.py",
+                "Funciones puras del sensor: Variables, bloques de 2 h, limpieza de la "
+                "etiqueta, tabla diaria y ajuste del modelo.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/definitions.py",
+                "Punto de entrada: Carga todas las definiciones de la carpeta defs/.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/partitions.py",
+                "Particiones diarias en la zona horaria de la planta.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/resources.py",
+                "Recursos del historizador y de la carpeta del laboratorio, y el "
+                "administrador de I/O que guarda un archivo por partición.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/ingestion.py",
+                "Assets de ingesta: Señales horarias particionadas por día y ensayos del "
+                "laboratorio.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/processing.py",
+                "Bloques de 2 h por día y etiqueta diaria, con su configuración.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/modeling.py",
+                "Tabla de entrenamiento, modelo, evaluación y estimaciones, con sus "
+                "condiciones de automatización.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/checks.py",
+                "Los cuatro chequeos de calidad sobre los ensayos, la etiqueta, la tabla "
+                "y el modelo.",
+            ),
+            (
+                "Componentes",
+                "src/p80_soft_sensor/components/signal_range_checks.py",
+                "Componente que crea un chequeo de rango por señal a partir de un YAML.",
+            ),
+            (
+                "Componentes",
+                "src/p80_soft_sensor/defs/quality/defs.yaml",
+                "Uso del componente: Los rangos plausibles de cuatro señales del "
+                "historizador.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/jobs.py",
+                "Jobs de ingesta y la programación diaria construida desde las "
+                "particiones.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/sensors.py",
+                "Sensor de la carpeta del laboratorio, sensor de assets de la ficha y "
+                "sensor de automatización.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/reporting.py",
+                "Job de ops que escribe la ficha del modelo.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_soft_sensor.py",
+                "Pruebas unitarias de las funciones puras del sensor.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_resources.py",
+                "Pruebas del administrador de I/O particionado y del sensor de archivos.",
+            ),
+            (
+                "Proyecto",
+                ".gitignore",
+                "Lo que nunca entra al repositorio: Entornos, cachés, variables de "
+                "entorno, datos e historial local.",
+            ),
+        ],
+    },
+    {
+        "project_root": DAGSTER_CLASS_3 / "p80-soft-sensor",
+        "output": DAGSTER_CLASS_3 / "codigo" / "index.html",
+        "archive": DAGSTER_CLASS_3 / "p80-soft-sensor.zip",
+        "back_href": "../",
+        "back_label": "Volver a la clase",
+        "eyebrow": "Proyecto Dagster",
+        "title": "p80-soft-sensor (registro, depuración y pruebas)",
+        "subtitle": "Del registro de eventos a los contratos de datos, en orden de lectura.",
+        "steps": [
+            (
+                "Proyecto",
+                "pyproject.toml",
+                "Metadatos del paquete, dependencias y la sección [tool.dg], que declara "
+                "también el módulo de componentes propios.",
+            ),
+            (
+                "Proyecto",
+                "README.md",
+                "Pasos para preparar las fuentes, cargar la historia, ejecutar el job de "
+                "chequeos y correr las pruebas.",
+            ),
+            (
+                "Proyecto",
+                ".env.example",
+                "Plantilla de las variables de entorno con la ubicación del historizador "
+                "y de la carpeta del laboratorio.",
+            ),
+            (
+                "Proyecto",
+                "dagster_home/dagster.yaml",
+                "Configuración de la instancia: Cola de corridas, pools y el registro de "
+                "Python, con el archivo de advertencias para operación.",
+            ),
+            (
+                "Datos",
+                "scripts/prepare_data.py",
+                "Carga las señales horarias en una base SQLite y reparte los ensayos en "
+                "un archivo por día.",
+            ),
+            (
+                "Lógica",
+                "src/p80_soft_sensor/soft_sensor.py",
+                "Funciones puras del sensor, con un logger de Python que no conoce a "
+                "Dagster.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/definitions.py",
+                "Punto de entrada: Carga todas las definiciones de la carpeta defs/.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/partitions.py",
+                "Particiones diarias en la zona horaria de la planta.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/resources.py",
+                "Recursos del historizador (en modo de sólo lectura) y del laboratorio, y "
+                "el administrador de I/O particionado.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/ingestion.py",
+                "Assets de ingesta, con el esquema de columnas de los ensayos como "
+                "metadato.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/processing.py",
+                "Bloques de 2 h por día, con una advertencia por cada día sin "
+                "operación, y etiqueta diaria.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/modeling.py",
+                "Tabla de entrenamiento, modelo, evaluación y estimaciones, con sus "
+                "condiciones de automatización.",
+            ),
+            (
+                "Definiciones",
+                "src/p80_soft_sensor/defs/checks.py",
+                "Los cuatro chequeos de calidad sobre los ensayos, la etiqueta, la tabla "
+                "y el modelo.",
+            ),
+            (
+                "Contratos",
+                "src/p80_soft_sensor/defs/contracts/p80_lab_assays.yaml",
+                "Contrato de los ensayos: Columnas acordadas, tipos lógicos y campos "
+                "obligatorios.",
+            ),
+            (
+                "Contratos",
+                "src/p80_soft_sensor/defs/contracts.py",
+                "Chequeo bloqueante que compara los ensayos con su contrato, y chequeo "
+                "de cambios de esquema.",
+            ),
+            (
+                "Componentes",
+                "src/p80_soft_sensor/components/signal_range_checks.py",
+                "Componente que crea un chequeo de rango por señal a partir de un YAML.",
+            ),
+            (
+                "Componentes",
+                "src/p80_soft_sensor/defs/quality/defs.yaml",
+                "Uso del componente: Los rangos plausibles de cuatro señales del "
+                "historizador.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/jobs.py",
+                "Jobs de ingesta, el job que evalúa sólo los chequeos de los ensayos y la "
+                "programación diaria.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/sensors.py",
+                "Sensor de la carpeta del laboratorio, sensor de assets de la ficha y "
+                "sensor de automatización.",
+            ),
+            (
+                "Automatización",
+                "src/p80_soft_sensor/defs/reporting.py",
+                "Job de ops que escribe la ficha del modelo.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_soft_sensor.py",
+                "Pruebas unitarias de las funciones puras del sensor.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_resources.py",
+                "Pruebas del administrador de I/O particionado y del sensor de archivos.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_assets.py",
+                "Pruebas de assets, ops, configuraciones y del job particionado, con un "
+                "historizador de prueba.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_checks.py",
+                "Pruebas del contrato y de los chequeos con tablas construidas a mano.",
+            ),
+            (
+                "Proyecto",
+                ".gitignore",
+                "Lo que nunca entra al repositorio: Entornos, cachés, variables de "
+                "entorno, datos e historial local.",
+            ),
+        ],
+    },
+    {
+        "project_root": PYDANTIC_CLASS_3 / "p80-soft-sensor",
+        "output": PYDANTIC_CLASS_3 / "codigo" / "index.html",
+        "archive": PYDANTIC_CLASS_3 / "p80-soft-sensor.zip",
+        "back_href": "../",
+        "back_label": "Volver a la clase",
+        "eyebrow": "Proyecto Kedro, Dagster y Pydantic",
+        "title": "p80-soft-sensor (proyecto integrado)",
+        "subtitle": "Del contrato de datos a la puerta de calidad, en orden de lectura.",
+        "steps": [
+            (
+                "Proyecto",
+                "pyproject.toml",
+                "Metadatos del paquete, dependencias y las secciones [tool.kedro] y "
+                "[tool.dg], con las que Kedro y Dagster reconocen el mismo proyecto.",
+            ),
+            (
+                "Proyecto",
+                "README.md",
+                "Instrucciones de instalación, datos y ejecución con Kedro y con Dagster.",
+            ),
+            (
+                "Contratos",
+                "src/p80_soft_sensor/contracts.py",
+                "Todos los contratos de Pydantic: Lecturas y ensayos que entran, "
+                "parámetros de cada corrida, estimaciones y ficha del modelo que salen.",
+            ),
+            (
+                "Configuración",
+                "conf/base/catalog.yml",
+                "El catálogo de datos, con las capas de Kedro de los datos crudos a los "
+                "reportes.",
+            ),
+            (
+                "Configuración",
+                "conf/base/parameters.yml",
+                "Parámetros de las variables, de la etiqueta y del entrenamiento, que los "
+                "nodos validan con Pydantic antes de usarlos.",
+            ),
+            (
+                "Configuración",
+                "src/p80_soft_sensor/settings.py",
+                "Fusión suave de parámetros, para que un parámetro de ejecución cambie sólo "
+                "las claves que declara.",
+            ),
+            (
+                "Lógica",
+                "src/p80_soft_sensor/soft_sensor.py",
+                "La lógica del sensor, independiente de Kedro y de Dagster: Variables por "
+                "bloque, limpieza de la etiqueta, tabla diaria y red elástica.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/data_validation/nodes.py",
+                "Nodos que hacen cumplir los contratos de entrada y reportan cada rechazo "
+                "con su motivo.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/data_validation/pipeline.py",
+                "Pipeline de validación del historizador y del laboratorio.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/feature_engineering/nodes.py",
+                "Nodos de bloques de operación, etiqueta diaria y tabla de entrenamiento.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/feature_engineering/pipeline.py",
+                "Pipeline de ingeniería de variables.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/training/nodes.py",
+                "Ajuste, evaluación frente a la persistencia y ficha del modelo validada.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/training/pipeline.py",
+                "Pipeline de entrenamiento.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/inference/nodes.py",
+                "Estimación por bloque, validada contra su contrato antes de entregarse.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipelines/inference/pipeline.py",
+                "Pipeline de inferencia.",
+            ),
+            (
+                "Pipelines",
+                "src/p80_soft_sensor/pipeline_registry.py",
+                "Registro de las cuatro etapas y del ciclo completo como pipeline por "
+                "defecto.",
+            ),
+            (
+                "Orquestación",
+                "src/p80_soft_sensor/definitions.py",
+                "Punto de entrada de Dagster, que carga la carpeta defs.",
+            ),
+            (
+                "Orquestación",
+                "src/p80_soft_sensor/defs/resources.py",
+                "El recurso que conecta Dagster con Kedro: Abre una sesión para correr un "
+                "pipeline o leer un dataset.",
+            ),
+            (
+                "Orquestación",
+                "src/p80_soft_sensor/defs/assets.py",
+                "Un asset por etapa del ciclo, materializado con el pipeline de Kedro "
+                "correspondiente.",
+            ),
+            (
+                "Orquestación",
+                "src/p80_soft_sensor/defs/checks.py",
+                "Chequeos de calidad de las fuentes y la puerta de calidad bloqueante del "
+                "modelo.",
+            ),
+            (
+                "Orquestación",
+                "src/p80_soft_sensor/defs/jobs.py",
+                "Job del ciclo completo y su programación semanal.",
+            ),
+            (
+                "Orquestación",
+                "dagster_home/dagster.yaml",
+                "Configuración de la instancia local, que captura el logger de los nodos.",
+            ),
+            (
+                "Datos",
+                "scripts/prepare_data.py",
+                "Prepara la exportación del historizador y la carpeta del laboratorio.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_contracts.py",
+                "Pruebas de los contratos con registros construidos a mano.",
+            ),
+            (
+                "Pruebas",
+                "tests/test_definitions.py",
+                "Pruebas de las definiciones de Dagster y de la puerta de calidad.",
+            ),
+            (
+                "Proyecto",
+                ".gitignore",
+                "Lo que nunca entra al repositorio: Cachés, datos, historial local y "
+                "configuración local.",
+            ),
+        ],
+    },
 ]
 
 LANGUAGES = {
@@ -574,7 +1105,7 @@ def build_archive(explorer):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path_i in sorted(root.rglob("*")):
-            if not path_i.is_file() or "__pycache__" in path_i.parts:
+            if not path_i.is_file() or {".ruff_cache", "__pycache__"}.intersection(path_i.parts):
                 continue
             name_i = (Path(root.name) / path_i.relative_to(root)).as_posix()
             info_i = zipfile.ZipInfo(name_i, date_time=(2026, 1, 1, 0, 0, 0))
@@ -584,6 +1115,10 @@ def build_archive(explorer):
 
 
 def main():
+    # Quarto exige UTF-8 en la salida de los scripts de pre-render; en una consola de
+    # Windows, Python escribiría por defecto en cp1252 y los acentos romperían el render.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     for explorer_i in EXPLORERS:
         if "archive" in explorer_i:
             archive_bytes_i = build_archive(explorer_i)

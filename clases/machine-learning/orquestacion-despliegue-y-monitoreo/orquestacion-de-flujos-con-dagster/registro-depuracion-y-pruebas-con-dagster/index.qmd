@@ -1,0 +1,1512 @@
+---
+title: "Registro, depuración y pruebas en Dagster"
+subtitle: "Mensajes estructurados, fallas que se dejan leer, pruebas de assets y ops, chequeos de calidad y contratos de datos para un sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 3
+resources:
+  - datasets/grinding_hourly.csv
+  - datasets/p80_lab_daily.csv
+  - p80-soft-sensor.zip
+  - codigo/index.html
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que ayer recibimos un ensayo de P80 de 250 µm y hoy, en la misma carpeta, encontramos un archivo que informa 0.250 mm. A nosotros nos resulta bastante evidente que ambos valores representan el mismo tamaño de partícula. ¿Qué hará con el segundo archivo la función que escribimos para leer el primero? En esta clase revisaremos los mensajes y eventos que registra Dagster durante una ejecución, reproduciremos una falla del historizador y estudiaremos cómo probar los assets, las ops, las configuraciones y los jobs particionados. Finalmente, construiremos un **contrato de datos** para los ensayos del laboratorio y verificaremos qué ocurre con la etiqueta del sensor virtual cuando cambia el formato de los archivos.
+:::
+
+::: {.class-keywords}
+[Registro de eventos]{.class-keyword}
+[Loggers]{.class-keyword}
+[Depuración]{.class-keyword}
+[Pruebas unitarias]{.class-keyword}
+[Chequeos bloqueantes]{.class-keyword}
+[Contratos de datos]{.class-keyword}
+[Dagster+]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/construccion-automatizacion-y-operacion-con-dagster/) simulamos una semana de operación de un sensor virtual de P80. Al aparecer un archivo en la carpeta del laboratorio, un sensor de Dagster solicitaba la actualización de la tabla de ensayos. A partir de esta tabla identificábamos los valores que utilizaríamos para ajustar y evaluar el modelo.
+
+Volvamos por un momento a la simulación. Si el miércoles y el jueves encontramos el mismo número de ensayos válidos, ¿cómo distinguiríamos un día sin muestreo de otro en que recibimos y descartamos la muestra? Incluso podríamos haber leído correctamente el archivo del jueves y haber interpretado mal el nombre de una de sus columnas.
+
+Comenzaremos por revisar qué antecedentes quedaron registrados en las corridas de la clase anterior. Luego provocaremos una falla que podremos reproducir con una sola consulta a la base de datos. Al estudiar las pruebas nos interesará distinguir qué podemos verificar con unos pocos datos que construyamos a mano y qué necesitamos revisar cada vez que llegue una tabla nueva. En el ejemplo (3.1) compararemos ambas alternativas utilizando los ensayos de los tres primeros días de agosto.
+
+::: {.callout-note}
+## Una guía de lectura
+
+Esta clase sigue la estructura de las guías [*Log and debug*](https://docs.dagster.io/guides/log-debug) y [*Test*](https://docs.dagster.io/guides/test) de la documentación de <strong><font color='darkmagenta'>Dagster</font></strong>, en su versión 1.13. Algunos ejemplos de esas guías no funcionan tal cual en esta versión, o no funcionan con <strong><font color='darkmagenta'>Pandas</font></strong> 3; cuando eso ocurra lo diremos y mostraremos la alternativa que sí funciona.
+:::
+
+## El caso de estudio en una página
+
+El problema es el mismo de las dos clases anteriores. El P80 es el tamaño bajo el cual pasa el 80% de la masa de un material particulado, y en el rebose de los hidrociclones define cuán bien liberado llega el mineral a la flotación. Se mide con un ensayo manual de laboratorio, una vez al día, a las 18:00. Las señales del circuito, en cambio, llegan al historizador cada hora, y el sensor virtual las usa para estimar el P80 en bloques de dos horas entre ensayos. La @fig-circuito-molienda-p80 muestra dónde se mide cada señal:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales del conjunto de datos. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"sag_water_m3h"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_tph"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_power_kw")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+Los datos son los mismos de las clases anteriores. El archivo <strong><font color="forestgreen">`grinding_hourly.csv`</font></strong> tiene las señales horarias del circuito entre enero de 2016 y octubre de 2018:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/grinding_hourly.csv" download="grinding_hourly.csv">Descargar grinding_hourly.csv</a>
+</div>
+
+El archivo <strong><font color="forestgreen">`p80_lab_daily.csv`</font></strong> tiene un ensayo de P80 por día, con su hora de registro:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/p80_lab_daily.csv" download="p80_lab_daily.csv">Descargar p80_lab_daily.csv</a>
+</div>
+
+El proyecto `p80-soft-sensor` de esta clase parte exactamente del de la clase anterior y le agrega cinco piezas, que iremos presentando en su sección:
+
+- **Registro:** Mensajes propios en los assets, un logger estándar de Python en el módulo `soft_sensor.py` y una sección `python_logs` en `dagster_home/dagster.yaml`.
+- **Historizador de sólo lectura:** El recurso del historizador abre la base de datos sin permiso de escritura.
+- **Contrato de datos:** Un archivo `defs/contracts/p80_lab_assays.yaml` con lo que el proyecto espera del laboratorio, y un chequeo bloqueante que lo hace cumplir.
+- **Un job de chequeos:** `lab_checks_job`, que reevalúa los chequeos de los ensayos sin volver a cargarlos.
+- **Pruebas:** Dos archivos nuevos, `tests/test_assets.py` y `tests/test_checks.py`, con pruebas de assets, ops, configuración, jobs particionados, chequeos y contratos.
+
+## Preparación del entorno
+
+Usaremos las mismas herramientas de las clases anteriores. Importemos las librerías:
+
+```{python}
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import chdir
+from pathlib import Path
+
+import dagster as dg
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+```
+
+Fijemos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Como antes, trabajaremos sobre una copia del proyecto dentro de una carpeta temporal, para no ensuciar la carpeta de la clase con datos, resultados ni historial. Creemos esa carpeta:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="dagster-clase-3-")).resolve()
+```
+
+```{python}
+#| include: false
+# Silenciamos avisos internos que Dagster emite al ejecutar dentro de Jupyter.
+import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    message="coroutine 'BaseEventLoop.shutdown_asyncgens' was never awaited",
+    category=RuntimeWarning,
+)
+warnings.filterwarnings("ignore", category=UserWarning, module="dagster")
+warnings.filterwarnings("ignore", category=dg.BetaWarning)
+```
+
+Recuperamos también la función `run_dg()` de la clase anterior, que ejecuta un comando de la línea de comandos `dg` en un proceso aparte y limpia su salida de rutas locales. Esta vez le agregamos la variable `PYTHONWARNINGS`, porque dos de las funciones que usaremos están en beta y <strong><font color='darkmagenta'>Dagster</font></strong> avisa de ello en cada proceso que inicia; el aviso no cambia ningún resultado y sólo ensuciaría la salida:
+
+```{python}
+def run_dg(arguments, cwd, dagster_home=None, last_lines=None):
+    """
+    Ejecuta un comando de `dg` en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        arguments: Lista con los argumentos que siguen a `dg`, por ejemplo `["--version"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        dagster_home: Carpeta donde Dagster guarda su historial. Si es `None`, Dagster
+            usa un historial temporal que se pierde al terminar el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Preparamos las variables de entorno del proceso nuevo.
+    env = {
+        **os.environ,
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONWARNINGS": "ignore",
+        "DAGSTER_DISABLE_TELEMETRY": "true",
+        "PYTHONPATH": str(Path(cwd) / "src"),
+    }
+    if dagster_home is not None:
+        env["DAGSTER_HOME"] = str(dagster_home)
+
+    # Ejecutamos dg desde la carpeta de ejecutables del intérprete de este notebook.
+    dg_exe = Path(sys.executable).parent / "dg"
+    completed = subprocess.run(
+        [str(dg_exe), *arguments],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Limpiamos la salida línea a línea.
+    lines = []
+    for line_i in (completed.stdout + completed.stderr).splitlines():
+        clean_i = line_i.replace(str(WORK_DIR) + os.sep, "").replace(str(WORK_DIR), ".")
+        clean_i = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "<ruta local>", clean_i)
+        lines.append(clean_i.rstrip())
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
+```
+
+Copiemos el proyecto de esta clase en la carpeta de trabajo, junto con los dos archivos de datos:
+
+```{python}
+# Copiamos el proyecto de la clase, sin cachés de Python.
+project_dir = WORK_DIR / "p80-soft-sensor"
+shutil.copytree(
+    "p80-soft-sensor",
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"),
+)
+
+# Copiamos los archivos de datos en una carpeta de origen.
+source_dir = WORK_DIR / "source"
+source_dir.mkdir()
+for name_i in ["grinding_hourly.csv", "p80_lab_daily.csv"]:
+    shutil.copy(Path("datasets") / name_i, source_dir / name_i)
+```
+
+Preparemos las fuentes con el script del proyecto. Igual que en la clase anterior, el laboratorio entrega sólo los ensayos anteriores al 1 de agosto de 2018; los de agosto llegarán en el ejemplo de la clase:
+
+```{python}
+# Preparamos el historizador y la carpeta del laboratorio hasta el 31 de julio de 2018.
+completed = subprocess.run(
+    [
+        sys.executable,
+        "scripts/prepare_data.py",
+        str(source_dir / "grinding_hourly.csv"),
+        str(source_dir / "p80_lab_daily.csv"),
+        "2018-08-01",
+    ],
+    cwd=project_dir,
+    capture_output=True,
+    text=True,
+)
+completed.check_returncode()
+print(f"Código de salida: {completed.returncode}")
+```
+
+Fijemos las variables de entorno que leen los recursos del proyecto y la carpeta de la instancia de <strong><font color='darkmagenta'>Dagster</font></strong>, que trae su propio `dagster.yaml`:
+
+```{python}
+# Fijamos las rutas de las fuentes de datos, relativas a la raíz del proyecto.
+os.environ["P80_HISTORIAN_DB"] = "data/historian/plant.sqlite"
+os.environ["P80_LAB_LANDING"] = "data/landing/lab"
+
+# Usamos como DAGSTER_HOME la carpeta del proyecto que contiene dagster.yaml.
+dagster_home = project_dir / "dagster_home"
+os.environ["DAGSTER_HOME"] = str(dagster_home)
+```
+
+Por último, dejemos el proyecto en el mismo estado en que lo dejamos en la clase anterior antes de simular la semana: La historia de señales y bloques cargada hasta el 31 de julio de 2018, y el modelo entrenado y evaluado. Lo hacemos con dos llamadas a `dg launch`, un backfill de una sola corrida para los assets particionados y una corrida para la cadena del modelo. Guardamos sus salidas, que usaremos en la sección siguiente:
+
+```{python}
+# Cargamos la historia de señales y bloques hasta el 31 de julio de 2018.
+backfill_output = run_dg(
+    [
+        "launch",
+        "--assets",
+        "grinding_hourly,grinding_blocks",
+        "--partition-range",
+        "2016-01-01...2018-07-31",
+    ],
+    cwd=project_dir,
+    dagster_home=dagster_home,
+)
+
+# Materializamos los ensayos, la etiqueta y la cadena del modelo.
+chain_output = run_dg(
+    [
+        "launch",
+        "--assets",
+        "p80_lab_assays,p80_labels,training_days,p80_model,model_evaluation",
+    ],
+    cwd=project_dir,
+    dagster_home=dagster_home,
+)
+```
+
+En la clase anterior, la salida de un backfill tenía miles de líneas, una por evento. Contemos las líneas de estas dos salidas:
+
+```{python}
+# Contamos las líneas que imprimió cada comando.
+for name_i, output_i in [("Backfill", backfill_output), ("Cadena del modelo", chain_output)]:
+    print(f"{name_i}: {len(output_i.splitlines())} líneas")
+```
+
+Son muchas menos, y no porque las corridas hayan hecho menos trabajo. Es el primer efecto de la configuración de registro que agrega esta clase, y es por donde empezamos.
+
+## Registro
+
+Registrar es dejar constancia de lo que ocurre mientras el proyecto trabaja. Parece una tarea menor hasta la primera vez que alguien pregunta por qué el sensor no estimó nada el martes, y la única respuesta disponible es “la corrida terminó bien”. En <strong><font color='darkmagenta'>Dagster</font></strong>, cada corrida produce dos registros distintos, y conviene separarlos desde el comienzo:
+
+- **El registro de eventos** (en inglés, *event log*) es estructurado. Cada entrada es un evento con tipo, como el inicio de un paso, una materialización, la evaluación de un chequeo o una falla, o un mensaje escrito por nuestro código, con su nivel de severidad. Cada entrada sabe a qué corrida y a qué paso pertenece y cuándo ocurrió. Se guarda en la base de datos de la instancia, dentro de `DAGSTER_HOME`, y es lo que muestra la página de detalle de una corrida en la interfaz web.
+- **Los registros de cómputo** (en inglés, *compute logs*) son el texto crudo que cada paso escribe en su salida estándar y en su salida de errores: Un `print()`, el mensaje de una librería que escribe directamente en la consola, la traza de una excepción. <strong><font color='darkmagenta'>Dagster</font></strong> los captura en archivos, uno por paso, y deja en el registro de eventos un evento `LOGS_CAPTURED` que apunta a ellos. En la interfaz se ven con el botón que alterna entre los dos registros de una corrida.
+
+Dicho de otra forma: El registro de eventos es la bitácora de turno, con un formato fijo que se puede consultar; los registros de cómputo son la grabación de la radio. Ambos sirven, pero sólo el primero se puede filtrar, contar y cruzar con otras corridas. Todo lo que queramos analizar después debería terminar en el registro de eventos.
+
+::: {.callout-warning}
+## Los registros de cómputo en <font color='dodgerblue'>Windows</font>
+
+La documentación de <strong><font color='darkmagenta'>Dagster</font></strong> advierte que, en <strong><font color="dodgerblue">Windows</font></strong>, los registros de cómputo pueden quedar vacíos en la interfaz. La solución es fijar la variable de entorno `PYTHONLEGACYWINDOWSSTDIO` en `1` antes de levantar la instancia, por ejemplo con `$Env:PYTHONLEGACYWINDOWSSTDIO = 1` en <strong><font color="dodgerblue">PowerShell</font></strong>. El registro de eventos no tiene este problema.
+:::
+
+### El registro de eventos
+
+El registro de eventos vive en la instancia, así que podemos leerlo desde el notebook. Abramos la instancia del proyecto desde la raíz del proyecto, porque su `dagster.yaml` usa rutas relativas a ella:
+
+```{python}
+# Abrimos la instancia del proyecto, que lee su configuración de DAGSTER_HOME.
+with chdir(project_dir):
+    instance = dg.DagsterInstance.get()
+```
+
+Cada corrida tiene un registro en la instancia, con su job, su estado, sus etiquetas y sus marcas de inicio y término. Listemos las dos corridas que lanzamos al preparar el entorno:
+
+```{python}
+# Leemos los registros de las corridas, de la más antigua a la más reciente.
+run_records = instance.get_run_records()[::-1]
+pd.DataFrame(
+    {
+        "run_id": [record_i.dagster_run.run_id[:8] for record_i in run_records],
+        "job": [record_i.dagster_run.job_name for record_i in run_records],
+        "status": [record_i.dagster_run.status.value for record_i in run_records],
+        "duration_s": [
+            round(record_i.end_time - record_i.start_time, 1) for record_i in run_records
+        ],
+    }
+)
+```
+
+Las dos corridas pertenecen al job implícito `__ASSET_JOB`, que <strong><font color='darkmagenta'>Dagster</font></strong> arma cuando materializamos una selección de assets sin nombrar un job. Para revisar su contenido, escribiremos una función que convierte el registro de eventos de una corrida en una tabla de <strong><font color='darkmagenta'>Pandas</font></strong>, con una fila por entrada. Cada entrada es un objeto `EventLogEntry`: Si es un evento de <strong><font color='darkmagenta'>Dagster</font></strong>, su atributo `dagster_event` tiene el tipo; si es un mensaje de nuestro código, ese atributo es `None` y el texto está en `user_message`. El nivel de severidad es un entero de la librería estándar `logging` (10 para DEBUG, 20 para INFO, 30 para WARNING, 40 para ERROR):
+
+```{python}
+def run_events(instance, run_id):
+    """
+    Convierte el registro de eventos de una corrida en una tabla.
+
+    Parámetros:
+        instance: Instancia de Dagster que guarda la corrida.
+        run_id: Identificador de la corrida.
+
+    Retorna:
+        Una tabla con una fila por entrada y las columnas `time`, `level`, `step`, `event` y
+        `message`. Los mensajes escritos por el código del proyecto tienen `event` igual a
+        `"MENSAJE"`.
+    """
+    entries = instance.all_logs(run_id)
+    return pd.DataFrame(
+        {
+            "time": [pd.Timestamp(entry_i.timestamp, unit="s") for entry_i in entries],
+            "level": [entry_i.level for entry_i in entries],
+            "step": [entry_i.step_key for entry_i in entries],
+            "event": [
+                entry_i.dagster_event.event_type_value
+                if entry_i.is_dagster_event
+                else "MENSAJE"
+                for entry_i in entries
+            ],
+            "message": [entry_i.user_message for entry_i in entries],
+        }
+    )
+```
+
+Apliquémosla a las dos corridas:
+
+```{python}
+# Construimos la tabla de eventos de cada corrida.
+backfill_events = run_events(instance, run_records[0].dagster_run.run_id)
+chain_events = run_events(instance, run_records[1].dagster_run.run_id)
+```
+
+Contemos los tipos de entrada del backfill que resumen su resultado:
+
+```{python}
+# Contamos las entradas del backfill por tipo.
+summary_events = [
+    "RUN_START",
+    "STEP_START",
+    "ASSET_MATERIALIZATION",
+    "ASSET_CHECK_EVALUATION",
+    "STEP_SUCCESS",
+    "MENSAJE",
+    "RUN_SUCCESS",
+]
+print(
+    backfill_events["event"]
+    .replace({"PIPELINE_START": "RUN_START", "PIPELINE_SUCCESS": "RUN_SUCCESS"})
+    .value_counts()
+    .reindex(summary_events, fill_value=0)
+    .to_string()
+)
+```
+
+Todo está ahí: Las 1886 materializaciones de las dos particiones de cada uno de los 943 días, las evaluaciones de los chequeos de rango del componente, el inicio y el éxito de cada paso. (Los tipos `PIPELINE_START` y `PIPELINE_SUCCESS` son los nombres internos y antiguos de `RUN_START` y `RUN_SUCCESS`; los renombramos para leerlos mejor.) La consola no los mostró por una razón de niveles: <strong><font color='darkmagenta'>Dagster</font></strong> escribe sus eventos con nivel DEBUG, y el `dagster.yaml` de esta clase fija en INFO el nivel mínimo de los loggers que administra, como veremos enseguida. **El nivel decide qué se imprime, no qué se guarda**: Los eventos de <strong><font color='darkmagenta'>Dagster</font></strong> quedan siempre en la instancia, y la consola muestra sólo lo que merece la atención de una persona.
+
+### Mensajes propios con `context.log`
+
+Los eventos de <strong><font color='darkmagenta'>Dagster</font></strong> cuentan qué hizo el orquestador, pero no qué encontró nuestro código. Para eso está `context.log`, un logger que todo asset y toda op reciben en su contexto y que escribe directamente en el registro de eventos, asociado a la corrida y al paso. Tiene los cinco métodos de la librería estándar, de menor a mayor severidad: `debug()`, `info()`, `warning()`, `error()` y `critical()`.
+
+Elegir el nivel es una decisión de operación, no de programación. En nuestro proyecto, `grinding_blocks` ahora avisa de los días sin ningún bloque con el molino en operación. No es un error, porque una detención del molino es una situación normal de planta y el asset entrega una tabla vacía sin fallar; pero quien opera el proyecto debe saber que esos días no tendrán estimación del sensor. Por eso es una advertencia:
+
+```python
+# Avisamos de los días sin ningún bloque con el molino en operación: No son un error,
+# pero quien opere el proyecto debe saber que esos días no tendrán estimación.
+empty_days = [key_i for key_i, blocks_i in values.items() if blocks_i.empty]
+for key_i in empty_days:
+    context.log.warning(f"El día {key_i} no tiene bloques con el molino en operación.")
+```
+
+Como regla práctica, INFO sirve para lo que confirma que el proceso hizo lo esperado (cuántos ensayos se leyeron, qué regularización eligió el modelo), WARNING para lo que es válido pero merece revisión (un día sin operación, particiones faltantes), y ERROR para lo que impide cumplir el objetivo del paso. Veamos los mensajes que dejó el backfill:
+
+```{python}
+# Seleccionamos los mensajes del código del proyecto en el backfill.
+backfill_messages = backfill_events.query("event == 'MENSAJE'")[["level", "step", "message"]]
+print(f"Mensajes: {len(backfill_messages)}")
+backfill_messages.head()
+```
+
+El backfill dejó 25 advertencias, una por cada día sin bloques con el molino en operación. Para revisarlas como un problema de planta, y no como una lista de textos, extraigamos la fecha de cada mensaje y agrupémoslas por mes:
+
+```{python}
+# Extraemos la fecha de cada advertencia y contamos los días por mes.
+stopped_days = pd.to_datetime(
+    backfill_messages["message"].str.extract(r"(\d{4}-\d{2}-\d{2})")[0]
+)
+print(stopped_days.dt.strftime("%Y-%m").value_counts().sort_index().to_string())
+```
+
+Los días sin operación no están repartidos al azar: Se agrupan en tramos de varios días seguidos, en abril y octubre de cada año, con la forma de las detenciones programadas del circuito para mantención mayor. Ese patrón no aparece en ningún archivo de configuración del proyecto, y el registro lo hizo visible sin que tuviéramos que buscarlo. Un mensaje bien elegido convierte el registro en una fuente de información operacional, no sólo en una herramienta para cuando algo falla.
+
+::: {.callout-note}
+## Registrar desde funciones que no reciben el contexto
+
+`context.log` sólo existe dentro de un asset o de una op. Si el mensaje nace en una función auxiliar a la que no queremos pasarle el contexto, <strong><font color='darkmagenta'>Dagster</font></strong> ofrece `dg.get_dagster_logger()`, que retorna un logger conectado al registro de eventos de la corrida en curso:
+
+```python
+def check_feed_rate(feed_tph):
+    """Avisa si la alimentación media supera la capacidad nominal del molino."""
+    logger = dg.get_dagster_logger()
+    if feed_tph.mean() > 2800:
+        logger.warning("La alimentación media supera 2800 t/h.")
+```
+
+La desventaja es que la función queda atada a <strong><font color='darkmagenta'>Dagster</font></strong>. La alternativa que usamos en el proyecto, y que veremos ahora, no tiene ese costo.
+:::
+
+### Loggers de Python que no conocen a <font color='darkmagenta'>Dagster</font>
+
+El módulo `soft_sensor.py` reúne la lógica del sensor y, a propósito, no importa <strong><font color='darkmagenta'>Dagster</font></strong>: Así se puede probar y reutilizar en cualquier otro contexto, por ejemplo en un notebook de análisis o en otro orquestador. Aun así, es el lugar natural para registrar dos decisiones importantes: Cuántos ensayos descarta la limpieza de la etiqueta y qué regularización elige la validación cruzada al ajustar la red elástica. Lo hace con un logger estándar de Python, creado con el nombre del módulo:
+
+```python
+# Logger del módulo. Dagster lo captura si figura en `python_logs` de `dagster.yaml`.
+logger = logging.getLogger("p80_soft_sensor")
+```
+
+Y, al final de `fit_model()`, registra la regularización elegida:
+
+```python
+# Registramos la regularización que eligió la validación cruzada.
+regressor = model[-1]
+logger.info(
+    "Red elástica ajustada con %d días: alpha = %.4f, l1_ratio = %.2f.",
+    len(table),
+    regressor.alpha_,
+    regressor.l1_ratio_,
+)
+```
+
+Por defecto, <strong><font color='darkmagenta'>Dagster</font></strong> ignora los mensajes de un logger como éste: No llegan ni al registro de eventos ni a la interfaz. Para capturarlos, hay que declararlo en la sección `python_logs` del archivo `dagster.yaml` de la instancia:
+
+```yaml
+python_logs:
+  # Capturamos el logger estándar del módulo del sensor, que no depende de Dagster.
+  managed_python_loggers:
+    - p80_soft_sensor
+  # Nivel mínimo de los loggers que administra Dagster, incluido context.log.
+  python_log_level: INFO
+```
+
+La lista `managed_python_loggers` enumera los loggers que <strong><font color='darkmagenta'>Dagster</font></strong> debe tratar como si fueran `context.log`: Sus mensajes quedan en el registro de eventos, asociados a la corrida y al paso en que se emitieron. `python_log_level` fija el nivel mínimo de todos los loggers administrados, y es el responsable de que la consola ya no muestre los eventos de nivel DEBUG. Veamos los mensajes de la corrida de la cadena del modelo:
+
+```{python}
+# Seleccionamos los mensajes del código del proyecto en la cadena del modelo.
+pd.set_option("display.max_colwidth", 90)
+chain_events.query("event == 'MENSAJE'")[["level", "step", "message"]]
+```
+
+Hay cuatro mensajes, de tres fuentes distintas. El de `p80_lab_assays` viene de `context.log`, igual que en el backfill. El de `training_days`, con nivel 30, viene del administrador de I/O de la clase anterior, que avisa cuando un asset pide particiones que aún no se han materializado; las 72 que faltan son los días del 1 de agosto al 11 de octubre de 2018, que todavía no cargamos. Y los mensajes de `p80_labels` y `p80_model` vienen del logger `p80_soft_sensor`, emitidos desde funciones que no saben que se ejecutan dentro de <strong><font color='darkmagenta'>Dagster</font></strong>. El registro los atribuye al paso correcto de todas formas.
+
+El contenido también informa. La limpieza descartó 41 de los 896 ensayos: Uno por estar fuera del rango físico (el error de digitación de 25973 µm que encontramos en la primera clase) y 40 por el artefacto recurrente de los días 11 y 16 de cada mes. Y la validación cruzada eligió `l1_ratio = 1.00`, es decir, la penalización pura en norma $L^{1}$ del lasso, que anula los coeficientes de las variables menos útiles. Ninguna de las dos cosas era visible en la clase anterior sin abrir el código o los metadatos.
+
+### Un archivo para el equipo de operación
+
+El registro de eventos es la fuente completa, pero no todos los que deben enterarse de un problema van a abrir la interfaz de <strong><font color='darkmagenta'>Dagster</font></strong>. Una práctica común en planta es dejar un archivo de texto con las advertencias y los errores, que otro sistema puede vigilar, enviar por correo o mostrar en una pantalla de la sala de control. La clave `dagster_handler_config` de `python_logs` agrega **manejadores** (en inglés, *handlers*) a todos los loggers administrados. Un manejador es el objeto de la librería `logging` que decide adónde va cada mensaje: A la consola, a un archivo, a un servicio externo. La configuración sigue el mismo formato de diccionario que la función `logging.config.dictConfig()` de la librería estándar:
+
+```yaml
+  dagster_handler_config:
+    handlers:
+      plant_file:
+        class: logging.FileHandler
+        filename: dagster_home/p80_soft_sensor.log
+        encoding: utf-8
+        level: WARNING
+        formatter: plant
+    formatters:
+      plant:
+        format: "%(asctime)s %(levelname)s %(name)s - %(message)s"
+```
+
+El manejador `plant_file` escribe en el archivo `dagster_home/p80_soft_sensor.log`, sólo desde el nivel WARNING y con un formato de una línea por mensaje. El argumento `encoding` no aparece en el ejemplo de la documentación, pero es necesario en <strong><font color="dodgerblue">Windows</font></strong>: Sin él, el archivo se escribe con la codificación local del sistema y los acentos de nuestros mensajes quedan ilegibles. Leamos el archivo:
+
+```{python}
+# Leemos el archivo de advertencias y mostramos sus primeras líneas, sin el identificador
+# de la corrida.
+log_lines = (
+    (dagster_home / "p80_soft_sensor.log").read_text(encoding="utf-8").splitlines()
+)
+print(f"Líneas: {len(log_lines)}\n")
+for line_i in log_lines[:3]:
+    print(re.sub(r" - [0-9a-f-]{36}", "", line_i))
+```
+
+Las 26 líneas son las 25 advertencias del backfill y la de las particiones faltantes, sin ninguno de los mensajes de nivel INFO. Cada línea dice cuándo, con qué severidad, en qué job y en qué paso. Es un formato pobre comparado con el registro de eventos, pero es texto plano, y cualquier herramienta lo puede leer.
+
+::: {.callout-tip}
+## Un archivo que crece para siempre
+
+`FileHandler` agrega líneas al final del archivo en cada corrida y nunca lo recorta. En una operación de años conviene `logging.handlers.RotatingFileHandler`, que corta el archivo al llegar a un tamaño (`maxBytes`) y conserva un número fijo de copias anteriores (`backupCount`), o `TimedRotatingFileHandler`, que lo corta cada día o cada semana. Se configuran en el mismo bloque, cambiando `class` y agregando esos argumentos.
+:::
+
+### Filtrar lo que se ve sin perder lo que se guarda
+
+La configuración de `python_logs` es de la instancia: Vale para todas las corridas. A veces conviene ajustar sólo una. El logger de consola de cada corrida acepta su propio nivel en la configuración de la corrida, la misma que conocimos en la clase anterior para los assets y las ops:
+
+```yaml
+loggers:
+  console:
+    config:
+      log_level: WARNING
+```
+
+Con esta configuración, por ejemplo en el *launchpad* de la interfaz o con el argumento `--config-json` de `dg launch`, la consola de esa corrida muestra sólo advertencias y errores. El registro de eventos no cambia. La documentación muestra además cómo reemplazar el logger de consola por otro, con el decorador `@dg.logger` o con el logger incorporado `dg.json_console_logger`, que escribe cada mensaje como un objeto JSON. Eso es útil cuando la consola de los procesos termina en un sistema que agrega registros de muchas aplicaciones, porque un JSON se puede indexar por corrida, paso o nivel sin interpretar texto. Hay una limitación que conviene conocer: Un logger propio se declara job por job, no para todos los jobs de un proyecto a la vez.
+
+::: {.callout-warning}
+## ¿Qué registraríamos al procesar 24000 horas de operación?
+
+Supongamos que incorporamos un `context.log.info()` al interior del ciclo que recorre las 24000 horas de un *backfill*. Al abrir la corrida tendríamos que buscar, entre 24000 mensajes, los correspondientes a las horas en que se detuvo el molino. ¿Y si en lugar de registrar cada hora contásemos cuántas horas operamos por día y dejásemos identificados los días sin operación?
+
+El registro de eventos se almacena en una base de datos que la interfaz consulta al abrir la corrida. Podemos dejar en el registro un resumen por paso e incorporar el número de horas y de bloques válidos a los metadatos de la materialización. Si nos interesa saber exactamente qué horas excluimos, nos conviene conservar la tabla con sus respectivos indicadores y consultarla para la fecha que nos llamó la atención.
+:::
+
+## Depuración
+
+Depurar es encontrar la causa de un comportamiento incorrecto. En un proyecto orquestado, la dificultad no suele estar en el error mismo, sino en que ocurrió en otro proceso, a otra hora y con otra configuración que la que tenemos frente a nosotros. Por eso la depuración en <strong><font color='darkmagenta'>Dagster</font></strong> tiene tres pasos: Leer la falla tal como quedó registrada, reproducirla en un entorno donde podamos inspeccionarla y, una vez corregida, volver a ejecutar sólo lo que falló.
+
+### Leer una falla
+
+Simulemos una falla típica de puesta en marcha. El proyecto se instala en un servidor nuevo, y quien configura las variables de entorno escribe `planta.sqlite` en vez de `plant.sqlite`. El código es el mismo que funciona en el computador del desarrollador; lo único distinto es una ruta. Para reproducirlo sin ensuciar la instancia del proyecto, materializamos el asset en este mismo proceso con `dg.materialize()`, sobre una **instancia efímera**: Una instancia que vive en memoria y desaparece al terminar el notebook. Importemos lo necesario desde el proyecto. Si el notebook ya había importado el paquete desde otra carpeta (por ejemplo, en una ejecución anterior que creó otra carpeta temporal), Python reutilizaría esa versión, así que primero la sacamos de la caché de módulos `sys.modules`:
+
+```{python}
+import sqlite3
+
+# Hacemos importable el paquete del proyecto, olvidando cualquier versión del paquete
+# que este mismo proceso haya importado antes desde otra carpeta.
+for module_i in [name_i for name_i in sys.modules if name_i.startswith("p80_soft_sensor")]:
+    del sys.modules[module_i]
+sys.path.insert(0, str(project_dir / "src"))
+
+from p80_soft_sensor.defs.ingestion import grinding_hourly
+from p80_soft_sensor.defs.resources import HistorianResource
+```
+
+En la carpeta del historizador tenemos un archivo llamado `plant.sqlite`. Escribiremos deliberadamente `planta.sqlite` al instanciar el recurso. Nos interesa hacer dos cosas con esta falla. Primero recuperaremos el evento del paso que intentó leer el archivo. Luego llamaremos al recurso directamente y capturaremos la excepción de SQLite.
+
+Para el primer ejercicio utilizaremos `dg.materialize()` con `raise_on_error=False`. De esta forma podemos inspeccionar el resultado de la corrida fallida. Conservaremos el registro de eventos y fijaremos en CRITICAL el nivel de los mensajes que se imprimen en la consola. Comprobemos que efectivamente falló el paso que estamos estudiando.
+
+```{python}
+# Materializamos un día con la ruta mal escrita, sin detener el notebook si falla.
+with chdir(project_dir):
+    failed_result = dg.materialize(
+        [grinding_hourly],
+        partition_key="2018-07-31",
+        resources={
+            "historian": HistorianResource(db_path="data/historian/planta.sqlite"),
+        },
+        instance=dg.DagsterInstance.ephemeral(),
+        raise_on_error=False,
+        run_config={"loggers": {"console": {"config": {"log_level": "CRITICAL"}}}},
+    )
+
+print(f"Corrida exitosa: {failed_result.success}")
+assert not failed_result.success
+assert [event.step_key for event in failed_result.get_step_failure_events()] == ["grinding_hourly"]
+```
+
+La corrida falló. El resultado guarda los eventos de falla de cada paso; el que nos interesa es el primero:
+
+```{python}
+# Leemos el primer evento de falla de la corrida.
+failure_event = failed_result.get_step_failure_events()[0]
+print(f"Paso: {failure_event.step_key}")
+```
+
+El evento contiene la excepción, convertida en un objeto `SerializableErrorInfo`. Es serializable porque tiene que viajar desde el proceso del paso hasta la base de datos de la instancia; por eso no es la excepción original de Python, sino un registro de su clase (`cls_name`), su mensaje (`message`), su traza (`stack`) y su causa (`cause`), que a su vez es otro registro del mismo tipo. Escribamos una función que recorra esa cadena de causas:
+
+```{python}
+def print_error_chain(error):
+    """
+    Imprime una excepción registrada por Dagster y, debajo, cada una de sus causas.
+
+    Parámetros:
+        error: Objeto `SerializableErrorInfo` de un evento de falla.
+    """
+    depth = 0
+    while error is not None:
+        # La última línea del mensaje ya incluye el nombre completo de la excepción.
+        print("  " * depth + error.message.strip().splitlines()[-1])
+        error = error.cause
+        depth += 1
+```
+
+Apliquémosla al error del evento:
+
+```{python}
+print_error_chain(failure_event.event_specific_data.error)
+```
+
+La primera línea es el envoltorio de <strong><font color='darkmagenta'>Dagster</font></strong>: `DagsterExecutionStepExecutionError` dice que el código del asset lanzó una excepción, y lo nombra como una op, que es como <strong><font color='darkmagenta'>Dagster</font></strong> llama internamente al cómputo de cada paso, sea de un asset o de una op. La causa real está un nivel más abajo: <strong><font color="dodgerblue">SQLite</font></strong> no pudo abrir el archivo de la base de datos. **Leer una falla es casi siempre bajar por la cadena hasta la última causa**, y en la interfaz web se hace lo mismo: Al pinchar el evento `STEP_FAILURE` de una corrida, la traza muestra primero el envoltorio y después cada causa, bajo el texto “The above exception was caused by the following exception”.
+
+Este mensaje es claro gracias a un cambio pequeño que incorporamos en el recurso del historizador. En la clase anterior, el recurso abría la base con `sqlite3.connect(self.db_path)`. Ese llamado tiene un comportamiento traicionero: Si el archivo no existe, <strong><font color="dodgerblue">SQLite</font></strong> crea uno nuevo y vacío, y la falla aparece recién en la consulta, con el mensaje “no such table: grinding_hourly”, que hace pensar en una base corrupta y no en una ruta mal escrita. Además, deja un archivo vacío en el servidor que confunde la siguiente revisión. Ahora el recurso abre la base en **modo de sólo lectura**, con una URI de <strong><font color="dodgerblue">SQLite</font></strong>:
+
+```python
+# Abrimos la base en modo de sólo lectura: El proyecto nunca escribe en el
+# historizador, y una ruta equivocada produce un error en vez de una base vacía.
+uri = f"{Path(self.db_path).resolve().as_uri()}?mode=ro"
+with closing(sqlite3.connect(uri, uri=True)) as connection:
+```
+
+El cambio corrige dos cosas a la vez. Una ruta equivocada produce un error inmediato y explícito, sin crear archivos. Y el proyecto queda incapacitado para escribir en el historizador, que es exactamente el permiso que debería tener sobre un sistema de planta que no le pertenece. Muchas fallas difíciles de depurar se evitan así: Haciendo que el código falle pronto y cerca de la causa, en vez de tarde y lejos de ella.
+
+### Reproducir la falla fuera del orquestador
+
+El evento de falla nos dio la causa, pero en un caso menos evidente necesitaríamos inspeccionar el estado del programa en el momento del error. Para eso conviene reducir el problema a la pieza más pequeña que lo reproduce. Un recurso es una clase de Python como cualquier otra, así que podemos llamarlo directamente, sin <strong><font color='darkmagenta'>Dagster</font></strong> de por medio. Repitamos la lectura con la ruta mal escrita, capturando sólo la excepción esperada:
+
+```{python}
+# Llamamos al recurso directamente con la ruta mal escrita.
+with chdir(project_dir):
+    try:
+        HistorianResource(db_path="data/historian/planta.sqlite").read_window(
+            pd.Timestamp("2018-07-31"),
+            pd.Timestamp("2018-08-01"),
+        )
+    except sqlite3.OperationalError as error:
+        if "unable to open database file" not in str(error):
+            raise
+        print(f"{type(error).__name__}: {error}")
+    else:
+        raise AssertionError("Se pudo abrir la base de datos que supusimos inexistente.")
+```
+
+Y con la ruta correcta:
+
+```{python}
+# Llamamos al recurso con la ruta correcta y contamos las horas leídas.
+with chdir(project_dir):
+    one_day = HistorianResource(db_path=os.environ["P80_HISTORIAN_DB"]).read_window(
+        pd.Timestamp("2018-07-31"),
+        pd.Timestamp("2018-08-01"),
+    )
+print(f"Horas leídas: {len(one_day)}")
+```
+
+La misma excepción, en dos líneas y sin orquestador, y la lectura correcta con las 24 horas del día. Con esta reducción, la depuración ya no es un problema de <strong><font color='darkmagenta'>Dagster</font></strong>, sino uno de Python, y se resuelve con las herramientas de siempre. Es la misma separación que defendimos desde la primera clase: Si la lógica vive en funciones y clases que reciben sus dependencias como argumentos, cada pieza se puede ejecutar sola.
+
+### Detener un asset a mitad de camino
+
+A veces el error no es una excepción, sino un resultado equivocado: Un asset que entrega menos filas de las esperadas, o un valor que no cuadra. Entonces necesitamos detener la ejecución en un punto y mirar las variables. La herramienta clásica de Python para eso es `pdb`, el depurador de la librería estándar, y <strong><font color='darkmagenta'>Dagster</font></strong> la expone en el contexto de cada asset:
+
+```python
+@dg.asset(...)
+def grinding_blocks(context, config, grinding_hourly):
+    for key_i, hourly_i in grinding_hourly.items():
+        features_i = soft_sensor.hourly_features(hourly_i, config.running_min_tph)
+        # Detenemos la ejecución para inspeccionar las variables del día.
+        context.pdb.set_trace()
+        ...
+```
+
+Al materializar el asset desde la interfaz que levanta `dg dev`, la corrida queda en estado *Materializing* y el depurador toma el control de la terminal donde corre `dg dev`. Allí se pueden escribir los comandos de `pdb`: El nombre de una variable para ver su valor, `n` (*next*) para avanzar una línea, `s` (*step*) para entrar en una función y `c` (*continue*) para seguir hasta el final. `context.pdb` existe porque el `pdb` de siempre no funciona dentro de un paso: El ejecutor por defecto corre cada paso en un subproceso que no está conectado a la terminal, y `context.pdb` se encarga de conectarlo.
+
+Por la misma razón, el depurador de un editor como <strong><font color="dodgerblue">Visual Studio Code</font></strong> no se detiene en los puntos de quiebre de un asset materializado desde la interfaz: El paso corre en otro proceso. La alternativa más cómoda es la que usamos en la sección anterior: Materializar el asset con `dg.materialize()` desde un pequeño script, que corre todo en un solo proceso, y ejecutar ese script con el depurador del editor. Así funcionan los puntos de quiebre, la inspección de variables y la ejecución paso a paso, sin tocar el código del asset.
+
+::: {.callout-warning}
+## Un punto de quiebre olvidado
+
+Un `context.pdb.set_trace()` que llega a producción deja la corrida esperando para siempre una orden que nadie va a escribir, y en un pool con límite de concurrencia bloquea además a las corridas que esperan su turno. Antes de subir un cambio conviene buscarlo en el código. La regla `T100` de <strong><font color='darkmagenta'>Ruff</font></strong> marca los puntos de quiebre de la librería estándar, como `breakpoint()` o `pdb.set_trace()`, pero no reconoce el de <strong><font color='darkmagenta'>Dagster</font></strong>, así que una búsqueda de `pdb.set_trace` en la revisión del código sigue siendo necesaria.
+:::
+
+### Volver a ejecutar desde la falla
+
+Corregida la causa, no hace falta repetir toda la corrida. La página de una corrida fallida tiene un botón *Re-execute* con tres opciones: Volver a ejecutar todos los pasos, sólo los pasos seleccionados, o desde la falla (*From failure*), que repite los pasos que fallaron y los que dependían de ellos, y reutiliza las salidas de los pasos que terminaron bien. Esto último funciona porque el administrador de I/O guardó esas salidas: Una corrida nueva puede leerlas en vez de recalcularlas.
+
+En un backfill particionado la interfaz agrega una opción más: Volver a lanzar sólo las particiones que fallaron. Aquí la política de backfill tiene consecuencias. Con una corrida por partición, una falla afecta a un solo día, y sólo ese día se vuelve a lanzar. Con la política de una sola corrida, que usamos en el proyecto, una falla deja sin materializar todo el rango, y lo que se vuelve a lanzar es el rango completo. Es la contracara de la velocidad que ganamos en la clase anterior, y una razón más para que los assets con esa política toleren por diseño los días sin datos.
+
+## Pruebas
+
+Registrar y depurar sirven cuando algo ya salió mal. Probar sirve para que salga mal menos veces. En un proyecto de datos hay dos cosas que pueden fallar, y cada una se prueba con una herramienta distinta. **El código** puede tener un error: Una fórmula equivocada, un caso borde no considerado, una configuración que no se valida. Eso se detecta con **pruebas unitarias**, que se ejecutan antes de desplegar, sobre datos pequeños y conocidos. **Los datos** pueden llegar mal aunque el código sea correcto: Un sensor congelado, un ensayo duplicado, un archivo con otro formato. Eso se detecta con **chequeos de assets**, que se ejecutan en cada corrida, sobre los datos reales. Entre ambos, en el borde por donde entran los datos externos, se ubica el **contrato de datos**: Un acuerdo explícito sobre qué forma deben tener esos datos. La @fig-capas-de-defensa muestra dónde actúa cada herramienta:
+
+```{mermaid}
+%%| label: fig-capas-de-defensa
+%%| fig-cap: "Las capas de defensa de un proyecto orquestado. Las pruebas unitarias revisan el código antes de desplegarlo; el contrato de datos revisa la forma de lo que entrega cada fuente externa; los chequeos de assets revisan el contenido de cada asset después de materializarlo. Todas dejan constancia en el registro de eventos. Los colores indican la función de cada elemento: fuentes y registro en azul, piezas del proyecto en gris, controles en rojo y resultado en verde."
+flowchart TB
+    SRC[("Historizador y<br/>laboratorio")] --> CT{{"Contrato<br/>de datos"}}
+    CODE["Código del<br/>proyecto"] --> UT{{"Pruebas<br/>unitarias"}}
+    CT -->|"cumple"| AS["Assets del<br/>proyecto"]
+    UT -->|"aprueban"| AS
+    AS --> CK{{"Chequeos<br/>de assets"}}
+    CK -->|"aprueban"| OUT["Estimación<br/>del P80"]
+    CT -.-> LOG[("Registro de<br/>eventos")]
+    CK -.-> LOG
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class SRC,LOG data
+    class CODE,AS step
+    class CT,UT,CK central
+    class OUT result
+```
+
+La guía de pruebas de <strong><font color='darkmagenta'>Dagster</font></strong> cubre las tres capas. Empecemos por las pruebas unitarias, que en la [tercera clase de <strong><font color='darkmagenta'>Kedro</font></strong>](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/desarrollo-herramientas-avanzadas-y-despliegue/) ya escribimos con <strong><font color='darkmagenta'>pytest</font></strong> para las funciones de un pipeline. La idea aquí es la misma; lo nuevo es cómo se prueban las piezas propias de <strong><font color='darkmagenta'>Dagster</font></strong>: Assets, ops, configuraciones y jobs.
+
+### Probar assets como funciones
+
+Un asset decorado con `@dg.asset` sigue siendo una función de Python, y se puede llamar como tal. Al llamarlo directamente, **se ejecuta sólo su cuerpo**: No hay corrida, ni instancia, ni administrador de I/O. Los assets de los que depende se pasan como argumentos, igual que la configuración y los recursos. Si el asset usa su contexto, se le entrega uno de prueba construido con `dg.build_asset_context()`, que acepta, por ejemplo, la clave de partición. Probemos `grinding_blocks` con dos días reales del historizador: El 31 de julio de 2018, un día normal de operación, y el 9 de abril de 2018, uno de los días de la detención de abril. Leamos primero las señales de ambos días con el recurso:
+
+```{python}
+from p80_soft_sensor.defs.processing import ProcessingConfig, grinding_blocks
+
+# Leemos las señales horarias de dos días desde el historizador.
+with chdir(project_dir):
+    historian = HistorianResource(db_path=os.environ["P80_HISTORIAN_DB"])
+    two_days = {
+        day_i: historian.read_window(
+            pd.Timestamp(day_i),
+            pd.Timestamp(day_i) + pd.Timedelta(days=1),
+        )
+        for day_i in ["2018-04-09", "2018-07-31"]
+    }
+```
+
+Llamemos al asset como una función, con un contexto de prueba y la configuración por defecto:
+
+```{python}
+# Llamamos al asset directamente, sin corrida ni instancia.
+blocks_by_day = grinding_blocks(
+    dg.build_asset_context(),
+    ProcessingConfig(),
+    grinding_hourly=two_days,
+)
+print({day_i: len(blocks_i) for day_i, blocks_i in blocks_by_day.items()})
+```
+
+El 31 de julio produjo los 12 bloques de dos horas de un día completo, y el 9 de abril, una tabla vacía. Notemos que la advertencia de `context.log` se imprimió igual: Un contexto de prueba trae su propio logger, que escribe en la consola. Así se puede probar también que un asset avise lo que debe avisar. En el archivo `tests/test_assets.py`, la misma idea se escribe como una prueba con datos sintéticos, que no necesita el historizador:
+
+```python
+def test_grinding_blocks_tolerates_a_stopped_day():
+    """Un día con el molino detenido produce una tabla vacía, no una excepción."""
+    hourly = {
+        DAY: make_hourly(DAY),
+        "2018-08-01": make_hourly("2018-08-01", feed_tph=0.0),
+    }
+    context = dg.build_asset_context()
+    values = grinding_blocks(context, ProcessingConfig(), grinding_hourly=hourly)
+    assert len(values[DAY]) == BLOCKS_PER_DAY
+    assert values["2018-08-01"].empty
+```
+
+La prueba fija el comportamiento que discutimos en la clase anterior: Con la política de backfill de una sola corrida, un día sin operación no puede hacer fallar el asset, porque arrastraría consigo todo el rango. Si alguien cambia mañana `block_means()` y un día vacío empieza a lanzar una excepción, esta prueba fallará antes de que el cambio llegue al servidor.
+
+Para probar un asset que usa un recurso, hay que entregarle un recurso de prueba que no dependa del sistema externo. La documentación de <strong><font color='darkmagenta'>Dagster</font></strong> muestra cómo hacerlo con un objeto `mock.Mock()` de la librería estándar `unittest`, que imita cualquier clase. Intentémoslo con `grinding_hourly`:
+
+```{python}
+from unittest import mock
+
+# Intentamos entregar al asset un recurso de imitación, como en la documentación.
+try:
+    grinding_hourly(
+        dg.build_asset_context(partition_key="2018-07-31"),
+        historian=mock.Mock(spec=HistorianResource),
+    )
+except dg.DagsterInvalidDefinitionError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+En la versión 1.13, <strong><font color='darkmagenta'>Dagster</font></strong> revisa que el recurso entregado sea de la clase que declara el asset, y un objeto `Mock` no lo es. La alternativa, que usamos en `tests/test_assets.py`, es una **subclase de prueba**: Hereda de `HistorianResource`, así que pasa la revisión de tipo, y reemplaza `read_window()` por una versión que fabrica señales constantes en vez de leer una base de datos:
+
+```python
+class FakeHistorianResource(HistorianResource):
+    """Historizador de prueba: Entrega señales constantes, sin leer ninguna base de datos."""
+
+    db_path: str = "sin base de datos"
+
+    def read_window(self, start: datetime, end: datetime) -> pd.DataFrame:
+        days = pd.date_range(start, end, freq="D", inclusive="left")
+        return pd.concat([make_hourly(f"{day_i:%Y-%m-%d}") for day_i in days])
+```
+
+Con ella, la prueba de `grinding_hourly` revisa que el asset traduzca su partición en la ventana correcta: Las 24 horas del día, de 00:00 a 23:00, y nada del día siguiente. Es la conversión de fronteras con zona horaria que discutimos en la clase anterior, y que es fácil de romper sin notarlo.
+
+### Probar ops
+
+Las ops se prueban igual que los assets, con `dg.build_op_context()` en lugar de `dg.build_asset_context()`. Nuestro proyecto tiene dos, las del job que escribe la ficha del modelo. La primera, `read_model_metadata`, lee la última materialización de `p80_model` y de `model_evaluation` desde la instancia, así que su contexto de prueba debe incluir una. Podemos entregarle la instancia real del proyecto:
+
+```{python}
+from p80_soft_sensor.defs.reporting import read_model_metadata
+
+# Ejecutamos la op con un contexto de prueba conectado a la instancia del proyecto.
+read_model_metadata(dg.build_op_context(instance=instance))
+```
+
+La op leyó los metadatos que dejó la corrida de la cadena del modelo: Los 597 días de entrenamiento, los coeficientes estandarizados y el error del periodo de prueba. Los coeficientes muestran el efecto del lasso que vimos en el registro: Dos variables quedaron en cero (la presión de los hidrociclones y el índice de trabajo de Bond del mineral), y la alimentación domina el modelo. En `tests/test_assets.py`, la misma op se prueba con una **instancia efímera** en la que registramos una materialización a mano, con `instance.report_runless_asset_event()`. Así la prueba no depende de ninguna corrida anterior.
+
+### Probar la configuración
+
+La configuración de un asset es una clase que hereda de `dg.Config`, y `dg.Config` es, por dentro, un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong>: Una clase que valida los tipos de sus campos al construirse. Eso significa que una configuración inválida falla antes de que se ejecute ningún asset. Probémoslo con un error típico de quien escribe la configuración a mano en el *launchpad*:
+
+```{python}
+import pydantic
+
+# Construimos una configuración con un valor de tipo equivocado.
+try:
+    ProcessingConfig(block_h="dos")
+except pydantic.ValidationError as error:
+    print(f"{type(error).__name__}: {str(error).splitlines()[0]}")
+    print(str(error).splitlines()[2].strip())
+```
+
+El mensaje nombra la clase, el campo y el problema: `block_h` debía ser un entero y recibió un texto que no se puede convertir. Volveremos a <strong><font color='darkmagenta'>Pydantic</font></strong> en el próximo módulo, porque es la herramienta natural para validar datos en el borde.
+
+Además de cada clase de configuración, se puede validar la configuración completa de una corrida contra un job, sin ejecutarlo, con `dg.validate_run_config()`. Probémoslo con el job de la ficha del modelo, primero con una configuración correcta y después con un nombre de campo mal escrito:
+
+```{python}
+from p80_soft_sensor.defs.reporting import model_card_job
+
+# Validamos una configuración correcta del job de la ficha.
+run_config = {"ops": {"write_model_card": {"config": {"report_dir": "data/reports"}}}}
+print(f"Configuración válida: {bool(dg.validate_run_config(model_card_job, run_config))}")
+
+# Validamos la misma configuración con un campo mal escrito.
+run_config["ops"]["write_model_card"]["config"] = {"report_folder": "data/reports"}
+try:
+    dg.validate_run_config(model_card_job, run_config)
+except dg.DagsterInvalidConfigError as error:
+    print(f"{type(error).__name__}: {str(error).splitlines()[1].strip()}")
+```
+
+La función retorna la configuración completa, con los valores por defecto incorporados, cuando es válida, y lanza `DagsterInvalidConfigError` cuando no lo es. En el proyecto, la prueba `test_model_card_job_config_is_valid()` fija ambos comportamientos. Es especialmente útil cuando la configuración de una corrida se genera con código, por ejemplo desde una programación, porque un error ahí no se ve hasta que la programación se dispara.
+
+::: {.callout-note}
+## Configuraciones que dependen de la partición
+
+La guía de pruebas dedica una sección a las **configuraciones particionadas**, que se usan con jobs de ops: Una función decorada con `@dg.daily_partitioned_config` que recibe el inicio y el término de la ventana de cada partición y retorna la configuración de la corrida correspondiente. Se prueban llamando a esa función directamente, o con `get_run_config_for_partition_key()`, y validando el resultado con `dg.validate_run_config()`. Nuestro proyecto no las necesita, porque sus assets particionados leen la ventana desde el contexto.
+:::
+
+### Probar jobs particionados
+
+Las pruebas anteriores llaman a una pieza a la vez. Para probar que varias piezas funcionan juntas, se ejecuta un job completo en el mismo proceso con `execute_in_process()`, que acepta una clave de partición. Armemos unas definiciones mínimas con los dos assets del job de ingesta diaria, el historizador real y un administrador de I/O que escribe en una carpeta temporal, para no tocar el almacenamiento del proyecto:
+
+```{python}
+from p80_soft_sensor.defs.jobs import daily_ingest_job
+from p80_soft_sensor.defs.resources import PartitionedPickleIOManager
+
+# Definimos un proyecto mínimo con el job diario y un almacenamiento temporal.
+test_storage = WORK_DIR / "test_storage"
+test_defs = dg.Definitions(
+    assets=[grinding_hourly, grinding_blocks],
+    jobs=[daily_ingest_job],
+    resources={
+        "historian": historian,
+        "io_manager": PartitionedPickleIOManager(base_dir=str(test_storage)),
+    },
+)
+```
+
+Ejecutemos el job para la partición del 31 de julio de 2018:
+
+```{python}
+# Ejecutamos el job diario para una partición, en este mismo proceso.
+with chdir(project_dir):
+    job_result = test_defs.resolve_job_def("daily_ingest_job").execute_in_process(
+        partition_key="2018-07-31",
+        instance=dg.DagsterInstance.ephemeral(),
+        run_config={"loggers": {"console": {"config": {"log_level": "CRITICAL"}}}},
+    )
+
+print(f"Corrida exitosa: {job_result.success}")
+print(f"Bloques del día: {len(job_result.output_for_node('grinding_blocks')['2018-07-31'])}")
+print(sorted(path_i.name for path_i in (test_storage / "grinding_blocks").iterdir()))
+```
+
+El job leyó el día desde el historizador, calculó sus 12 bloques y los guardó en un archivo con el nombre de la partición. Dos detalles de esta prueba son importantes. El primero: `daily_ingest_job` declara el ejecutor multiproceso, pero `execute_in_process()` lo ignora y ejecuta todos los pasos en este proceso, que es justamente lo que permite depurarlos. El segundo: Las definiciones de prueba reemplazan los recursos del proyecto sin tocar su código. Es la ventaja de que los assets pidan sus recursos por nombre en vez de crearlos ellos mismos. En `tests/test_assets.py`, la prueba `test_daily_ingest_job_runs_one_partition()` hace lo mismo con el historizador de prueba y la carpeta temporal que entrega <strong><font color='darkmagenta'>pytest</font></strong>.
+
+### Chequeos de assets en detalle
+
+Las pruebas unitarias se ejecutan una vez, antes de desplegar. Los chequeos de assets se ejecutan en cada corrida, y por eso son la herramienta para lo que cambia con los datos. Los conocimos en la primera clase del módulo; ahora veamos sus opciones con más detalle. Un chequeo es una función decorada con `@dg.asset_check` que recibe el valor del asset y retorna un `dg.AssetCheckResult` con cuatro campos principales:
+
+- **`passed`:** Si el chequeo se cumple.
+- **`severity`:** Qué tan grave es que no se cumpla. `dg.AssetCheckSeverity.ERROR`, el valor por defecto, marca el asset como fallido en la interfaz; `dg.AssetCheckSeverity.WARN` lo marca como advertencia.
+- **`metadata`:** Los números que explican el resultado, que quedan guardados junto a la evaluación.
+- **`description`:** Un texto opcional para la interfaz.
+
+El decorador agrega una opción decisiva: `blocking=True`. Un chequeo bloqueante que falla con severidad ERROR **detiene la materialización de todo lo que está aguas abajo** del asset. Sin esa opción, un chequeo fallido queda registrado, pero los assets siguientes se materializan igual, con los datos malos. Carguemos las definiciones del proyecto y listemos sus chequeos con esa propiedad:
+
+```{python}
+from p80_soft_sensor import definitions
+
+# Cargamos las definiciones del proyecto y su grafo de assets.
+with chdir(project_dir):
+    defs = definitions.defs()
+asset_graph = defs.resolve_asset_graph()
+
+# Listamos los chequeos del proyecto y si son bloqueantes.
+check_keys = sorted(
+    asset_graph.asset_check_keys,
+    key=lambda key_i: (key_i.asset_key.to_user_string(), key_i.name),
+)
+pd.DataFrame(
+    {
+        "asset": [key_i.asset_key.to_user_string() for key_i in check_keys],
+        "check": [key_i.name for key_i in check_keys],
+        "blocking": [asset_graph.get_check_spec(key_i).blocking for key_i in check_keys],
+    }
+)
+```
+
+De los diez chequeos del proyecto hemos configurado dos como bloqueantes. Ambos se aplican a `p80_lab_assays`. Consideremos, por ejemplo, dos muestras con la misma fecha. Antes de asociar una de ellas a los bloques de molienda nos interesaría averiguar si el laboratorio repitió un ensayo, corrigió un resultado anterior o tomó una segunda muestra. Si simplemente eliminásemos una de las filas, ¿con qué criterio escogeríamos la que vamos a conservar?
+
+Comparemos esta situación con la de un día en que el molino estuvo detenido. Nos interesa conservar los antecedentes de la detención aunque obtengamos una cobertura inferior a la habitual. En este proyecto registramos también las señales fuera de rango y los casos en que el modelo no supera a la persistencia, sin interrumpir por ello los pasos siguientes. Para cada chequeo conviene revisar por separado la gravedad que asignamos al resultado y qué operaciones dependen del dato observado.
+
+Un chequeo también es una función, y se prueba como tal. Pasémosle a `one_sample_per_day` dos ensayos el mismo día:
+
+```{python}
+from p80_soft_sensor.defs.checks import one_sample_per_day
+
+# Evaluamos el chequeo sobre dos ensayos tomados el mismo día.
+duplicated_assays = pd.DataFrame(
+    {
+        "sample_time": pd.to_datetime(["2018-08-01 18:00", "2018-08-01 19:30"]),
+        "p80_um": [231.0, 233.0],
+    }
+)
+check_result = one_sample_per_day(duplicated_assays)
+print(f"Aprobado: {check_result.passed}")
+print(f"Días duplicados: {check_result.metadata['duplicated_days'].value}")
+```
+
+El chequeo falla y su metadato cuenta el día duplicado. `tests/test_checks.py` reúne pruebas como ésta para cada chequeo, incluida una que verifica que `discarded_labels_share` falle con severidad WARN y no ERROR: Probar la severidad es probar una decisión de operación, y vale la pena fijarla.
+
+::: {.callout-note}
+## Varios chequeos en una función
+
+Cuando varios chequeos comparten un cálculo costoso, se pueden escribir en una sola función con `@dg.multi_asset_check`, que declara una lista de `dg.AssetCheckSpec` y produce un `dg.AssetCheckResult` por cada uno. Si además se quiere poder ejecutar sólo algunos de ellos, el decorador lleva `can_subset=True` y la función revisa `context.selected_asset_check_keys` para calcular sólo los seleccionados. Sin `can_subset`, una corrida que pide sólo parte de los chequeos de esa función termina en error. El componente de rangos de la clase anterior, en cambio, crea un chequeo independiente por señal, y no necesita esta opción.
+:::
+
+### Ejecutar un subconjunto de chequeos
+
+Por defecto, un job que materializa un asset ejecuta también todos sus chequeos. A veces queremos lo contrario: Ejecutar los chequeos sin volver a materializar el asset. Pasa, por ejemplo, cuando cambiamos un umbral o un contrato y queremos saber si los datos ya cargados lo cumplen, o cuando los chequeos se deben ejecutar con otra frecuencia que el asset. Para eso, las selecciones de assets tienen dos métodos complementarios, `checks_for_assets()`, que selecciona sólo los chequeos de unos assets, y `without_checks()`, que selecciona assets sin sus chequeos. El proyecto agrega un job con el primero, en `defs/jobs.py`:
+
+```python
+# Job que ejecuta sólo los chequeos de los ensayos, sin volver a materializarlos. Sirve para
+# reevaluar los datos ya cargados después de cambiar un contrato o un umbral.
+lab_checks_job = dg.define_asset_job(
+    name="lab_checks_job",
+    selection=dg.AssetSelection.checks_for_assets("p80_lab_assays"),
+)
+```
+
+Lancémoslo:
+
+```{python}
+# Lanzamos el job que ejecuta sólo los chequeos de los ensayos.
+checks_output = run_dg(
+    ["launch", "--job", "lab_checks_job"],
+    cwd=project_dir,
+    dagster_home=dagster_home,
+)
+```
+
+Para leer los resultados, escribiremos una segunda función de lectura del registro, que extrae sólo las evaluaciones de chequeos de una corrida. Cada evaluación es un evento `ASSET_CHECK_EVALUATION`, y sus datos específicos traen el asset, el nombre del chequeo, el resultado, la severidad y los metadatos:
+
+```{python}
+def check_evaluations(instance, run_id):
+    """
+    Extrae las evaluaciones de chequeos de una corrida.
+
+    Parámetros:
+        instance: Instancia de Dagster que guarda la corrida.
+        run_id: Identificador de la corrida.
+
+    Retorna:
+        Una tabla con una fila por chequeo evaluado y las columnas `asset`, `check`,
+        `passed`, `severity` y `metadata`.
+    """
+    rows = []
+    for entry_i in instance.all_logs(run_id):
+        if not entry_i.is_dagster_event:
+            continue
+        if entry_i.dagster_event.event_type_value != "ASSET_CHECK_EVALUATION":
+            continue
+        evaluation_i = entry_i.dagster_event.event_specific_data
+        rows.append(
+            {
+                "asset": evaluation_i.asset_key.to_user_string(),
+                "check": evaluation_i.check_name,
+                "passed": evaluation_i.passed,
+                "severity": evaluation_i.severity.value,
+                "metadata": {
+                    name_j: value_j.value
+                    for name_j, value_j in evaluation_i.metadata.items()
+                },
+            }
+        )
+    return pd.DataFrame(rows)
+```
+
+Apliquémosla a la última corrida, y revisemos también si la corrida materializó algo:
+
+```{python}
+# Leemos la última corrida y sus evaluaciones de chequeos.
+checks_run = instance.get_runs(limit=1)[0]
+print(f"Job: {checks_run.job_name}, estado: {checks_run.status.value}")
+print(
+    "Materializaciones: "
+    f"{run_events(instance, checks_run.run_id)['event'].eq('ASSET_MATERIALIZATION').sum()}"
+)
+check_evaluations(instance, checks_run.run_id)
+```
+
+La corrida evaluó los tres chequeos de `p80_lab_assays` sobre el valor guardado por la corrida anterior, y no materializó nada. Los tres pasan. Dos ya los conocíamos; el tercero, `lab_assays_contract`, es el contrato de datos, y merece su propia sección.
+
+### Contratos de datos
+
+Un **contrato de datos** es un acuerdo explícito entre quien produce unos datos y quien los consume, sobre la forma que deben tener: Qué columnas, de qué tipo, cuáles obligatorias y, si se quiere, en qué unidades y con qué rangos. La palabra “contrato” es deliberada. No describe lo que los datos suelen ser, sino lo que el productor se compromete a entregar; si quiere cambiarlo, cambia la versión del contrato y avisa, y el consumidor revisa su proyecto antes de aceptarlo. En nuestro caso, el productor es el laboratorio y el consumidor es el sensor virtual. El contrato vive en un archivo YAML, `defs/contracts/p80_lab_assays.yaml`, legible por alguien que no programa:
+
+```yaml
+# Contrato de datos de los ensayos de P80 que entrega el laboratorio. Lo acordamos con el
+# laboratorio: Si cambia, cambia la versión y se revisa el proyecto antes de aceptarlo.
+name: p80_lab_assays
+version: 1
+columns:
+  sample_time:
+    type: datetime
+    required: true
+    description: Fecha y hora de toma de la muestra, en hora local de la planta.
+  p80_um:
+    type: float
+    required: true
+    description: Tamaño bajo el cual pasa el 80% de la masa de la muestra, en micrones.
+```
+
+El archivo `defs/contracts.py` lo lee y lo compara con la tabla de ensayos. La función `compare_with_contract()` retorna cuatro listas de violaciones: Columnas obligatorias que faltan, columnas que el contrato no declara, columnas con un tipo distinto del acordado y columnas obligatorias con `NaN`. El chequeo `lab_assays_contract` falla si alguna lista no está vacía, y es bloqueante:
+
+```python
+@dg.asset_check(
+    asset="p80_lab_assays",
+    blocking=True,
+    description="Los ensayos cumplen el contrato de datos acordado con el laboratorio.",
+)
+def lab_assays_contract(p80_lab_assays: pd.DataFrame) -> dg.AssetCheckResult:
+    """Bloquea la etiqueta si los ensayos no tienen las columnas y tipos del contrato."""
+    contract = load_contract("p80_lab_assays")
+    violations = compare_with_contract(p80_lab_assays, contract)
+    return dg.AssetCheckResult(
+        passed=not any(violations.values()),
+        metadata={
+            "contract_version": contract["version"],
+            **{
+                name_i: dg.MetadataValue.json(value_i)
+                for name_i, value_i in violations.items()
+            },
+        },
+    )
+```
+
+Los tipos del contrato son **tipos lógicos** (`datetime`, `float`, `integer`, `string`), no los nombres internos de <strong><font color='darkmagenta'>Pandas</font></strong>. La guía de contratos de la documentación usa los nombres internos, como `datetime64[ns]`, y ese ejemplo falla con <strong><font color='darkmagenta'>Pandas</font></strong> 3: Desde esa versión, `read_csv()` guarda las fechas con resolución de microsegundos, como `datetime64[us]`. Los datos son exactamente los mismos, pero la comparación de textos dice que no. Por eso `compare_with_contract()` reconoce cada tipo lógico con las funciones de `pd.api.types`, como `is_datetime64_any_dtype()`, que aceptan cualquier resolución. La lección vale más allá de este caso: **Un contrato debe describir el significado de los datos, no los detalles de la librería que los lee**, o se romperá con cada actualización.
+
+El asset `p80_lab_assays` también registra su esquema en cada materialización, con la clave de metadatos `dagster/column_schema`, que la interfaz reconoce y muestra como una tabla de columnas junto al asset. Leámoslo desde la última materialización:
+
+```{python}
+# Leemos el esquema registrado en la última materialización de los ensayos.
+assays_event = instance.get_latest_materialization_event(dg.AssetKey("p80_lab_assays"))
+column_schema = assays_event.asset_materialization.metadata["dagster/column_schema"].value
+pd.DataFrame(
+    {
+        "column": [column_i.name for column_i in column_schema.columns],
+        "type": [column_i.type for column_i in column_schema.columns],
+    }
+)
+```
+
+Con el esquema guardado en cada materialización, <strong><font color='darkmagenta'>Dagster</font></strong> puede comparar dos materializaciones seguidas. Es lo que hace el tercer chequeo de los ensayos, `column_schema_change`, que no escribimos a mano: Lo construye la función `dg.build_column_schema_change_checks()`, todavía en beta, y falla cuando aparece, desaparece o cambia de tipo una columna respecto de la materialización anterior. Los dos chequeos se complementan. El contrato compara con lo acordado, y detecta un problema aunque haya estado ahí desde siempre; el cambio de esquema compara con lo que había ayer, y detecta cualquier cambio aunque nadie lo haya escrito en un contrato. Por eso el primero bloquea y el segundo sólo advierte.
+
+### Las pruebas del proyecto
+
+Las pruebas de esta sección viven en tres archivos de la carpeta `tests/` del proyecto: `test_soft_sensor.py`, con las funciones puras del sensor; `test_resources.py`, con el administrador de I/O y el sensor de archivos de la clase anterior; y los dos archivos nuevos, `test_assets.py` y `test_checks.py`. Listemos las pruebas sin ejecutarlas, con la opción `--collect-only` de <strong><font color='darkmagenta'>pytest</font></strong>:
+
+```{python}
+# Listamos las pruebas del proyecto sin ejecutarlas.
+collected = subprocess.run(
+    [
+        sys.executable,
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "tests",
+    ],
+    cwd=project_dir,
+    env={**os.environ, "PYTHONPATH": str(project_dir / "src")},
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+collected.check_returncode()
+test_ids = [line_i for line_i in collected.stdout.splitlines() if "::" in line_i]
+print(
+    pd.Series([id_i.split("::")[0] for id_i in test_ids])
+    .value_counts()
+    .sort_index()
+    .to_string()
+)
+```
+
+Ejecutémoslas:
+
+```{python}
+# Ejecutamos las pruebas del proyecto y mostramos su resumen.
+completed = subprocess.run(
+    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+    cwd=project_dir,
+    env={**os.environ, "PYTHONPATH": str(project_dir / "src")},
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+completed.check_returncode()
+print(completed.stdout.strip().splitlines()[-1])
+```
+
+Ejecutamos las 17 pruebas sin conectarnos al historizador de una planta ni levantar la interfaz web o el daemon. Para revisar el comportamiento de los recursos utilizamos las entradas que preparamos para cada prueba. Observemos que tanto al listar las pruebas como al ejecutarlas comprobamos el código de retorno de pytest antes de imprimir el resumen. Así evitamos confundir una falla durante la recolección con una ejecución en que pasaron todos los casos.
+
+## Un cambio de formato en el laboratorio
+
+En el archivo del 31 de julio leímos la columna `p80_um`. Supongamos que a partir del 1 de agosto de 2018 el laboratorio utiliza otro programa de exportación y nos entrega el mismo antecedente en una columna llamada `p80_mm`. Para estudiar el efecto del cambio conservaremos la hora de muestreo y convertiremos los valores a milímetros. Sigamos el recorrido de esos registros desde la carpeta del laboratorio hasta la tabla con la que construimos la etiqueta.
+
+**Ejemplo 3.1 – El laboratorio cambia de formato:** Simulemos la llegada de los ensayos del 1, el 2 y el 3 de agosto con el formato nuevo. Escribiremos una función que deja un archivo por ensayo en la carpeta del laboratorio, con el P80 en la unidad que se le indique:
+
+```{python}
+def write_lab_files(assays, landing_dir, unit):
+    """
+    Escribe un archivo CSV por ensayo en la carpeta del laboratorio.
+
+    Parámetros:
+        assays: Ensayos con las columnas `sample_time` y `p80_um`.
+        landing_dir: Carpeta donde el laboratorio deja sus archivos.
+        unit: Unidad del P80 en los archivos: `"um"` para micrones o `"mm"` para milímetros.
+    """
+    for _, assay_i in assays.iterrows():
+        value_i = assay_i["p80_um"] if unit == "um" else round(assay_i["p80_um"] / 1000, 3)
+        pd.DataFrame(
+            {
+                "sample_time": [assay_i["sample_time"]],
+                f"p80_{unit}": [value_i],
+            }
+        ).to_csv(
+            Path(landing_dir) / f"{assay_i['sample_time']:%Y-%m-%d}.csv",
+            index=False,
+        )
+```
+
+Seleccionemos los tres ensayos de agosto desde el archivo de origen y escribámoslos en milímetros:
+
+```{python}
+# Seleccionamos los ensayos del 1 al 3 de agosto de 2018.
+august_assays = (
+    pd.read_csv(source_dir / "p80_lab_daily.csv", parse_dates=["sample_time"])
+    .loc[lambda df: df["sample_time"].between("2018-08-01", "2018-08-04")]
+    .reset_index(drop=True)
+)
+
+# Los escribimos en la carpeta del laboratorio con el formato nuevo.
+landing_dir = project_dir / "data" / "landing" / "lab"
+write_lab_files(august_assays, landing_dir, unit="mm")
+print((landing_dir / "2018-08-01.csv").read_text())
+```
+
+El archivo es perfectamente válido como CSV. Leamos la carpeta completa con el recurso del laboratorio, tal como lo haría el asset `p80_lab_assays`:
+
+```{python}
+from p80_soft_sensor.defs.resources import LabLandingResource
+
+# Leemos todos los ensayos disponibles, con el formato con que llegaron.
+received = LabLandingResource(landing_dir=str(landing_dir)).read_all()
+received.tail(5)
+```
+
+Al concatenar archivos con columnas distintas, <strong><font color='darkmagenta'>Pandas</font></strong> no falla: Crea una columna para cada nombre y rellena con `NaN` lo que falta. Los ensayos de julio tienen `p80_um` y `NaN` en `p80_mm`; los de agosto, al revés. Separemos ambos grupos para graficarlos:
+
+```{python}
+# Separamos los ensayos de julio, en micrones, de los de agosto, en milímetros.
+july_received = received.loc[received["sample_time"].between("2018-07-01", "2018-08-01")]
+august_received = received.loc[received["p80_mm"].notna()]
+
+# Fijamos el techo del eje para que quepan los artefactos de julio.
+y_top_um = july_received["p80_um"].max() + 30
+```
+
+La @fig-ensayos-cambio-formato muestra los ensayos tal como llegaron, en un mismo eje:
+
+```{python}
+#| label: fig-ensayos-cambio-formato
+#| fig-cap: "Ensayos de P80 tal como llegan del laboratorio entre el 1 de julio y el 3 de agosto de 2018. Los ensayos de julio vienen en micrones, en la columna `p80_um`; los tres de agosto vienen en milímetros, en la columna `p80_mm`, y en un eje en micrones aparecen pegados al cero. Los dos peaks del 11 y el 16 de julio son los artefactos recurrentes del ensayo, que la limpieza de la etiqueta ya descarta. Ningún paso del proyecto falla por esto: El problema es de significado, no de formato de archivo."
+fig, ax = plt.subplots(figsize=(9, 4))
+
+ax.plot(
+    july_received["sample_time"],
+    july_received["p80_um"],
+    marker="o",
+    color="#348ABD",
+    label="Formato acordado (p80_um, en µm)",
+)
+ax.scatter(
+    august_received["sample_time"],
+    august_received["p80_mm"],
+    marker="D",
+    s=60,
+    color="#A60628",
+    zorder=3,
+    label="Formato nuevo (p80_mm, en mm)",
+)
+
+ax.set_ylim(-20, y_top_um)
+ax.set_ylabel("P80 (µm)")
+ax.set_title("Ensayos de P80 tal como llegan del laboratorio", loc="left", fontweight="bold")
+ax.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter("%d-%m"))
+ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, frameon=False)
+plt.show()
+```
+
+En la figura, el cambio de formato salta a la vista. El problema es que nadie mira esta figura todos los días. Veamos primero qué habría pasado **sin contrato**, es decir, con el proyecto de la clase anterior. La etiqueta se construye con `soft_sensor.clean_labels()`, que lee la columna `p80_um`; para los ensayos de agosto esa columna tiene `NaN`. Apliquémosla a los ensayos recibidos:
+
+```{python}
+from p80_soft_sensor import soft_sensor
+from p80_soft_sensor.defs.checks import MAX_DISCARDED_SHARE, discarded_labels_share
+
+# Limpiamos la etiqueta con los ensayos recibidos, como lo haría el proyecto sin contrato.
+labels_without_contract = soft_sensor.clean_labels(
+    received,
+    valid_range_um=[100.0, 550.0],
+    artefact_days=[11, 16],
+    artefact_min_um=340.0,
+)
+labels_without_contract.tail(4)
+```
+
+Los tres ensayos de agosto quedaron con estado “fuera de rango”: Un `NaN` no está dentro de ningún rango, así que la limpieza los descarta como si fueran errores de digitación. Evaluemos el chequeo que debería avisar cuando se descartan demasiados ensayos:
+
+```{python}
+# Evaluamos el chequeo de ensayos descartados sobre la etiqueta sin contrato.
+share_result = discarded_labels_share(labels_without_contract)
+print(f"Aprobado: {share_result.passed}")
+print(f"Fracción descartada: {share_result.metadata['discarded_share'].value}")
+```
+
+El chequeo pasó. De los 899 ensayos descartamos 44, es decir, aproximadamente un 4.9%. Entre los tres últimos, sin embargo, ¡descartamos el 100%! ¿Cuántos ensayos adicionales tendríamos que recibir en milímetros para superar el límite del 10% si siguiésemos acumulando toda la historia?
+
+Llamemos $n$ a la cantidad de ensayos recibidos y $r$ a la cantidad de descartes. Si descartamos los próximos $k$ ensayos, tanto el numerador como el denominador de la fracción aumentan en $k$. Para un límite $0 < q < 1$ se cumple
+
+::: {.eq-scroll}
+$$
+\frac{r+k}{n+k}>q
+\quad\Longleftrightarrow\quad
+k>\frac{qn-r}{1-q}.
+$$
+:::
+
+El chequeo aprueba una fracción exactamente igual al límite. Calculemos el primer entero que satisface la desigualdad estricta y comprobemos qué devuelve la función del proyecto a ambos lados de ese punto.
+
+```{python}
+# Calculamos cuántos descartes consecutivos adicionales harían fallar el chequeo.
+n_assays = len(labels_without_contract)
+discarded = labels_without_contract["status"].ne("válido").sum()
+limit = MAX_DISCARDED_SHARE
+first_failure = max(0, int((limit * n_assays - discarded) // (1 - limit)) + 1)
+print(f"Ensayos recibidos: {n_assays}, descartados: {discarded}")
+
+# Para este chequeo sólo necesitamos la columna de estados.
+for extra_i in [first_failure - 1, first_failure]:
+    simulated = pd.concat(
+        [
+            labels_without_contract[["status"]],
+            pd.DataFrame({"status": ["fuera de rango"] * extra_i}),
+        ],
+        ignore_index=True,
+    )
+    check_i = discarded_labels_share(simulated)
+    assert check_i.passed == (extra_i < first_failure)
+    print(f"Descartes adicionales: {extra_i}, aprobado: {check_i.passed}")
+```
+
+Con 51 descartes adicionales tendríamos 95 de 950, justamente el 10%. Con el siguiente sumaríamos 96 de 951 y recién entonces fallaría este chequeo. Si recibiésemos un ensayo diario sin interrupciones, los tres que ya recibimos en agosto más los 52 adicionales completarían 55 días desde el cambio de formato.
+
+En este cálculo aislamos el chequeo de la fracción acumulada. El de cambio de esquema puede advertir la aparición de una columna nueva desde el primer archivo. Revisemos ahora cuál de los chequeos impediría que estos datos llegasen a la etiqueta.
+
+Materialicemos `p80_lab_assays` y `p80_labels` con el contrato habilitado. Como en esta simulación sólo nosotros enviamos solicitudes a la instancia, podemos identificar la nueva corrida comparando su identificador con el de la última corrida anterior al cambio.
+
+```{python}
+# Registramos el identificador previo para evitar atribuirle una falla antigua a esta solicitud.
+previous_run = instance.get_runs(limit=1)[0]
+try:
+    run_dg(
+        ["launch", "--assets", "p80_lab_assays,p80_labels"],
+        cwd=project_dir,
+        dagster_home=dagster_home,
+    )
+except subprocess.CalledProcessError as error:
+    # Confirmamos que la ejecución alcanzó a evaluar el contrato antes de informar la falla.
+    format_change_run = instance.get_runs(limit=1)[0]
+    if format_change_run.run_id == previous_run.run_id or format_change_run.status.value != "FAILURE":
+        raise
+    change_checks = check_evaluations(instance, format_change_run.run_id)
+    contract = change_checks.loc[change_checks["check"].eq("lab_assays_contract")]
+    if len(contract) != 1 or contract["passed"].item() or contract["severity"].item() != "ERROR":
+        raise
+    print(f"{type(error).__name__}: dg launch terminó con código {error.returncode}.")
+else:
+    # Si la solicitud fue aceptada, revisamos igualmente el estado registrado por Dagster.
+    format_change_run = instance.get_runs(limit=1)[0]
+    assert format_change_run.run_id != previous_run.run_id
+    assert format_change_run.status.value == "FAILURE"
+    change_checks = check_evaluations(instance, format_change_run.run_id)
+
+print(f"Estado de la corrida: {format_change_run.status.value}")
+```
+
+La corrida falló. Leamos el registro como aprendimos: Primero las evaluaciones de chequeos, que dicen qué se detectó:
+
+```{python}
+# Identificamos el chequeo que bloqueó la actualización y los que sólo informaron un cambio.
+assert change_checks["check"].is_unique
+checks_by_name = change_checks.set_index("check")
+assert not checks_by_name.loc["lab_assays_contract", "passed"]
+assert checks_by_name.loc["lab_assays_contract", "severity"] == "ERROR"
+assert not checks_by_name.loc["column_schema_change", "passed"]
+assert checks_by_name.loc["column_schema_change", "severity"] == "WARN"
+assert checks_by_name.loc["one_sample_per_day", "passed"]
+change_checks
+```
+
+Los tres chequeos de `p80_lab_assays` se evaluaron. `one_sample_per_day` pasa, porque sigue habiendo un ensayo por día. `column_schema_change` falla con severidad WARN, porque apareció una columna que no estaba en la materialización anterior. Y `lab_assays_contract` falla con severidad ERROR, y sus metadatos explican por qué con precisión: Sobra la columna `p80_mm`, que el contrato no declara, y la columna obligatoria `p80_um` tiene tres `NaN`. Ahora veamos los mensajes de error de la corrida, que dicen qué se dejó de hacer:
+
+```{python}
+# Seleccionamos los mensajes de error de la corrida; los que no pertenecen a un paso
+# corresponden a la corrida completa.
+format_change_events = run_events(instance, format_change_run.run_id)
+for _, row_i in format_change_events.query("level >= 40").iterrows():
+    step_i = row_i["step"] if isinstance(row_i["step"], str) else "(corrida)"
+    print(f"{step_i}: {row_i['message'].splitlines()[0]}")
+```
+
+El paso del contrato falló; la etiqueta no se ejecutó porque dependía de él, y el chequeo de la etiqueta tampoco, porque dependía de la etiqueta. El último mensaje resume la corrida completa. Comprobemos que la etiqueta vigente sigue siendo la de la corrida de la cadena del modelo:
+
+```{python}
+# Comparamos la corrida de la última materialización de la etiqueta con la de la cadena.
+labels_event = instance.get_latest_materialization_event(dg.AssetKey("p80_labels"))
+same_run = labels_event.run_id == run_records[1].dagster_run.run_id
+assert same_run
+print(f"Etiqueta materializada por la cadena del modelo: {same_run}")
+```
+
+La etiqueta no cambió: El chequeo bloqueante detuvo los datos malos en el borde, y todo lo que está aguas abajo sigue trabajando con la última versión válida. El equipo de operación, además, se entera sin abrir la interfaz. Leamos las líneas de error nuevas del archivo de advertencias. Cada línea tiene la forma `fecha nivel dagster - job - corrida - [proceso] - [paso] - [evento] - mensaje`, donde los campos entre corchetes sólo aparecen en algunos mensajes; conservaremos la hora, el paso y el mensaje, sin el identificador de la corrida ni las trazas de error que siguen a algunas líneas:
+
+```{python}
+# Leemos las líneas de error nuevas del archivo de advertencias.
+new_log_lines = (
+    (dagster_home / "p80_soft_sensor.log").read_text(encoding="utf-8").splitlines()
+)[len(log_lines):]
+for line_i in new_log_lines:
+    if re.match(r"\d{4}-\d{2}-\d{2} \S+ ERROR ", line_i):
+        # Descartamos el job, la corrida, el proceso y el tipo de evento.
+        fields_i = [
+            field_j
+            for field_j in line_i.split(" - ")[3:]
+            if not field_j.isdigit() and not field_j.isupper()
+        ]
+        step_i = fields_i[0] if len(fields_i) > 1 else "(corrida)"
+        print(f"{line_i[11:19]} {step_i}: {fields_i[-1]}")
+```
+
+Cada línea tiene la hora, el paso y el mensaje. El archivo registra la falla del paso del contrato, los pasos que no se ejecutaron por ella y la falla de la corrida. Con esa línea, el equipo de analítica sabe qué revisar antes de que nadie note que el sensor dejó de recibir ensayos.
+
+Supongamos que el equipo de analítica llama al laboratorio, que corrige su exportación y vuelve a enviar los tres archivos en micrones. Simulémoslo reescribiéndolos con el formato acordado y lancemos otra vez la materialización:
+
+```{python}
+# El laboratorio reenvía los tres ensayos de agosto con el formato acordado.
+write_lab_files(august_assays, landing_dir, unit="um")
+
+# Volvemos a materializar los ensayos y la etiqueta.
+fixed_output = run_dg(
+    ["launch", "--assets", "p80_lab_assays,p80_labels"],
+    cwd=project_dir,
+    dagster_home=dagster_home,
+)
+fixed_run = instance.get_runs(limit=1)[0]
+assert fixed_run.run_id != format_change_run.run_id
+assert fixed_run.status.value == "SUCCESS"
+updated_event = instance.get_latest_materialization_event(dg.AssetKey("p80_labels"))
+assert updated_event.run_id == fixed_run.run_id
+print(f"Estado de la corrida: {fixed_run.status.value}")
+check_evaluations(instance, fixed_run.run_id)
+```
+
+La corrida termina bien. El contrato, el chequeo de un ensayo por día y el de ensayos descartados pasan. El chequeo de cambio de esquema, en cambio, vuelve a advertir: Compara la tabla con la materialización anterior, que era la de los milímetros, y para él volver al formato acordado también es un cambio de columnas. Ésa es la razón para dejarlo con severidad WARN y sin bloquear: Avisa de cualquier cambio, deseado o no, y es el contrato el que decide cuál de ellos es un error. Revisemos los mensajes de la corrida, para confirmar que los ensayos de agosto entraron a la etiqueta:
+
+```{python}
+run_events(instance, fixed_run.run_id).query("event == 'MENSAJE'")[["step", "message"]]
+```
+
+Al reincorporar los tres ensayos tenemos 899 registros y conservamos los 41 descartes que teníamos al 31 de julio. Comparemos esta cifra con los 44 descartes del ejercicio sin contrato. La diferencia corresponde precisamente a las tres muestras que el laboratorio volvió a informar en micrones.
+
+¿Y si el laboratorio decide seguir informando el P80 en milímetros? Podríamos acordar con el laboratorio una segunda versión del contrato y efectuar la conversión en el recurso que lee cada archivo, antes de concatenar las tablas. Para un archivo con la columna `p80_mm` multiplicaríamos el tamaño por 1000 y lo guardaríamos en `p80_um`. Si llegaran ambas columnas, tendríamos que comprobar que sus valores concuerdan una vez efectuada la conversión. Si faltaran las dos, nos interesaría identificar el archivo y la muestra que debemos revisar.
+
+Observemos que, si el laboratorio hubiese conservado el nombre `p80_um` y cambiado sólo la unidad, el chequeo de esquema podría pasar. Para detectar esa situación nos serviría contrastar los valores con el intervalo admisible y revisar la unidad declarada en el archivo de origen. ◼︎
+
+## El proyecto completo
+
+El proyecto `p80-soft-sensor` de esta clase se puede descargar completo y recorrer archivo por archivo en el explorador que sigue. Se ejecuta igual que el de la clase anterior; el archivo `README.md` detalla cada paso, incluido el job de chequeos:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="p80-soft-sensor.zip" download="p80-soft-sensor.zip">Descargar p80-soft-sensor.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto p80-soft-sensor con registro, contratos y pruebas" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+Terminado el recorrido, cerramos la instancia y quitamos el paquete del proyecto de la ruta de búsqueda y de la caché de módulos. Queda un detalle antes de borrar la carpeta temporal. Al cargar la instancia en este proceso, <strong><font color='darkmagenta'>Dagster</font></strong> aplicó la sección `python_logs` de `dagster.yaml` también aquí, y el archivo de advertencias quedó abierto por un handler de este proceso. En <strong><font color="dodgerblue">Windows</font></strong> no se puede borrar un archivo abierto, así que primero cerramos los handlers que escriben dentro de la carpeta de trabajo:
+
+```{python}
+# Cerramos la instancia, olvidamos el paquete del proyecto y eliminamos la carpeta
+# temporal de trabajo.
+instance.dispose()
+sys.path.remove(str(project_dir / "src"))
+for module_i in [name_i for name_i in sys.modules if name_i.startswith("p80_soft_sensor")]:
+    del sys.modules[module_i]
+
+# Cerramos los archivos de registro que este proceso mantiene abiertos en la carpeta.
+loggers = [logging.getLogger(), *map(logging.getLogger, list(logging.root.manager.loggerDict))]
+work_dir = WORK_DIR.resolve()
+for logger_i in loggers:
+    for handler_j in list(logger_i.handlers):
+        if not isinstance(handler_j, logging.FileHandler):
+            continue
+        if Path(handler_j.baseFilename).resolve().is_relative_to(work_dir):
+            logger_i.removeHandler(handler_j)
+            handler_j.close()
+
+shutil.rmtree(WORK_DIR, ignore_errors=True)
+print(f"Carpeta temporal eliminada: {not WORK_DIR.exists()}")
+```
+
+## Más allá del código abierto
+
+Todo lo que usamos en este módulo es la librería de código abierto de <strong><font color='darkmagenta'>Dagster</font></strong>, que se distribuye con la licencia Apache 2.0 y se puede instalar, modificar y operar en un servidor propio sin pagar nada. La empresa que la desarrolla ofrece además una versión de pago, <strong><font color="dodgerblue">Dagster+</font></strong> (antes llamada <strong><font color="dodgerblue">Dagster Cloud</font></strong>), que no abordaremos. Conviene saber qué agrega, para reconocer cuándo podría valer la pena.
+
+<strong><font color="dodgerblue">Dagster+</font></strong> es una plataforma administrada con dos modalidades de despliegue. En la modalidad **Serverless**, la empresa opera todo: La interfaz, el daemon y los procesos que ejecutan el código. En la modalidad **Hybrid**, la empresa opera la interfaz y la base de datos de la instancia, pero el código corre en la infraestructura del cliente, a través de un agente instalado allí; es la opción pensada para organizaciones cuyos datos no pueden salir de su red, como suele ser el caso de una operación minera. Sobre esa base, la plataforma agrega funciones que en la versión abierta hay que construir: Despliegues efímeros por cada rama de <strong><font color="dodgerblue">Git</font></strong>, para revisar un cambio antes de integrarlo; alertas por correo, <strong><font color="dodgerblue">Slack</font></strong> o <strong><font color="dodgerblue">Microsoft Teams</font></strong> cuando falla una corrida o un chequeo; métricas de costo y de rendimiento de cada asset; y administración de usuarios y permisos. Para el sensor de una planta, un servidor propio con la versión abierta alcanza; la versión de pago empieza a pesar cuando son muchos los proyectos y muchos los equipos que los mantienen.
+
+La empresa detrás de <strong><font color='darkmagenta'>Dagster</font></strong> es **Dagster Labs**. Fue fundada en 2018 por Nick Schrock, quien antes había sido uno de los creadores de GraphQL en Facebook, con el nombre de Elementl. En agosto de 2023 adoptó el nombre de su único producto, para terminar con la confusión de tener una empresa y una herramienta con nombres distintos ([Dagster Labs, 2023](https://dagster.io/blog/introducing-dagster-labs)). En julio de 2026, <strong><font color='darkmagenta'>Prefect</font></strong>, la empresa de otro de los orquestadores que mencionamos en la primera clase del módulo, anunció la adquisición de Dagster Labs. Según el anuncio, <strong><font color='darkmagenta'>Dagster</font></strong> conserva su nombre, su licencia de código abierto y su versión de pago ([Prefect, 2026](https://www.prefect.io/prefect-acquires-dagster)). Es pronto para saber cómo cambiará el desarrollo de la herramienta. Lo que sí sabemos es que el proyecto que construimos depende sólo de la librería abierta, y que las ideas que aprendimos (assets, chequeos, particiones, sensores, contratos) son las mismas en cualquier orquestador moderno.
+
+## Comentarios finales
+
+Volvamos al ensayo de 0.250 mm con que comenzamos la clase. Al multiplicar por 1000 recuperamos los 250 µm. Sin embargo, para llegar a efectuar esa multiplicación primero tendríamos que habernos dado cuenta de que el laboratorio modificó la unidad. En el ejemplo (3.1) la pista estuvo en el nombre de la columna. Al concatenar las tablas, Pandas conservó ambas columnas y pudimos ejecutar la función de limpieza sin modificar una sola línea de código.
+
+Al revisar los resultados del chequeo de descartes nos encontramos con dos porcentajes bastante distintos, según considerásemos toda la historia o sólo los archivos recibidos en agosto. Un ejercicio interesante sería calcular la fracción de descartes de los últimos siete ensayos y compararla con la acumulada durante una detención programada y durante el cambio de formato. ¿Qué información adicional necesitaríamos para distinguir un día en que no se tomó una muestra de un día en que descartamos el ensayo?
+
+En el registro de eventos pudimos identificar qué chequeo impidió actualizar la etiqueta y, consultando el identificador de su última materialización, verificar qué versión quedó disponible para el cálculo siguiente. Después de recibir los archivos corregidos repetimos la consulta. Esta vez el identificador correspondía a la corrida en que leímos los tres ensayos en micrones.
+
+Con esta clase cerramos el módulo de orquestación con Dagster. Desde el primer proyecto de Kedro hemos ido desplazando parte de las verificaciones que hacíamos en un notebook hacia las funciones, las pruebas del proyecto y los chequeos que efectuamos al recibir datos nuevos. En el próximo módulo retomaremos una librería que ya utilizamos al definir la configuración de los assets, <strong><font color='darkmagenta'>Pydantic</font></strong>. Nos interesará estudiar cómo expresar las condiciones que deben satisfacer los datos que recibe una función y qué antecedentes podemos recuperar cuando alguno de ellos incumple esas condiciones.

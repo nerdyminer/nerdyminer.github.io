@@ -1,0 +1,1179 @@
+---
+title: "Un proyecto integrado con Kedro, Dagster y Pydantic"
+subtitle: "El ciclo de vida de un modelo de aprendizaje automático, desde los datos crudos hasta un modelo validado, con un sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 3
+resources:
+  - datasets/grinding_hourly.csv
+  - datasets/p80_lab_daily.csv
+  - p80-soft-sensor.zip
+  - codigo/index.html
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que ajustamos una nueva versión del sensor virtual de P80 y que al evaluarla obtenemos un error mayor que el de repetir el último ensayo de laboratorio. Si decidimos seguir utilizando el modelo anterior, ¿qué archivo leerá el pipeline de inferencia la próxima vez que lo ejecutemos? En esta clase estudiaremos el **ciclo de vida de un modelo de aprendizaje automático** con un proyecto que reúne los tres módulos que hemos revisado hasta aquí. Utilizaremos Pydantic para interpretar los registros y validar la configuración y la ficha del modelo, Kedro para organizar los cálculos y su almacenamiento y Dagster para ejecutar las distintas etapas y revisar sus resultados. Al comparar dos ajustes veremos qué antecedentes necesitamos conservar para identificar el modelo que utilizamos en la planta.
+:::
+
+::: {.class-keywords}
+[Ciclo de vida de un modelo]{.class-keyword}
+[Contratos de datos]{.class-keyword}
+[Validación de parámetros]{.class-keyword}
+[KedroSession]{.class-keyword}
+[Assets]{.class-keyword}
+[Chequeos bloqueantes]{.class-keyword}
+[Puerta de calidad]{.class-keyword}
+[Ficha del modelo]{.class-keyword}
+:::
+
+En la [primera clase de Pydantic](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/introduccion-a-pydantic/) contamos cuántas lecturas del historizador quedaban fuera de los intervalos que habíamos definido para cada señal. En la [segunda](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/validadores-y-dataclasses-en-pydantic/) incorporamos, entre otras condiciones, una que relacionaba la alimentación con la potencia del molino SAG. Hasta aquí nos bastaba con consultar el DataFrame de rechazos en el notebook para identificar las horas que nos interesaba revisar.
+
+Consideremos ahora el ensayo que recibimos del laboratorio. Si lo rechazamos, ¿qué le entregaremos a la función que construye la etiqueta diaria? ¿Cómo identificaremos el archivo de origen al revisar la corrida de ayer? Para contestar ambas preguntas retomaremos el [catálogo y los pipelines de Kedro](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/) y el [proyecto de orquestación con Dagster](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/). En particular, nos interesará distinguir el rechazo de una fila de la decisión de interrumpir una corrida.
+
+Seguiremos el recorrido de los datos desde el historizador y la carpeta del laboratorio hasta las estimaciones por bloque de dos horas. En el ejemplo (3.1) cambiaremos la unidad de un ensayo sin modificar el nombre de la columna. En el ejemplo (3.2) conservaremos los archivos de entrada y modificaremos la lista de características con que ajustamos la regresión.
+
+::: {.callout-note}
+## Una guía de lectura
+
+El proyecto de esta clase reutiliza piezas de las clases anteriores: La lógica del sensor del módulo de <strong><font color='darkmagenta'>Dagster</font></strong> y el contrato de las lecturas horarias de la clase anterior. No las volveremos a explicar en detalle. Si alguna resulta nueva, conviene revisar primero la clase donde apareció; los enlaces están en cada sección. El proyecto completo se puede recorrer archivo por archivo en el explorador del final de la clase.
+:::
+
+## El ciclo de vida de un modelo de aprendizaje automático
+
+Cuando aprendemos aprendizaje automático, el modelo es el protagonista: Elegimos un algoritmo, ajustamos sus hiperparámetros y medimos su error. En una operación, en cambio, el modelo es sólo una de las piezas. Sculley y sus colegas lo resumieron en un artículo ya clásico, [*Hidden Technical Debt in Machine Learning Systems*](https://papers.nips.cc/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html) (Sculley et al., 2015): En un sistema real, el código que ajusta el modelo es una fracción pequeña del total. Lo demás es recolección y validación de datos, cálculo de variables, configuración, monitoreo y la infraestructura que conecta todo eso.
+
+Llamamos **ciclo de vida de un modelo** a la secuencia de etapas que recorre un modelo desde que alguien plantea el problema hasta que el modelo se retira. Es un ciclo, y no una línea, porque un modelo en servicio envejece: El mineral cambia, los instrumentos se recalibran, el circuito se modifica y, tarde o temprano, hay que volver a entrenar. Las etapas habituales son las siguientes:
+
+1. **Definición del problema:** Qué se estima, para quién y con qué criterio de éxito. Para el sensor virtual de P80, se estima el tamaño de finos de la alimentación a flotación cada dos horas, para la sala de control, y el criterio es equivocarse menos que la alternativa más simple: Repetir el ensayo del día anterior.
+1. **Ingesta y validación de datos:** Leer las fuentes y separar lo que cumple los contratos de lo que no, dejando constancia de cada rechazo.
+1. **Ingeniería de variables:** Transformar los datos válidos en las variables y la etiqueta con que aprende el modelo.
+1. **Entrenamiento:** Ajustar el modelo con los datos de entrenamiento, eligiendo sus hiperparámetros sin mirar el periodo de prueba.
+1. **Evaluación:** Medir el error en datos que el modelo no vio y compararlo con una línea base. Esta etapa decide si el modelo candidato merece seguir adelante.
+1. **Registro y versionado:** Guardar el modelo aprobado junto con sus datos de origen, sus parámetros y sus métricas, de modo que cualquiera pueda saber qué modelo está en servicio y reconstruirlo.
+1. **Despliegue:** Poner el modelo a disposición de quien lo consume, por ejemplo como un servicio que entrega una estimación cada dos horas.
+1. **Monitoreo:** Vigilar que los datos de entrada y el error del modelo se mantengan como en el entrenamiento. Cuando se alejan, se vuelve a entrenar.
+
+La @fig-ciclo-de-vida muestra el ciclo y marca qué etapas cubre esta clase:
+
+```{mermaid}
+%%| label: fig-ciclo-de-vida
+%%| fig-cap: "Ciclo de vida de un modelo de aprendizaje automático, aplicado al sensor virtual de P80. Las etapas en gris son las que implementa el proyecto de esta clase, desde las fuentes de datos en azul hasta la evaluación, que funciona como puerta de calidad (en rojo). Las etapas en verde (registro, despliegue y monitoreo) son el tema de las clases de MLflow. La flecha punteada cierra el ciclo: El monitoreo decide cuándo volver a entrenar."
+flowchart TB
+    P["Definición del<br/>problema"] --> D[("Historizador y<br/>laboratorio")]
+    D --> V["Ingesta y<br/>validación"]
+    V --> F["Ingeniería de<br/>variables"]
+    F --> T["Entrenamiento"]
+    T --> E{{"Evaluación:<br/>¿supera la línea<br/>base?"}}
+    E -->|"Sí"| R["Registro y<br/>versionado"]
+    E -->|"No"| T
+    R --> DP["Despliegue"]
+    DP --> M["Monitoreo"]
+    M -.->|"Deriva de datos<br/>o del error"| V
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class D data
+    class P,V,F,T step
+    class E central
+    class R,DP,M result
+```
+
+La etapa de evaluación merece una mirada especial, porque separa dos mundos. Antes de ella, todo es preparación: Si los datos están mal o el modelo es malo, el daño se queda en la carpeta del proyecto. Después de ella, el modelo empieza a influir en decisiones de la planta. Por eso la evaluación no debería ser un gráfico que alguien mira cuando se acuerda, sino una **puerta de calidad**: Una regla automática que deja pasar al modelo candidato sólo si cumple un criterio fijado de antemano. En nuestro proyecto, la regla será que el modelo se equivoque menos que la persistencia del ensayo.
+
+::: {.callout-note}
+## Línea base, persistencia y modelo candidato
+
+Una **línea base** es la estimación más simple que se podría usar sin el modelo. Para una variable que cambia lentamente, la línea base natural es la **persistencia**: Suponer que el valor de hoy es igual al de ayer. Si un modelo no supera a la persistencia, la sala de control haría mejor en mirar el ensayo del día anterior. Llamamos **modelo candidato** al que acaba de entrenarse y todavía no pasa la puerta de calidad, y **modelo en servicio** al que entrega las estimaciones que alguien consume.
+:::
+
+Esta clase cubre las primeras cinco etapas y deja el modelo justo frente a la puerta del registro. Las tres últimas (registro, despliegue y monitoreo) necesitan una herramienta que hasta ahora no hemos usado, y serán el tema de las clases de <strong><font color='darkmagenta'>MLflow</font></strong>. Veremos, en el último ejemplo, que el proyecto de esta clase tiene un punto débil justamente en esa frontera.
+
+## El caso de estudio en una página
+
+El problema es el mismo de todo el módulo de orquestación. El P80 es el tamaño bajo el cual pasa el 80% de la masa de un material particulado, y en el rebose de los hidrociclones indica cuán fino llega el mineral a la flotación. El laboratorio lo mide una vez al día, a las 18:00. Las señales del circuito llegan cada hora al historizador. Un **sensor virtual** (del inglés *soft sensor*) es un modelo que estima una variable difícil de medir a partir de otras que se miden de forma continua; el nuestro estima el P80 en bloques de dos horas a partir de las señales del circuito. La @fig-circuito-molienda-p80 muestra dónde se mide cada señal:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales del conjunto de datos. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"sag_water_m3h"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_tph"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_power_kw")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+El archivo <strong><font color="forestgreen">`grinding_hourly.csv`</font></strong> tiene las señales horarias del circuito entre enero de 2016 y octubre de 2018, tal como las exporta el historizador:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/grinding_hourly.csv" download="grinding_hourly.csv">Descargar grinding_hourly.csv</a>
+</div>
+
+El archivo <strong><font color="forestgreen">`p80_lab_daily.csv`</font></strong> tiene un ensayo de P80 por día, con su hora de registro. En el proyecto, el laboratorio lo entrega como un archivo por día en una carpeta compartida:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/p80_lab_daily.csv" download="p80_lab_daily.csv">Descargar p80_lab_daily.csv</a>
+</div>
+
+Las dos clases anteriores nos dejaron un buen diagnóstico de estos datos. El contrato de las lecturas horarias rechaza 689 de las 24369 horas: Casi todas por señales sin lectura, algunas por una dureza del mineral fuera de rango y unas pocas por reglas de consistencia, como la correa que marcó 2800 t/h con el molino SAG detenido en agosto de 2017. Entre los ensayos de laboratorio hay un error de digitación de 25973.4 µm. Esos rechazos volverán a aparecer, ahora como parte de un proceso automático.
+
+## La arquitectura del proyecto
+
+Antes de escribir código conviene decidir qué hace cada herramienta. Las tres pueden validar datos y las tres pueden ejecutar funciones, así que el riesgo no es que falte una pieza, sino que la misma regla termine escrita en tres lugares distintos, con tres umbrales distintos. La regla que seguiremos es asignar cada pregunta a una sola herramienta:
+
+| Pregunta | Herramienta | Dónde vive |
+|---|---|---|
+| ¿Qué datos, parámetros y resultados son aceptables? | <strong><font color='darkmagenta'>Pydantic</font></strong> | `contracts.py` |
+| ¿Cómo se transforma cada dato y dónde queda guardado? | <strong><font color='darkmagenta'>Kedro</font></strong> | `pipelines/` y `conf/` |
+| ¿Cuándo corre cada etapa y qué se revisa del resultado? | <strong><font color='darkmagenta'>Dagster</font></strong> | `defs/` |
+| ¿Qué dice la física del circuito? | Python sin dependencias de las tres | `soft_sensor.py` |
+
+: Reparto de responsabilidades en el proyecto del sensor virtual de P80. {#tbl-responsabilidades}
+
+La última fila de la @tbl-responsabilidades es la más fácil de olvidar. La lógica del sensor (cómo se calculan los bloques de operación, cómo se limpia la etiqueta, cómo se ajusta la red elástica) no depende de ninguna de las tres herramientas. Vive en el módulo `soft_sensor.py` que conocimos en el módulo de <strong><font color='darkmagenta'>Dagster</font></strong>, y se puede probar y reutilizar sin abrir una sesión de <strong><font color='darkmagenta'>Kedro</font></strong> ni una instancia de <strong><font color='darkmagenta'>Dagster</font></strong>. Si mañana cambiamos de orquestador, ese módulo no cambia.
+
+La división entre <strong><font color='darkmagenta'>Pydantic</font></strong> y los chequeos de <strong><font color='darkmagenta'>Dagster</font></strong> merece un comentario, porque ambos “revisan datos”. La diferencia está en qué miran:
+
+- **Un contrato de Pydantic mira un registro a la vez,** en el borde, antes de que el dato entre al proceso: Una lectura horaria, un ensayo, un bloque de parámetros, una estimación. Responde si ese registro es aceptable y, si no lo es, por qué.
+- **Un chequeo de Dagster mira un asset completo,** después de materializarlo: Qué fracción de horas se rechazó, si apareció un archivo problemático nuevo, si el modelo supera a la persistencia. Responde si el resultado de una etapa es confiable en conjunto.
+
+Ninguno reemplaza al otro. Un contrato no puede decir que rechazar el 40% de las horas es alarmante, porque nunca ve el 40%; un chequeo no puede decir qué tenía de malo la lectura del 16 de agosto de 2017 a las 17:00, porque nunca ve una lectura por separado.
+
+La @fig-arquitectura-proyecto muestra cómo se encadenan las piezas. Cada asset de <strong><font color='darkmagenta'>Dagster</font></strong> corresponde a una etapa del ciclo de vida y se materializa ejecutando un pipeline de <strong><font color='darkmagenta'>Kedro</font></strong>:
+
+```{mermaid}
+%%| label: fig-arquitectura-proyecto
+%%| fig-cap: "Arquitectura del proyecto integrado. Cada asset de Dagster (en gris) se materializa ejecutando el pipeline de Kedro indicado bajo su nombre, que lee y escribe sus datos a través del catálogo de Kedro. Los contratos de Pydantic (en mostaza) validan los registros que entran desde las fuentes (en azul) y las estimaciones que salen; también validan los parámetros de cada nodo, que no aparecen en el diagrama. Los chequeos de Dagster revisan cada asset después de materializarlo; el chequeo del modelo (en rojo) es bloqueante y funciona como puerta de calidad. Las estimaciones (en verde) son el producto que consume la sala de control."
+flowchart TB
+    SRC[("Historizador y<br/>laboratorio")] --> CIN["Contratos de<br/>entrada"]
+    CIN --> A1["validated_inputs<br/><br/>pipeline<br/>data_validation"]
+    A1 --> K1{{"Chequeos de<br/>rechazos"}}
+    A1 --> A2["model_features<br/><br/>pipeline<br/>feature_engineering"]
+    A2 --> A3["p80_model<br/><br/>pipeline<br/>training"]
+    A3 --> K2{{"Puerta de<br/>calidad"}}
+    K2 --> A4["p80_estimates<br/><br/>pipeline<br/>inference"]
+    A4 --> COUT["Contrato de<br/>salida"]
+    COUT --> OUT["Estimaciones<br/>cada 2 h"]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef contract fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class SRC data
+    class A1,A2,A3,A4,K1 step
+    class CIN,COUT contract
+    class K2 central
+    class OUT result
+```
+
+Hay una decisión de diseño que conviene explicitar. Existen complementos de la comunidad que traducen automáticamente un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> en definiciones de <strong><font color='darkmagenta'>Dagster</font></strong>, por ejemplo convirtiendo cada nodo en un asset. Aquí haremos la costura a mano, con un asset por pipeline y un recurso de <strong><font color='darkmagenta'>Dagster</font></strong> que abre una sesión de <strong><font color='darkmagenta'>Kedro</font></strong>. Son unas 40 líneas de código, y tienen dos ventajas para aprender: Se ve exactamente dónde termina una herramienta y empieza la otra, y la granularidad de la orquestación (una etapa del ciclo de vida, no un nodo) queda bajo nuestro control. Un asset por nodo daría a <strong><font color='darkmagenta'>Dagster</font></strong> diez assets que nadie en la planta necesita ver por separado.
+
+Con el reparto decidido, la estructura del proyecto queda así: La raíz tiene la configuración de ambas herramientas (`pyproject.toml`, `conf/` y `dagster_home/`), y el paquete `p80_soft_sensor` reúne los contratos, la lógica del sensor, los pipelines de <strong><font color='darkmagenta'>Kedro</font></strong> y la carpeta `defs/` de <strong><font color='darkmagenta'>Dagster</font></strong>. Lo veremos en detalle apenas preparemos el entorno.
+
+## Preparación del entorno
+
+Usaremos las mismas herramientas de los módulos de <strong><font color='darkmagenta'>Kedro</font></strong> y <strong><font color='darkmagenta'>Dagster</font></strong>. Importemos las librerías:
+
+```{python}
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import dagster as dg
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+```
+
+El único módulo nuevo es `ast`, de la librería estándar. Su nombre viene del inglés *abstract syntax tree*, el **árbol de sintaxis abstracta**: La representación que Python construye de un archivo de código antes de ejecutarlo, con un nodo por cada función, clase o instrucción. Lo usaremos para algo bastante modesto: Encontrar una clase o una función dentro de un archivo del proyecto y mostrar sólo su código, sin imprimir el archivo completo.
+
+Fijemos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Además, ampliamos el ancho con que <strong><font color='darkmagenta'>Pandas</font></strong> muestra el texto de cada celda de una tabla, porque varias tablas de la clase contienen mensajes completos del registro:
+
+```{python}
+# Mostramos hasta 120 caracteres por celda de texto.
+pd.set_option("display.max_colwidth", 120)
+```
+
+```{python}
+#| include: false
+# Silenciamos avisos internos que Dagster emite al ejecutarse dentro de Jupyter.
+import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    message="coroutine 'BaseEventLoop.shutdown_asyncgens' was never awaited",
+    category=RuntimeWarning,
+)
+warnings.filterwarnings("ignore", category=UserWarning, module="dagster")
+warnings.filterwarnings("ignore", category=dg.BetaWarning)
+```
+
+Como en los módulos anteriores, trabajaremos sobre una copia del proyecto dentro de una carpeta temporal, para no ensuciar la carpeta de la clase con datos, resultados ni historial. Creemos esa carpeta:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="pydantic-clase-3-")).resolve()
+```
+
+Ahora definimos las funciones auxiliares de la clase. Casi todas son viejas conocidas, adaptadas a un proyecto que usa dos herramientas de línea de comandos:
+
+- **`clean_text()`** quita de un texto las rutas propias de la máquina, para que las salidas no dependan del computador donde se ejecuta la clase.
+- **`run_tool()`** reúne a las antiguas `run_kedro()` y `run_dg()`. Ejecuta un comando de `kedro` o de `dg` en un proceso aparte, desde la raíz del proyecto, con las variables de entorno que necesitan ambas herramientas: La configuración de logging de <strong><font color='darkmagenta'>Kedro</font></strong>, la carpeta `DAGSTER_HOME` de <strong><font color='darkmagenta'>Dagster</font></strong> y la carpeta `src` en la ruta de búsqueda de Python.
+- **`print_tree()`** imprime el árbol de carpetas del proyecto.
+- **`show_definition()`** es la nueva. Usa `ast` para mostrar el código de una clase o función de un archivo, incluidos sus decoradores.
+- **`run_events()`** y **`check_evaluations()`** leen el registro de eventos de una corrida de <strong><font color='darkmagenta'>Dagster</font></strong>, como en el [módulo anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/registro-depuracion-y-pruebas-con-dagster/).
+
+Definámoslas:
+
+```{python}
+def clean_text(text):
+    """
+    Quita de un texto las rutas de la carpeta de trabajo y otras rutas locales.
+
+    Parámetros:
+        text: Texto que se desea limpiar, por ejemplo un mensaje de error.
+
+    Retorna:
+        El texto, con las rutas relativas a la carpeta de trabajo.
+    """
+    # Quitamos la carpeta de trabajo, escrita con barras de Windows o con barras normales.
+    for root_i in [str(WORK_DIR), WORK_DIR.as_posix()]:
+        text = text.replace(root_i + "\\", "").replace(root_i + "/", "")
+
+    # Quitamos las referencias a archivos de librerías y cualquier otra ruta local.
+    text = re.sub(r"\S+\.py:\d+: ", "", text)
+    return re.sub(r"(?<!\w)[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
+
+
+def run_tool(program, arguments, cwd, last_lines=None):
+    """
+    Ejecuta un comando de Kedro o de Dagster en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        program: Herramienta que se ejecuta, `"kedro"` o `"dg"`.
+        arguments: Lista con los argumentos que siguen al programa, por ejemplo `["run"]`.
+        cwd: Raíz del proyecto, desde la que se ejecuta el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Elegimos el ejecutable de cada herramienta dentro del entorno de este notebook.
+    executables = {
+        "kedro": [sys.executable, "-m", "kedro"],
+        "dg": [str(Path(sys.executable).parent / "dg")],
+    }
+
+    # Preparamos las variables de entorno que necesitan ambas herramientas.
+    root = Path(cwd).resolve()
+    env = {
+        **os.environ,
+        "KEDRO_LOGGING_CONFIG": "conf/logging.yml",
+        "KEDRO_DISABLE_TELEMETRY": "true",
+        "DAGSTER_HOME": str(root / "dagster_home"),
+        "DAGSTER_DISABLE_TELEMETRY": "true",
+        "PYTHONPATH": str(root / "src"),
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONWARNINGS": "ignore",
+    }
+    completed = subprocess.run(
+        [*executables[program], *arguments],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Descartamos las líneas de ruido y limpiamos las demás.
+    noise = [
+        "as logging configuration",
+        "warnings.warn(",
+        "typed parameter requirements",
+        "Using synchronous mode",
+    ]
+    lines = [
+        clean_text(line_i).rstrip()
+        for line_i in (completed.stdout + completed.stderr).splitlines()
+        if not any(noise_j in line_i for noise_j in noise)
+    ]
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
+
+
+def print_tree(root):
+    """
+    Imprime el árbol de carpetas y archivos de un directorio.
+
+    Parámetros:
+        root: Carpeta cuyo contenido se desea mostrar.
+
+    Retorna:
+        None. La función imprime el árbol, sin cachés ni archivos `.gitkeep`.
+    """
+    print(f"{root.name}/")
+
+    def walk(folder, prefix):
+        # Ordenamos primero las carpetas y luego los archivos, ignorando cachés.
+        entries = sorted(
+            (
+                path_i
+                for path_i in folder.iterdir()
+                if path_i.name not in {"__pycache__", ".gitkeep"}
+            ),
+            key=lambda path_i: (path_i.is_file(), path_i.name.lower()),
+        )
+        for index_i, entry_i in enumerate(entries):
+            is_last_i = index_i == len(entries) - 1
+            connector_i = "└── " if is_last_i else "├── "
+            suffix_i = "/" if entry_i.is_dir() else ""
+            print(f"{prefix}{connector_i}{entry_i.name}{suffix_i}")
+            if entry_i.is_dir():
+                walk(entry_i, prefix + ("    " if is_last_i else "│   "))
+
+    walk(root, "")
+
+
+def show_definition(path, name):
+    """
+    Imprime el código de una clase o función definida en el primer nivel de un archivo.
+
+    Parámetros:
+        path: Ruta del archivo de Python.
+        name: Nombre de la clase o función.
+
+    Retorna:
+        None. La función imprime el código, incluidos sus decoradores.
+    """
+    source = Path(path).read_text(encoding="utf-8")
+    lines = source.splitlines()
+    for node_i in ast.parse(source).body:
+        if getattr(node_i, "name", None) != name:
+            continue
+        # Los decoradores comienzan antes que la palabra def o class.
+        first_line_i = min(
+            [node_i.lineno, *(decorator_j.lineno for decorator_j in node_i.decorator_list)]
+        )
+        print("\n".join(lines[first_line_i - 1 : node_i.end_lineno]))
+        return
+    raise ValueError(f"No encontramos {name} en {Path(path).name}.")
+
+
+def run_events(instance, run_id):
+    """
+    Convierte el registro de eventos de una corrida de Dagster en una tabla.
+
+    Parámetros:
+        instance: Instancia de Dagster que guarda la corrida.
+        run_id: Identificador de la corrida.
+
+    Retorna:
+        Una tabla con una fila por entrada y las columnas `step`, `event` y `message`. Los
+        mensajes escritos por el código del proyecto tienen `event` igual a `"MENSAJE"`.
+    """
+    entries = instance.all_logs(run_id)
+    return pd.DataFrame(
+        {
+            "step": [entry_i.step_key for entry_i in entries],
+            "event": [
+                entry_i.dagster_event.event_type_value
+                if entry_i.is_dagster_event
+                else "MENSAJE"
+                for entry_i in entries
+            ],
+            "message": [entry_i.user_message for entry_i in entries],
+        }
+    )
+
+
+def check_evaluations(instance, run_id):
+    """
+    Extrae las evaluaciones de chequeos de una corrida de Dagster.
+
+    Parámetros:
+        instance: Instancia de Dagster que guarda la corrida.
+        run_id: Identificador de la corrida.
+
+    Retorna:
+        Una tabla con una fila por chequeo evaluado y las columnas `asset`, `check`,
+        `passed`, `severity` y `metadata`.
+    """
+    rows = []
+    for entry_i in instance.all_logs(run_id):
+        if not entry_i.is_dagster_event:
+            continue
+        if entry_i.dagster_event.event_type_value != "ASSET_CHECK_EVALUATION":
+            continue
+        evaluation_i = entry_i.dagster_event.event_specific_data
+        rows.append(
+            {
+                "asset": evaluation_i.asset_key.to_user_string(),
+                "check": evaluation_i.check_name,
+                "passed": evaluation_i.passed,
+                "severity": evaluation_i.severity.value,
+                "metadata": {
+                    name_j: value_j.value
+                    for name_j, value_j in evaluation_i.metadata.items()
+                },
+            }
+        )
+    return pd.DataFrame(rows)
+```
+
+Copiemos el proyecto de la clase en la carpeta de trabajo, junto con los dos archivos de datos:
+
+```{python}
+# Copiamos el proyecto de la clase, sin cachés de Python.
+project_dir = WORK_DIR / "p80-soft-sensor"
+shutil.copytree(
+    "p80-soft-sensor",
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache", ".pytest_cache"),
+)
+
+# Copiamos los archivos de datos en una carpeta de origen.
+source_dir = WORK_DIR / "source"
+source_dir.mkdir()
+for name_i in ["grinding_hourly.csv", "p80_lab_daily.csv"]:
+    shutil.copy(Path("datasets") / name_i, source_dir / name_i)
+```
+
+Veamos la estructura del proyecto antes de cargarle datos:
+
+```{python}
+# Imprimimos el árbol del proyecto.
+print_tree(project_dir)
+```
+
+Es un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> con todas sus piezas habituales: El archivo `pyproject.toml`, la carpeta `conf/` con el catálogo y los parámetros, la carpeta `data/` con las capas de datos y el paquete con sus pipelines y su registro. Encima de esa estructura, sin tocarla, viven las piezas de <strong><font color='darkmagenta'>Dagster</font></strong>: La carpeta `defs/` dentro del paquete, el archivo `definitions.py` que la carga y la carpeta `dagster_home/` con la configuración de la instancia. El mismo `pyproject.toml` declara las dos herramientas, con una sección `[tool.kedro]` y otra `[tool.dg]`, de modo que ambas reconocen la carpeta como un proyecto propio. Y en el centro del paquete está `contracts.py`, el único archivo que importa <strong><font color='darkmagenta'>Pydantic</font></strong>.
+
+Preparemos las fuentes con el script del proyecto. El historizador entrega su exportación completa, y el laboratorio sólo los ensayos anteriores al 1 de agosto de 2018; los de agosto llegarán en el primer ejemplo de la clase:
+
+```{python}
+# Preparamos el historizador y la carpeta del laboratorio hasta el 31 de julio de 2018.
+completed = subprocess.run(
+    [
+        sys.executable,
+        "scripts/prepare_data.py",
+        str(source_dir / "grinding_hourly.csv"),
+        str(source_dir / "p80_lab_daily.csv"),
+        "2018-08-01",
+    ],
+    cwd=project_dir,
+    capture_output=True,
+    text=True,
+)
+completed.check_returncode()
+
+# Contamos los archivos que dejó el laboratorio.
+lab_dir = project_dir / "data" / "01_raw" / "lab"
+print(f"Archivos del laboratorio: {len(list(lab_dir.glob('*.csv')))}")
+```
+
+La carpeta `data/01_raw` tiene ahora la exportación del historizador y 896 archivos del laboratorio, uno por ensayo, con la fecha del ensayo como nombre. Es la capa de **datos crudos** de la convención de <strong><font color='darkmagenta'>Kedro</font></strong>: Lo que entregan las fuentes, sin ninguna modificación. Todo lo que el proyecto produzca quedará en las capas siguientes.
+
+## Los contratos del proyecto
+
+El archivo `contracts.py` reúne todos los contratos de <strong><font color='darkmagenta'>Pydantic</font></strong> del proyecto. Tenerlos en un solo archivo es una decisión deliberada: Quien quiera saber qué acepta el sensor virtual, por ejemplo el jefe del laboratorio o un ingeniero de procesos que revisa los umbrales, tiene un solo lugar donde leerlo. El archivo se organiza según los tres bordes del proyecto.
+
+### Lo que entra
+
+Los contratos de entrada son los que ya conocemos. `HourlyReading` es el modelo de las lecturas horarias de la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/validadores-y-dataclasses-en-pydantic/), con los mismos tipos reutilizables `signal()` y `optional_signal()` y las mismas reglas de consistencia entre la alimentación y la potencia del SAG. Hay una sola diferencia, de forma: Los umbrales de esas reglas ahora son constantes con nombre, como `FEED_RUNNING_TPH = 500`, en lugar de números sueltos en la comparación. Nos lo pidió <strong><font color='darkmagenta'>Ruff</font></strong>, la herramienta de revisión de código del proyecto, y tiene razón: Un número con nombre se entiende y se cambia en un solo lugar.
+
+El contrato de los ensayos de laboratorio es más breve:
+
+```{python}
+# Ruta del módulo de contratos del proyecto.
+contracts_py = project_dir / "src" / "p80_soft_sensor" / "contracts.py"
+
+# Mostramos el contrato de los ensayos de laboratorio.
+show_definition(contracts_py, "LabAssay")
+```
+
+El tipo `P80Microns` se define al comienzo del archivo como `Annotated[float, Field(gt=50, le=1000)]`: Un P80 debe ser mayor que 50 µm y no mayor que 1000 µm. Es un rango físico, no un rango de proceso. Ningún circuito de molienda que alimente una flotación produce un P80 de 25973 µm, y ninguno produce 0.26 µm; esos valores sólo pueden ser errores de digitación o de unidad. Pero un P80 de 600 µm, aunque inusual en este circuito, podría ser real durante una falla de los hidrociclones.
+
+Por eso el proyecto tiene, además, un rango de proceso más estrecho: El bloque `labels` de `parameters.yml` fija un rango válido de 100 µm a 550 µm, y la limpieza de la etiqueta descarta los ensayos que caen fuera de él. La diferencia entre ambos rangos es la diferencia entre un dato **inválido** y un dato **inútil para entrenar**. El ensayo inválido se rechaza en el borde y se informa al laboratorio, porque alguien cometió un error. El ensayo fuera del rango de proceso entra al proyecto, queda registrado con su motivo de descarte y no se usa para entrenar, porque puede describir una condición real que el modelo no está diseñado para representar.
+
+### Lo que configura cada corrida
+
+El segundo borde es menos obvio. Los parámetros de `parameters.yml` también son datos que entran al proyecto, y pueden estar mal. Un parámetro equivocado es especialmente traicionero, porque casi nunca produce un error inmediato. Si alguien escribe `cv_split` en lugar de `cv_splits`, <strong><font color='darkmagenta'>Kedro</font></strong> carga el bloque de parámetros sin quejarse y el error aparece mucho después, como un `KeyError` en medio del entrenamiento. Si alguien escribe `l1_ratio: [0.0, 0.5]`, el error aparece todavía más tarde, dentro de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, con un mensaje que no menciona el archivo de parámetros.
+
+La solución es la misma que para los datos: Un contrato. Cada bloque de parámetros tiene su modelo en `contracts.py`. Veamos el del entrenamiento:
+
+```{python}
+# Mostramos el contrato de los parámetros del entrenamiento.
+show_definition(contracts_py, "TrainingParams")
+```
+
+Cada campo dice qué valores tienen sentido. El inicio del periodo de prueba debe ser una fecha. La validación cruzada temporal necesita al menos dos particiones. Cada mezcla de penalizaciones de la red elástica debe estar en el intervalo $(0, 1]$. Y las variables del modelo deben pertenecer al tipo `FeatureName`, un `Literal` con los nueve nombres que calcula el módulo `soft_sensor.py`, así que un nombre mal escrito se rechaza antes de buscarlo en una tabla. La opción `extra="forbid"` atrapa las claves mal escritas.
+
+El contrato de las variables por bloque agrega una regla que relaciona dos parámetros:
+
+```{python}
+# Mostramos el contrato de los parámetros de las variables por bloque.
+show_definition(contracts_py, "FeatureParams")
+```
+
+La duración de un bloque sólo puede tomar valores que dividan exactamente el día (de ahí el `Literal` con los divisores de 24 hasta 12), y el validador de modelo impide pedir más horas de operación que las que tiene un bloque. Con `block_h: 2` y `min_running_h: 3`, ningún bloque cumpliría la condición y la tabla de entrenamiento quedaría vacía; el contrato lo detecta antes de procesar una sola hora.
+
+¿Dónde se usan estos contratos? En la primera línea de cada nodo que recibe parámetros. <strong><font color='darkmagenta'>Kedro</font></strong> entrega a cada nodo el bloque de parámetros como un diccionario, y el nodo lo convierte en un modelo validado antes de hacer cualquier otra cosa:
+
+```{python}
+# Mostramos el nodo que ajusta el modelo.
+training_nodes_py = project_dir / "src/p80_soft_sensor/pipelines/training/nodes.py"
+show_definition(training_nodes_py, "fit_p80_model")
+```
+
+Notemos que el nodo no usa el diccionario para nada más: Desde la primera línea trabaja con `training_params`, un objeto con atributos tipados. Si el contrato falla, el nodo se detiene sin haber leído un solo dato del catálogo.
+
+### Lo que sale
+
+El tercer borde protege a quien consume los resultados. El proyecto produce dos salidas que salen de su carpeta: Las estimaciones del P80, que irían a la sala de control, y la ficha del modelo, un resumen de qué datos usó, qué aprendió y cómo le fue. Las estimaciones se validan con un contrato muy simple, `P80Estimate`, que exige una marca de tiempo y un P80 dentro del mismo rango físico de los ensayos. La ficha del modelo tiene un contrato más interesante:
+
+```{python}
+# Mostramos el contrato de la ficha del modelo.
+show_definition(contracts_py, "ModelCard")
+```
+
+La ficha usa casi todo lo que vimos en las dos clases anteriores. Sus campos tienen tipos y rangos: Un error cuadrático medio no puede ser negativo, y el de la persistencia debe ser positivo porque lo usamos como divisor. El campo calculado `skill_vs_persistence` resume en un número la fracción del error de la persistencia que el modelo elimina: Vale 0 si el modelo es igual de bueno que repetir el ensayo de ayer, y 1 si no se equivoca nunca. Y el validador de modelo revisa dos coherencias que ningún campo puede revisar solo: Que el entrenamiento termine antes de que empiece la prueba, y que haya exactamente un coeficiente por variable.
+
+::: {.callout-tip}
+## ¿Qué podemos comprobar a partir de la ficha del modelo?
+
+La idea de acompañar un modelo con una ficha estandarizada proviene de la propuesta de *model cards* de [Mitchell et al. (2019)](https://arxiv.org/abs/1810.03993), que considera, entre otros antecedentes, el uso previsto del modelo, los datos y su desempeño. Revisemos dos condiciones que incorporamos en nuestra versión de la ficha.
+
+La primera exige que la última fecha de entrenamiento sea anterior al inicio de la prueba. Para la segunda comparamos la lista de características con las claves del diccionario de coeficientes, en el mismo orden. Podríamos, sin embargo, intercambiar dos valores del diccionario conservando sus claves y aprobar ambas comprobaciones. Para verificar las magnitudes tendríamos que contrastarlas con los coeficientes del estimador ajustado. Al estudiar MLflow nos interesará asociar la ficha con el archivo del modelo que la originó.
+:::
+
+## Los pipelines de Kedro
+
+Con los contratos escritos, pasemos a la parte de <strong><font color='darkmagenta'>Kedro</font></strong>. El proyecto tiene cuatro pipelines, uno por etapa del ciclo de vida, y el registro los declara por separado y también juntos, como pipeline por defecto:
+
+```{python}
+# Mostramos el registro de pipelines.
+show_definition(project_dir / "src/p80_soft_sensor/pipeline_registry.py", "register_pipelines")
+```
+
+Comprobemos que <strong><font color='darkmagenta'>Kedro</font></strong> los reconoce:
+
+```{python}
+# Listamos los pipelines registrados.
+print(run_tool("kedro", ["registry", "list"], project_dir))
+```
+
+Registrarlos por separado es lo que permitirá a <strong><font color='darkmagenta'>Dagster</font></strong> ejecutar una etapa a la vez. Registrarlos también juntos permite que alguien que no usa <strong><font color='darkmagenta'>Dagster</font></strong>, por ejemplo un científico de datos que prueba un cambio en su computador, ejecute el ciclo completo con un simple `kedro run`.
+
+### El catálogo de datos
+
+El catálogo declara dónde vive cada dataset. Imprimámoslo:
+
+```{python}
+# Imprimimos el catálogo de datos.
+print((project_dir / "conf/base/catalog.yml").read_text(encoding="utf-8"))
+```
+
+Las carpetas siguen la convención de capas de <strong><font color='darkmagenta'>Kedro</font></strong> que conocimos en la [clase de configuración](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/configuracion-catalogo-y-pipelines/), y esa convención calza bien con los bordes del proyecto. La capa `01_raw` es lo que entregan las fuentes. La capa `02_intermediate` es lo que pasó los contratos de entrada; por definición, todo lo que hay ahí cumple `HourlyReading` o `LabAssay`. Las capas siguientes contienen sólo derivados de datos válidos. Y la capa `08_reporting` reúne lo que el proyecto informa a las personas: El reporte de rechazos y la ficha del modelo.
+
+La entrada `p80_lab_files` tiene un tipo que no habíamos usado: `partitions.PartitionedDataset`. Un **dataset particionado** representa una carpeta con muchos archivos del mismo tipo, en este caso un archivo CSV por ensayo. Al cargarlo, <strong><font color='darkmagenta'>Kedro</font></strong> no lee los archivos de inmediato: Entrega un diccionario cuyas claves son los nombres de los archivos, sin la extensión, y cuyos valores son funciones que leen cada archivo cuando se las llama. Es justo lo que necesita el nodo que valida los ensayos, porque así puede identificar cada rechazo con el archivo de origen:
+
+```{python}
+# Mostramos el nodo que valida los ensayos de laboratorio.
+validation_nodes_py = project_dir / "src/p80_soft_sensor/pipelines/data_validation/nodes.py"
+show_definition(validation_nodes_py, "validate_lab")
+```
+
+El trabajo de fondo lo hace la función auxiliar `_validate_records()`, que comparten los dos nodos de validación. Recorre los registros, intenta validar cada uno con el contrato y, si falla, guarda una fila con la fuente, el registro, el campo, el tipo de error, el mensaje y el valor recibido. Es el mismo bucle que escribimos en la clase anterior, ahora dentro de un nodo que corre solo. El identificador del registro es la hora de la lectura para el historizador y el nombre del archivo para el laboratorio: Lo que necesita, en cada caso, la persona que debe corregir el dato.
+
+### Una corrida completa
+
+Ejecutemos el ciclo completo con <strong><font color='darkmagenta'>Kedro</font></strong>. Para no imprimir las decenas de líneas del registro, conservamos sólo los mensajes que escriben los nodos del proyecto, cuyo logger comienza con `p80_soft_sensor`, y la línea final. Con el formato de `conf/logging.yml`, el nombre del logger es la segunda palabra de cada línea:
+
+```{python}
+# Ejecutamos el pipeline por defecto.
+kedro_log = run_tool("kedro", ["run"], project_dir)
+
+# Conservamos las líneas cuyo logger (la segunda palabra) es del proyecto, y la línea final.
+project_lines = [
+    line_i
+    for line_i in kedro_log.splitlines()
+    if re.match(r"\S+\s+p80_soft_sensor", line_i) or "completed successfully" in line_i
+]
+print("\n".join(project_lines))
+```
+
+En unos segundos, el proyecto recorrió las cinco primeras etapas del ciclo de vida. El contrato de las lecturas horarias rechazó 689 horas, las mismas de la clase anterior, y el de los ensayos rechazó uno. La limpieza de la etiqueta descartó 40 ensayos por el artefacto recurrente que conocimos en el módulo de <strong><font color='darkmagenta'>Dagster</font></strong>, y ninguno por estar fuera del rango de proceso: El único ensayo absurdo, el de 25973.4 µm, ya no llegó a esa etapa porque el contrato lo detuvo en el borde. La red elástica se ajustó con 592 días y, en el periodo de prueba, se equivocó en promedio 10.87 µm, frente a 16.98 µm de la persistencia.
+
+Revisemos el reporte de rechazos que quedó en la capa `08_reporting`:
+
+```{python}
+# Leemos el reporte de rechazos y contamos los motivos por fuente.
+rejections = pd.read_csv(project_dir / "data/08_reporting/validation_rejections.csv")
+rejections.value_counts(["source", "error_type"]).rename("records").to_frame()
+```
+
+Cada fila del reporte es una tarea para alguien. Las 487 horas con `missing_reading` son, en su mayoría, detenciones y cortes de comunicación del historizador; las 182 horas con la dureza del mineral fuera de rango son un problema del modelo de bloques, no de la planta; las 20 horas que violan una regla de consistencia apuntan a instrumentos que conviene revisar. El rechazo del laboratorio identifica el archivo exacto:
+
+```{python}
+# Mostramos los rechazos del laboratorio.
+rejections.query("source == 'laboratorio'")
+```
+
+Y la ficha del modelo resume el resultado del entrenamiento en un documento que cualquiera puede leer:
+
+```{python}
+# Leemos la ficha del modelo.
+model_card = json.loads(
+    (project_dir / "data/08_reporting/model_card.json").read_text(encoding="utf-8")
+)
+
+# Mostramos los campos principales, sin la fecha de entrenamiento, que cambia en cada corrida.
+for key_i in [
+    "train_start",
+    "train_end",
+    "test_start",
+    "train_days",
+    "test_days",
+    "alpha",
+    "l1_ratio",
+    "rmse_model_um",
+    "rmse_persistence_um",
+    "skill_vs_persistence",
+]:
+    print(f"{key_i}: {model_card[key_i]}")
+```
+
+El modelo elimina el 36% del error de la persistencia. La validación cruzada eligió `l1_ratio = 1.0`, es decir, una penalización puramente $L_{1}$ (un lasso), que anula los coeficientes de las variables que no aportan. Veamos cuáles sobrevivieron:
+
+```{python}
+# Mostramos los coeficientes estandarizados, de mayor a menor magnitud.
+(
+    pd.Series(model_card["coefficients"], name="coefficient_um")
+    .sort_values(key=abs, ascending=False)
+    .to_frame()
+)
+```
+
+Los coeficientes están en micrones por desviación estándar de cada variable, porque el modelo estandariza sus entradas. La alimentación domina con holgura: Un aumento de una desviación estándar en las toneladas por hora se asocia con un P80 casi 16 µm más grueso, lo que tiene sentido físico, porque con más carga el mineral pasa menos tiempo en los molinos. La presión de los hidrociclones y el índice de Bond quedaron en cero. Esto no significa que no influyan en el tamaño de finos, sino que, dadas las demás variables y estos datos, no agregan capacidad de predicción.
+
+::: {.callout-warning}
+## ¿Con qué días compararíamos dos conjuntos de características?
+
+A juzgar por el coeficiente de la alimentación, podríamos ensayar una regresión que utilizara únicamente el tonelaje horario. Si eligiésemos entre ambas regresiones comparando los errores de estos 107 días, estaríamos utilizando el periodo de prueba para seleccionar las características. Una alternativa consiste en comparar los dos conjuntos de características sobre las mismas particiones de la validación cruzada temporal del entrenamiento. Reservaríamos los 107 días para evaluar el ajuste elegido.
+
+Más adelante provocaremos deliberadamente el rechazo de un candidato. Nos interesa observar qué hace el proyecto con los archivos de ese ajuste. Los resultados de esa demostración tampoco debieran utilizarse para seguir escogiendo características sobre la misma prueba.
+:::
+
+### Un parámetro equivocado
+
+Veamos ahora el contrato de los parámetros en acción. <strong><font color='darkmagenta'>Kedro</font></strong> permite cambiar parámetros al ejecutar, con la opción `--params`, sin editar `parameters.yml`. Supongamos que alguien quiere probar una validación cruzada más corta y, de paso, otra mezcla de penalizaciones, pero se equivoca dos veces: Pide una sola partición y escribe `l1_ratios` en plural. Ejecutemos el pipeline de entrenamiento con esos cambios. La corrida debe fallar, así que capturamos el error y mostramos sólo sus últimas líneas:
+
+```{python}
+# Ejecutamos el entrenamiento con dos parámetros equivocados.
+try:
+    run_tool(
+        "kedro",
+        [
+            "run",
+            "--pipelines",
+            "training",
+            "--params",
+            "training.cv_splits=1,training.l1_ratios=0.5",
+        ],
+        project_dir,
+    )
+except subprocess.CalledProcessError as error:
+    # Comprobamos que el proceso llegó al contrato y reportó las dos infracciones.
+    expected = ("cv_splits", "greater_than_equal", "l1_ratios", "extra_forbidden")
+    if not all(item in error.output for item in expected):
+        raise
+    print(f"{type(error).__name__}: Kedro terminó con código {error.returncode}.")
+    print("\n".join(error.output.splitlines()[-7:]))
+else:
+    raise AssertionError("El contrato aceptó los parámetros equivocados.")
+```
+
+Identifiquemos los dos errores en la salida. A `cv_splits` le asignamos un número de particiones inferior al mínimo admisible y en `l1_ratios` agregamos una “s” al nombre del parámetro. Con la estrategia de fusión que indicamos en `settings.py`, al incorporar esta clave conservamos también el parámetro original. De ahí el interés de comprobar si recibimos claves adicionales. Si nos limitásemos a consultar el valor de `l1_ratio`, podríamos terminar utilizando el de la configuración original sin advertir el error de tipeo.
+
+En este ejemplo falló la validación al comenzar el nodo de entrenamiento. ¿Qué ocurriría si pudiésemos completar el ajuste y recién al evaluar sus resultados decidiésemos descartarlo? Volveremos sobre esta pregunta en el ejemplo (3.2).
+
+## La orquestación con Dagster
+
+Con <strong><font color='darkmagenta'>Kedro</font></strong> el proyecto sabe *cómo* recorrer el ciclo de vida. Lo que todavía no sabe es *cuándo* hacerlo, qué revisar después de cada etapa ni cómo recordar lo que pasó en cada corrida. Una ejecución de `kedro run` deja datos en el catálogo y un registro en la consola, que desaparece al cerrarla. Para un sensor que debe reentrenarse cada semana y avisar cuando el laboratorio entrega algo extraño, necesitamos el orquestador.
+
+### El recurso que une las dos herramientas
+
+Toda la integración pasa por un solo recurso de <strong><font color='darkmagenta'>Dagster</font></strong>. Recordemos que un **recurso** es un objeto que los assets reciben como argumento y que encapsula el acceso a un sistema externo; en el [módulo de Dagster](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/construccion-automatizacion-y-operacion-con-dagster/) lo usamos para el historizador y la carpeta del laboratorio. Aquí el sistema externo es el propio proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>:
+
+```{python}
+# Mostramos el recurso que conecta Dagster con Kedro.
+resources_py = project_dir / "src/p80_soft_sensor/defs/resources.py"
+show_definition(resources_py, "KedroProjectResource")
+```
+
+El recurso tiene dos campos de configuración: La carpeta del proyecto, que por defecto es la carpeta desde la que se ejecuta <strong><font color='darkmagenta'>Dagster</font></strong>, y el entorno de configuración de <strong><font color='darkmagenta'>Kedro</font></strong>, que por defecto es `None` para que <strong><font color='darkmagenta'>Kedro</font></strong> use su entorno `local`. Sus dos métodos públicos hacen lo mínimo:
+
+- **`run()`** abre una sesión de <strong><font color='darkmagenta'>Kedro</font></strong> y ejecuta un pipeline registrado, con parámetros de ejecución opcionales. Es el equivalente, desde Python, de `kedro run --pipelines` con `--params`.
+- **`load()`** abre una sesión y lee un dataset del catálogo. Es lo que usan los assets y los chequeos para resumir lo que produjo un pipeline.
+
+Ambos pasan por el método privado `_session()`, que llama a `bootstrap_project()` y a `KedroSession.create()`. La primera función lee `pyproject.toml` y `settings.py` y deja el proyecto listo para abrirse; la segunda crea la sesión, la misma pieza que ejecuta `kedro run` desde la línea de comandos. Como cada llamada abre una sesión nueva, cada etapa queda registrada en <strong><font color='darkmagenta'>Kedro</font></strong> como una ejecución independiente.
+
+### Un asset por etapa
+
+Los assets son cuatro, uno por etapa del ciclo de vida. Veamos el primero:
+
+```{python}
+# Mostramos el asset de la etapa de validación.
+assets_py = project_dir / "src/p80_soft_sensor/defs/assets.py"
+show_definition(assets_py, "validated_inputs")
+```
+
+Hay una diferencia importante con los assets del módulo de <strong><font color='darkmagenta'>Dagster</font></strong>. Allá, cada asset retornaba su valor, por ejemplo una tabla, y un administrador de I/O lo guardaba y se lo entregaba al asset siguiente. Aquí el asset no retorna datos: Ejecuta el pipeline, que guarda sus resultados en el catálogo de <strong><font color='darkmagenta'>Kedro</font></strong>, y retorna un `dg.MaterializeResult`, un objeto que sólo informa que la materialización ocurrió y lleva metadatos para la interfaz. Los datos tienen un solo dueño, el catálogo, y <strong><font color='darkmagenta'>Dagster</font></strong> sólo guarda el resumen.
+
+Como los assets no se pasan valores, el orden entre ellos se declara con el argumento `deps` del decorador. El asset del modelo, por ejemplo, depende de `model_features`, y recibe además una configuración propia:
+
+```{python}
+# Mostramos el asset de la etapa de entrenamiento.
+show_definition(assets_py, "p80_model")
+```
+
+La clase `TrainingConfig` permite elegir, al lanzar una corrida, con qué variables se entrena el modelo, sin editar `parameters.yml`. Si se indica una lista, el asset la entrega a <strong><font color='darkmagenta'>Kedro</font></strong> como parámetro de ejecución, que la fusión suave combina con el resto del bloque `training`. Y aquí se ve una ventaja concreta de validar los parámetros en el nodo: Una lista de variables equivocada, venga de un YAML, de la línea de comandos de <strong><font color='darkmagenta'>Kedro</font></strong> o de la configuración de <strong><font color='darkmagenta'>Dagster</font></strong>, se rechaza en el mismo lugar y con el mismo mensaje. El contrato no depende de quién llama al nodo.
+
+### Chequeos y puerta de calidad
+
+Los chequeos de <strong><font color='darkmagenta'>Dagster</font></strong> revisan los assets en su conjunto, como discutimos al presentar la arquitectura. El proyecto tiene tres. El primero, `hourly_rejection_rate`, avisa si el contrato rechaza más del 5% de las horas del historizador; hoy rechaza el 2.8%, y un salto en esa fracción suele significar que algo cambió en la fuente, no que la planta empeoró. El segundo vigila los archivos del laboratorio:
+
+```{python}
+# Mostramos el chequeo de los rechazos del laboratorio.
+checks_py = project_dir / "src/p80_soft_sensor/defs/checks.py"
+show_definition(checks_py, "new_lab_rejections")
+```
+
+Este chequeo responde una pregunta operacional: ¿Hay algún rechazo del laboratorio que nadie haya revisado? El rechazo del ensayo del 12 de febrero de 2018 ya se conoce, y la constante `REVIEWED_LAB_FILES` lo registra como revisado. Cualquier rechazo nuevo hace fallar el chequeo con severidad `WARN`: La corrida continúa, porque un ensayo rechazado sólo deja un día sin etiqueta, pero el aviso queda visible en la interfaz hasta que alguien lo revise.
+
+El tercer chequeo es la puerta de calidad del ciclo de vida:
+
+```{python}
+# Mostramos la puerta de calidad del modelo.
+show_definition(checks_py, "beats_persistence")
+```
+
+Tiene dos diferencias con los anteriores. Su severidad es `ERROR`, y además es **bloqueante** (`blocking=True`): Si falla, <strong><font color='darkmagenta'>Dagster</font></strong> no ejecuta los assets que dependen de `p80_model`, de modo que un modelo que no supera a la persistencia nunca llega a producir estimaciones. Es la forma de implementar, en el orquestador, la decisión de la etapa de evaluación que dibujamos en la @fig-ciclo-de-vida.
+
+### Las definiciones del proyecto
+
+El archivo `defs/jobs.py` completa las definiciones con un job, `p80_lifecycle_job`, que selecciona los cuatro assets, y con una programación que lo lanza todos los lunes a las 06:00, hora de la planta. Pidamos a `dg` que liste todas las definiciones en formato JSON, y armemos con ellas una tabla de los assets:
+
+```{python}
+# Listamos las definiciones del proyecto en formato JSON.
+definitions = json.loads(run_tool("dg", ["list", "defs", "--json"], project_dir))
+
+# Construimos una tabla con los assets y sus dependencias.
+pd.DataFrame(definitions["assets"])[["asset_key", "group_name", "kinds", "dependency_keys"]]
+```
+
+Y una tabla con los chequeos:
+
+```{python}
+# Construimos una tabla con los chequeos y el asset que revisa cada uno.
+pd.DataFrame(definitions["asset_checks"])[["name", "asset_key", "description"]]
+```
+
+Las columnas `kinds` muestran las etiquetas que pusimos a cada asset, como `kedro` y `pydantic`. No cambian el comportamiento, pero en la interfaz de <strong><font color='darkmagenta'>Dagster</font></strong> aparecen como íconos junto a cada asset, y permiten ver de un vistazo qué etapas pasan por un contrato.
+
+### Una corrida orquestada
+
+Lancemos el job completo con `dg launch`. La corrida queda registrada en la instancia del proyecto, en la carpeta `dagster_home`:
+
+```{python}
+# Lanzamos el ciclo completo con Dagster.
+_ = run_tool("dg", ["launch", "--job", "p80_lifecycle_job"], project_dir)
+```
+
+Abramos la instancia para leer el resultado. Lo hacemos con `dg.DagsterInstance.from_config()`, que recibe la carpeta con el archivo `dagster.yaml`, en lugar de leer la variable de entorno `DAGSTER_HOME`:
+
+```{python}
+# Abrimos la instancia del proyecto y leemos la última corrida.
+instance = dg.DagsterInstance.from_config(str(project_dir / "dagster_home"))
+first_run = instance.get_runs(limit=1)[0]
+print(f"Job: {first_run.job_name}, estado: {first_run.status.value}")
+```
+
+La corrida terminó con éxito. Veamos los mensajes que escribió el código del proyecto durante la corrida:
+
+```{python}
+# Mostramos los mensajes escritos por los nodos de Kedro, con el paso de Dagster que los emitió.
+first_events = run_events(instance, first_run.run_id)
+first_events.query("event == 'MENSAJE'")[["step", "message"]]
+```
+
+Son los mismos mensajes que imprimió `kedro run`, pero ahora están en el registro de eventos de <strong><font color='darkmagenta'>Dagster</font></strong>, asociados al paso que los emitió y guardados en la instancia. Esto ocurre porque `dagster_home/dagster.yaml` declara el logger `p80_soft_sensor` entre los loggers que administra <strong><font color='darkmagenta'>Dagster</font></strong>, y los loggers de los nodos (por ejemplo, `p80_soft_sensor.pipelines.training.nodes`) son descendientes suyos. Los nodos no saben que <strong><font color='darkmagenta'>Dagster</font></strong> existe: Escriben con el módulo `logging` de la librería estándar, y es la configuración de la instancia la que recoge sus mensajes. Es la misma idea que aplicamos en el [módulo de Dagster](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/registro-depuracion-y-pruebas-con-dagster/) al módulo `soft_sensor.py`.
+
+Revisemos las evaluaciones de los chequeos:
+
+```{python}
+# Mostramos las evaluaciones de los chequeos de la corrida.
+check_evaluations(instance, first_run.run_id)
+```
+
+Los tres chequeos pasaron. Los metadatos de cada uno quedan en la instancia junto al resultado, y la interfaz de <strong><font color='darkmagenta'>Dagster</font></strong> los grafica a lo largo de las corridas: Después de algunas semanas, la tasa de rechazo del historizador o el error del modelo se pueden seguir como series de tiempo sin escribir una línea más de código.
+
+### El sensor en funcionamiento
+
+Veamos qué produjo el ciclo. Leamos la evaluación del periodo de prueba, las estimaciones por bloque y los ensayos válidos desde el catálogo:
+
+```{python}
+# Leemos la evaluación diaria del periodo de prueba.
+evaluation = pd.read_parquet(project_dir / "data/07_model_output/model_evaluation.parquet")
+
+# Leemos las estimaciones por bloque y los ensayos válidos.
+estimates = pd.read_parquet(project_dir / "data/07_model_output/p80_estimates.parquet")
+lab_valid = pd.read_parquet(project_dir / "data/02_intermediate/p80_lab_valid.parquet")
+```
+
+Preparemos los datos de una semana del periodo de prueba, para mirar el sensor con su resolución de dos horas:
+
+```{python}
+# Recortamos una semana de estimaciones por bloque y sus ensayos de laboratorio.
+week_start, week_end = pd.Timestamp("2018-06-04"), pd.Timestamp("2018-06-11")
+week_estimates = estimates.loc[week_start:week_end, "p80_hat_um"]
+week_lab = lab_valid[lab_valid["sample_time"].between(week_start, week_end)]
+```
+
+La @fig-sensor-en-funcionamiento muestra ambas escalas de tiempo:
+
+```{python}
+#| label: fig-sensor-en-funcionamiento
+#| fig-cap: "Resultados del ciclo orquestado. Arriba, el P80 diario del periodo de prueba: El ensayo de laboratorio, la estimación del modelo para el día de producción y la persistencia (el ensayo del día anterior). La persistencia reacciona con un día de atraso a cada cambio, mientras que el modelo los acompaña porque usa las señales del mismo día. Abajo, una semana de junio de 2018 con la estimación cada dos horas y el ensayo diario de las 18:00: El sensor entrega doce valores por cada ensayo."
+fig, axes = plt.subplots(2, 1, figsize=(9, 7))
+
+# Dibujamos el periodo de prueba completo.
+axes[0].plot(
+    evaluation.index,
+    evaluation["p80_um"],
+    marker="o",
+    markersize=3,
+    linewidth=0,
+    color="#1f1f1f",
+    label="Ensayo",
+)
+axes[0].plot(evaluation.index, evaluation["p80_hat_um"], color="#0072B2", label="Modelo")
+axes[0].plot(
+    evaluation.index,
+    evaluation["persistence_um"],
+    color="#E69F00",
+    linewidth=1,
+    alpha=0.8,
+    label="Persistencia",
+)
+axes[0].set_ylabel("P80 (µm)")
+axes[0].set_title("Periodo de prueba, abril a julio de 2018", loc="left", fontweight="bold")
+axes[0].legend(loc="upper left", ncols=3)
+
+# Dibujamos una semana con la resolución del sensor.
+axes[1].step(
+    week_estimates.index,
+    week_estimates,
+    where="pre",
+    color="#0072B2",
+    label="Estimación por bloque de 2 h",
+)
+axes[1].plot(
+    week_lab["sample_time"],
+    week_lab["p80_um"],
+    marker="o",
+    linewidth=0,
+    color="#1f1f1f",
+    label="Ensayo de las 18:00",
+)
+axes[1].set_ylabel("P80 (µm)")
+axes[1].set_title("Una semana de junio de 2018", loc="left", fontweight="bold")
+axes[1].legend(loc="upper left", ncols=2)
+
+fig.align_ylabels(axes)
+fig.autofmt_xdate()
+plt.show()
+```
+
+El panel superior resume la evaluación que hizo la ficha del modelo. El panel inferior muestra lo que el sensor agrega a la operación: Entre dos ensayos, la sala de control ve doce estimaciones, y puede reaccionar a un cambio de carga o de mineral sin esperar al laboratorio del día siguiente. Usamos `step()` con `where="pre"` porque cada estimación describe un bloque que *termina* en la marca de tiempo: El valor se dibuja hacia atrás, sobre las dos horas que resume.
+
+## Dos días de operación
+
+Hasta aquí, el proyecto funcionó con datos que ya conocíamos. Los dos ejemplos que siguen simulan lo que pasa después, cuando el ciclo corre solo y el mundo cambia. En el primero, una fuente entrega un dato malo. En el segundo, el problema está en el modelo.
+
+**Ejemplo 3.1 – Un ensayo en milímetros:** Es la primera semana de septiembre y el laboratorio deja en su carpeta los ensayos de agosto de 2018. Uno de ellos, el del 14 de agosto, lo exportó un analista de reemplazo que usó la planilla de otra faena, donde el P80 se informa en milímetros. El archivo llega con la columna `p80_um`, como siempre, pero con el valor 0.2645 en lugar de 264.5.
+
+Preparemos los ensayos de agosto desde el archivo de origen, separando un archivo por día como lo haría el laboratorio:
+
+```{python}
+# Leemos los ensayos de origen y seleccionamos los de agosto de 2018.
+lab_source = pd.read_csv(source_dir / "p80_lab_daily.csv", parse_dates=["sample_time"])
+august = lab_source[lab_source["sample_time"].between("2018-08-01", "2018-08-31 23:59")]
+
+# Escribimos un archivo por día. El del 14 de agosto llega en milímetros.
+for day_i, assay_i in august.groupby(august["sample_time"].dt.strftime("%Y-%m-%d")):
+    if day_i == "2018-08-14":
+        assay_i = assay_i.assign(p80_um=assay_i["p80_um"] / 1000)
+    assay_i.to_csv(lab_dir / f"{day_i}.csv", index=False)
+
+print(f"Archivos del laboratorio: {len(list(lab_dir.glob('*.csv')))}")
+```
+
+Llegaron 31 archivos nuevos. Lancemos el ciclo completo, como lo haría la programación del lunes:
+
+```{python}
+# Lanzamos el ciclo completo con los ensayos de agosto.
+_ = run_tool("dg", ["launch", "--job", "p80_lifecycle_job"], project_dir)
+august_run = instance.get_runs(limit=1)[0]
+print(f"Estado: {august_run.status.value}")
+```
+
+La corrida terminó con éxito. Pero revisemos sus chequeos:
+
+```{python}
+# Mostramos las evaluaciones de los chequeos de la corrida de agosto.
+check_evaluations(instance, august_run.run_id)
+```
+
+El chequeo `new_lab_rejections` identificó el archivo `2018-08-14.csv`. En este proyecto le asignamos severidad `WARN` y permitimos que la corrida continuara con los registros aceptados. Recordemos que en la última clase de Dagster habíamos cambiado también el nombre de la columna. Aquí recibimos exactamente la columna que esperábamos. Para identificar el problema tuvimos que revisar el valor que contenía.
+
+¿Por qué cambió el RMSE de 10.87 a 11.57 µm si utilizamos los mismos 592 días de entrenamiento? La fecha de inicio de la prueba permanece fija en `parameters.yml`. Con los archivos de agosto extendimos el periodo de evaluación y modificamos el conjunto de errores sobre el que calculamos la media. Consultemos el informe de rechazos para averiguar qué ocurrió con la muestra del día 14.
+
+```{python}
+# Leemos de nuevo el reporte de rechazos y mostramos los del laboratorio.
+rejections = pd.read_csv(project_dir / "data/08_reporting/validation_rejections.csv")
+rejections.query("source == 'laboratorio'")
+```
+
+El contrato rechazó el valor 0.2645 porque no es mayor que 50 µm, y el día 14 de agosto quedó sin etiqueta. Conviene detenerse en lo que habría pasado sin el contrato. La limpieza de la etiqueta descarta los ensayos fuera del rango de proceso, entre 100 µm y 550 µm, así que el valor en milímetros tampoco habría entrenado al modelo. El modelo habría quedado igual de protegido. La diferencia es que nadie se habría enterado: El ensayo habría quedado como “fuera de rango” junto a cualquier otro valor extremo, el laboratorio habría seguido usando la planilla equivocada, y la semana siguiente habría llegado otro ensayo en milímetros, y luego otro. El contrato convierte un descarte silencioso en un aviso con nombre propio: Qué archivo, qué campo, qué valor y por qué.
+
+Supongamos que el laboratorio corrige el archivo y lo vuelve a dejar en la carpeta:
+
+```{python}
+# El laboratorio reemplaza el archivo del 14 de agosto por uno en micrones.
+august[august["sample_time"].dt.day.eq(14)].to_csv(lab_dir / "2018-08-14.csv", index=False)
+```
+
+No hace falta recorrer el ciclo completo para saber si el problema se resolvió. Basta con materializar el asset de validación, y <strong><font color='darkmagenta'>Dagster</font></strong> evaluará con él sus dos chequeos:
+
+```{python}
+# Volvemos a validar las fuentes, sin reentrenar el modelo.
+_ = run_tool("dg", ["launch", "--assets", "validated_inputs"], project_dir)
+fixed_run = instance.get_runs(limit=1)[0]
+check_evaluations(instance, fixed_run.run_id)
+```
+
+Los dos chequeos pasaron. La corrida de validación tardó una fracción de lo que tarda el ciclo completo, y el modelo de la corrida anterior sigue siendo el mismo. Con la próxima corrida programada, el día 14 de agosto volverá a tener su etiqueta. ◼︎
+
+**Ejemplo 3.2 – Evaluación de un candidato con las características de dureza:** Supongamos que queremos disponer de una estimación del P80 aun cuando perdamos comunicación con los instrumentos de la planta. Del modelo de bloques podemos obtener el índice de trabajo de Bond y el parámetro $A \times b$ de la prueba de impacto. ¿Qué resultado obtendríamos si ajustásemos la regresión con estas dos características? Utilizaremos la configuración del asset de entrenamiento para modificar la lista de características sin editar `parameters.yml`.
+
+Armemos la configuración de la corrida. Usaremos `json.dumps()`, que convierte un diccionario de Python en el texto JSON que espera la opción `--config-json`:
+
+```{python}
+# Configuramos el asset del modelo para usar sólo la dureza del mineral.
+hardness_config = json.dumps(
+    {"ops": {"p80_model": {"config": {"features": ["ore_bwi_kwh_t", "ore_axb"]}}}}
+)
+```
+
+Antes de lanzar la corrida conservemos una copia en memoria del contenido de dos archivos del catálogo. Al finalizar podremos comprobar por separado si cambió el modelo que leería Kedro y si se escribieron nuevas estimaciones. En la instancia local de este ejercicio ejecutamos los jobs de uno en uno, de modo que también podemos identificar la nueva corrida comparando su identificador con el de la última ejecución.
+
+```{python}
+# Conservamos los dos archivos tal como quedaron antes del ajuste con la dureza.
+model_path = project_dir / "data/06_models/p80_model.pkl"
+estimates_path = project_dir / "data/07_model_output/p80_estimates.parquet"
+previous_model = model_path.read_bytes()
+previous_estimates = estimates_path.read_bytes()
+previous_run_id = instance.get_runs(limit=1)[0].run_id
+
+# Lanzamos el ciclo con el modelo candidato de dureza.
+try:
+    run_tool(
+        "dg",
+        ["launch", "--job", "p80_lifecycle_job", "--config-json", hardness_config],
+        project_dir,
+    )
+except subprocess.CalledProcessError as error:
+    # Verificamos que falló el chequeo de desempeño en la nueva corrida.
+    hardness_run = instance.get_runs(limit=1)[0]
+    if hardness_run.run_id == previous_run_id or hardness_run.status.value != "FAILURE":
+        raise
+    checks = check_evaluations(instance, hardness_run.run_id)
+    gate = checks.query("asset == 'p80_model' and check == 'beats_persistence'")
+    if len(gate) != 1 or gate["passed"].item() or gate["severity"].item() != "ERROR":
+        raise
+    print(f"{type(error).__name__}: dg launch terminó con código {error.returncode}.")
+    print(f"Estado: {hardness_run.status.value}")
+else:
+    raise AssertionError("Esperábamos que el candidato no superara a la persistencia.")
+```
+
+Veamos qué pasó, paso a paso. Seleccionemos del registro los eventos que cuentan la historia: Las materializaciones, las evaluaciones de chequeos, las fallas y los mensajes del orquestador sobre pasos que no se ejecutaron:
+
+```{python}
+# Seleccionamos los eventos que resumen la corrida.
+hardness_events = run_events(instance, hardness_run.run_id)
+hardness_events[
+    hardness_events["event"].isin(
+        ["ASSET_MATERIALIZATION", "ASSET_CHECK_EVALUATION", "STEP_FAILURE"]
+    )
+    | hardness_events["message"].str.contains("Not executing", na=False)
+][["step", "event", "message"]]
+```
+
+El ciclo avanzó hasta el modelo. La puerta de calidad lo evaluó, falló, y <strong><font color='darkmagenta'>Dagster</font></strong> se negó a ejecutar `p80_estimates`: El último mensaje dice que sus dependencias fallaron. Ese mensaje no lo escribió el proyecto, sino el motor de <strong><font color='darkmagenta'>Dagster</font></strong>; nuestra función `run_events()` lo marca como `"MENSAJE"` porque es texto sin un tipo de evento asociado. Los metadatos del chequeo explican por qué falló la puerta:
+
+```{python}
+# Mostramos la evaluación de la puerta de calidad.
+gate
+```
+
+Con las dos características de dureza obtuvimos un RMSE de 18.36 µm y con la persistencia uno de 17.69 µm. Antes de comparar estos valores con los del ejemplo (3.1), recordemos que en el intertanto reincorporamos el ensayo del 14 de agosto. Observemos que cambió incluso el error de la persistencia, para cuyo cálculo jamás utilizamos la dureza. Para estudiar aisladamente el efecto de cambiar las características tendríamos que repetir ambos ajustes sobre la misma versión de los datos.
+
+Consultemos ahora el valor de `alpha` que obtuvimos en la validación cruzada temporal del candidato.
+
+```{python}
+# Mostramos los mensajes del entrenamiento de la corrida.
+hardness_events.query("event == 'MENSAJE' and step == 'p80_model'")[["message"]]
+```
+
+El valor de `alpha` pasó de aproximadamente 0.39 a 14.49, unas 37 veces el valor anterior. Ojo con interpretar ese cociente como una medida directa de cuánto disminuyó cada coeficiente. También cambió `l1_ratio`, de 1.00 a 0.10. Recordemos que este último parámetro determina la participación relativa de las penalizaciones de tipo Lasso y Ridge en la red elástica. Revisemos los coeficientes que quedaron en la ficha.
+
+Aprovechemos de comparar el contenido de los dos archivos que guardamos antes de ejecutar el job.
+
+```{python}
+# Leemos la ficha del modelo que quedó en el catálogo después de la corrida.
+current_card = json.loads(
+    (project_dir / "data/08_reporting/model_card.json").read_text(encoding="utf-8")
+)
+print(f"Variables: {current_card['features']}")
+print(f"RMSE del modelo: {current_card['rmse_model_um']} µm")
+print(f"Coeficientes: {current_card['coefficients']}")
+
+# Contrastamos los archivos sin volver a ejecutar la inferencia.
+model_changed = model_path.read_bytes() != previous_model
+estimates_changed = estimates_path.read_bytes() != previous_estimates
+print(f"¿Cambió el archivo del modelo? {model_changed}")
+print(f"¿Cambiaron las estimaciones? {estimates_changed}")
+assert model_changed and not estimates_changed
+```
+
+Podemos leer todavía las mismas estimaciones que teníamos antes de ensayar el candidato. En cambio, el contenido de `data/06_models/p80_model.pkl` cambió. El nodo de entrenamiento escribió el modelo de dureza y su ficha antes de que Dagster evaluara `beats_persistence`. Al fallar el chequeo quedó pendiente el cálculo de `p80_estimates`. Si ejecutásemos ahora únicamente `kedro run --pipelines inference`, ¿qué modelo encontraríamos en la ruta que declara el catálogo?
+
+En este ejercicio el candidato y el modelo que utilizamos para producir las últimas estimaciones comparten una ruta. Podríamos conservar ambos archivos utilizando el versionado de Kedro. Quedaría por resolver qué versión debe leer el pipeline de inferencia, ya que la más reciente seguiría correspondiendo al candidato rechazado.
+
+Otra posibilidad consiste en mantener una referencia explícita a la versión aprobada y actualizarla únicamente después de verificar los resultados de la evaluación. En el próximo módulo utilizaremos un **registro de modelos** para estudiar este procedimiento. ◼︎
+
+## El proyecto completo
+
+Antes de cerrar, ejecutemos las pruebas del proyecto. Son diez: Siete revisan los contratos con registros construidos a mano, como una lectura con el cero del instrumento desplazado o un ensayo en milímetros, y tres revisan que las definiciones de <strong><font color='darkmagenta'>Dagster</font></strong> carguen y que la puerta de calidad sea bloqueante:
+
+```{python}
+# Ejecutamos las pruebas del proyecto con pytest, desde la raíz del proyecto.
+completed = subprocess.run(
+    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+    cwd=project_dir,
+    env={
+        **os.environ,
+        "PYTHONPATH": str(project_dir / "src"),
+        "PYTHONWARNINGS": "default",
+    },
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+)
+completed.check_returncode()
+print(clean_text(completed.stdout.strip().splitlines()[-1]))
+```
+
+Las pruebas de los contratos son especialmente baratas de escribir: Un contrato es una función pura de un diccionario, así que cada prueba es un diccionario y una afirmación sobre el error esperado.
+
+El proyecto `p80-soft-sensor` de esta clase se puede descargar completo y recorrer archivo por archivo en el explorador que sigue. El archivo `README.md` explica cómo instalarlo, preparar los datos y ejecutarlo tanto con <strong><font color='darkmagenta'>Kedro</font></strong> como con <strong><font color='darkmagenta'>Dagster</font></strong>:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="p80-soft-sensor.zip" download="p80-soft-sensor.zip">Descargar p80-soft-sensor.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto p80-soft-sensor integrado con Kedro, Dagster y Pydantic" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+Terminado el recorrido, cerramos la instancia de <strong><font color='darkmagenta'>Dagster</font></strong>, que mantiene abierta su base de datos, y eliminamos la carpeta temporal:
+
+```{python}
+# Cerramos la instancia y eliminamos la carpeta de trabajo.
+instance.dispose()
+shutil.rmtree(WORK_DIR)
+print(f"Carpeta de trabajo eliminada: {not WORK_DIR.exists()}")
+```
+
+## Comentarios finales
+
+Al comenzar la clase nos preguntamos qué modelo leería el pipeline de inferencia si descartásemos el último ajuste. Para contestar la pregunta tuvimos que revisar dos antecedentes. En el registro de Dagster comprobamos que el paso de inferencia quedó sin ejecutar. En el catálogo de Kedro encontramos la ruta en que ya habíamos escrito el modelo de dureza.
+
+Comparemos los tres errores que provocamos en el proyecto. Cuando escribimos mal el nombre del hiperparámetro, el contrato de Pydantic interrumpió el cálculo antes del ajuste. Cuando recibimos el ensayo en milímetros, separamos la fila rechazada y continuamos con los demás ensayos. Por último, para saber si el modelo de dureza superaba a la persistencia tuvimos que entrenarlo y evaluarlo. De ahí que al revisar una falla nos interese tanto el motivo del rechazo como el instante en que ocurrió y qué alcanzamos a guardar hasta entonces.
+
+Podríamos repetir el ejercicio del candidato con otro conjunto de características. Para volver después a las estimaciones que recibió un turno necesitaríamos identificar el ajuste aprobado, su configuración y los antecedentes de planta disponibles ese día. En el [módulo de MLflow](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/) estudiaremos cómo registrar esos antecedentes junto con las métricas de cada experimento y cómo distinguir la versión que deseamos utilizar en inferencia de las demás versiones del sensor virtual de P80.

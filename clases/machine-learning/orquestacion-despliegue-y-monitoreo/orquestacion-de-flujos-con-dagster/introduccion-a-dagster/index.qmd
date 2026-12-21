@@ -1,0 +1,1488 @@
+---
+title: "Una introducción a Dagster"
+subtitle: "Orquestación centrada en activos de datos: Assets, chequeos, recursos y un sensor virtual de P80 construido paso a paso"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+resources:
+  - datasets/grinding_hourly.csv
+  - datasets/p80_lab_daily.csv
+  - p80-soft-sensor.zip
+  - codigo/index.html
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que a las 18:00 el laboratorio nos informa el P80 de la alimentación a flotación. ¿Cómo estimaríamos esta granulometría entre dos ensayos consecutivos si disponemos de las mediciones horarias de la planta de molienda? Construiremos un sensor virtual que entrega una estimación cada dos horas. A propósito de este ejemplo estudiaremos la **orquestación** de un flujo de datos con <strong><font color='darkmagenta'>Dagster</font></strong>. Identificaremos los **activos de datos** que necesitamos para calcular las estimaciones, las dependencias entre ellos y los **chequeos** que efectuaremos sobre las tablas y el modelo. Veremos también cómo programar una ejecución y cómo revisar después qué ocurrió durante ella.
+:::
+
+::: {.class-keywords}
+[Orquestación]{.class-keyword}
+[Activos de datos]{.class-keyword}
+[Assets]{.class-keyword}
+[Asset checks]{.class-keyword}
+[Recursos]{.class-keyword}
+[I/O managers]{.class-keyword}
+[Jobs]{.class-keyword}
+[Schedules]{.class-keyword}
+[Sensor virtual]{.class-keyword}
+:::
+
+Al término del módulo de Kedro podíamos ejecutar un proyecto desde una terminal. Consideremos ahora un modelo que queremos actualizar diariamente a las 19:30, una vez que el laboratorio ha ingresado el resultado del ensayo de las 18:00. Podríamos dejar programada la ejecución del mismo comando en el computador en que hicimos las pruebas. Ahora bien, ¿qué ocurriría si hoy, a las 19:30, el último ensayo disponible fuese todavía el de ayer?
+
+Aun cuando el cálculo terminase sin inconvenientes, al revisar el resultado nos interesaría saber hasta qué hora teníamos antecedentes de la operación y a qué día correspondía el último ensayo que utilizamos. Si el problema estuvo en la lectura de una tabla, quisiéramos poder repetir esa parte del cálculo una vez recuperados los datos. Estudiaremos estas preguntas en el contexto de la **orquestación** de un flujo de datos. Para ello utilizaremos Dagster y un problema que conozco bien, la estimación de la granulometría del producto de un circuito de molienda.
+
+::: {.callout-warning}
+## Desde dónde escribo
+
+Así como en el módulo de <strong><font color='darkmagenta'>Kedro</font></strong> advertí que no soy ingeniero de software, aquí debo advertir algo parecido: No soy ingeniero de datos. Me formé (a la mala, como casi todo) como científico de datos, y mi conocimiento de los orquestadores es acotado y bastante *ad hoc*: Lo que aprendí lo aprendí porque un modelo tenía que correr solo en una faena y alguien tenía que hacerlo funcionar. Por eso no haremos aquí un estudio comparativo serio de las herramientas de orquestación, ni discutiremos su arquitectura interna. Nos quedaremos con las ideas que, desde la mirada de quien construye modelos, más rinden en la práctica.
+:::
+
+Preparemos las herramientas que usaremos a lo largo de la clase. Además de nuestras librerías habituales, importaremos algunos módulos de la librería estándar para manipular archivos, ejecutar comandos y leer formatos de configuración:
+
+```{python}
+import json
+import os
+import pickle
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import dagster as dg
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+```
+
+Los módulos `subprocess`, `tempfile`, `shutil` y `pathlib` ya los conocemos del módulo de <strong><font color='darkmagenta'>Kedro</font></strong>: Sirven para ejecutar programas externos, crear carpetas temporales, copiar archivos y manipular rutas. El módulo `pickle` guarda y lee objetos de Python en disco, y lo usaremos para leer los resultados que <strong><font color='darkmagenta'>Dagster</font></strong> deje guardados. Importamos <strong><font color='darkmagenta'>Dagster</font></strong> con el alias `dg`, que es la convención de su documentación. Fijemos ahora la configuración de nuestras figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Como en el módulo anterior, crearemos proyectos y archivos en una carpeta temporal que borraremos al final, para no ensuciar la carpeta de esta entrada:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y obtenemos su ruta completa.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="dagster-clase-")).resolve()
+```
+
+```{python}
+#| include: false
+# Silenciamos un aviso interno que Dagster emite al ejecutar dentro de Jupyter.
+import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    message="coroutine 'BaseEventLoop.shutdown_asyncgens' was never awaited",
+    category=RuntimeWarning,
+)
+```
+
+## ¿Qué es la orquestación?
+
+Pensemos en lo que ocurre, en una planta concentradora, para que un indicador aparezca cada mañana en el reporte de producción. Alguien (o algo) tiene que descargar las señales del historizador, esperar a que el laboratorio publique sus ensayos, cruzar ambas fuentes, recalcular el indicador y dejarlo donde el reporte lo lea. Cada uno de esos pasos depende del anterior, algunos pueden ejecutarse en paralelo, cualquiera puede fallar y todos deben repetirse al día siguiente. Coordinar ese conjunto es lo que llamamos **orquestación**.
+
+Dicho de otra forma, un **orquestador** es un programa que, a partir de una descripción de los pasos de un flujo de datos y de sus dependencias, se encarga de:
+
+- **Ejecutar en orden:** Lanzar cada paso sólo cuando sus insumos están listos, y en paralelo cuando no dependen entre sí.
+- **Programar:** Repetir el flujo según un horario (todos los días a las 19:30) o en respuesta a un evento (llegó un archivo nuevo).
+- **Reaccionar ante fallas:** Reintentar un paso, detener los que dependen de él y avisar a quien corresponda.
+- **Recordar:** Guardar el historial de cada ejecución, con sus registros, sus tiempos y sus resultados, para responder después qué pasó y con qué datos.
+- **Mostrar:** Ofrecer una interfaz donde ver el estado del flujo sin leer código.
+
+La forma más primitiva de orquestación es una herramienta que seguramente ya existe en el computador de quien lee. En Linux y macOS se llama <strong><font color="dodgerblue">cron</font></strong>: Un servicio del sistema operativo que ejecuta comandos según una **expresión <strong><font color="dodgerblue">cron</font></strong>**, una cadena de cinco campos que indican minuto, hora, día del mes, mes y día de la semana. La expresión `30 19 * * *`, por ejemplo, significa “a las 19:30, todos los días”. En Windows, el equivalente es el Programador de tareas. Con <strong><font color="dodgerblue">cron</font></strong> y un script de Python podemos actualizar un modelo cada noche, y durante mucho tiempo así se hizo. El problema es todo lo demás: <strong><font color="dodgerblue">Cron</font></strong> no sabe que el paso dos depende del paso uno, no reintenta, no avisa, no guarda registros y no tiene idea de qué datos produjo cada ejecución. Cada una de esas carencias termina resuelta a mano, con scripts cada vez más frágiles.
+
+Los orquestadores modernos nacieron para cubrir ese vacío. Sin entrar en detalle, conviene conocer los nombres que más aparecen:
+
+- <strong><font color="dodgerblue">Apache Airflow</font></strong>: Creado en Airbnb en 2014 y hoy el más difundido. Describe cada flujo como un grafo de tareas en Python, que llama DAG (del inglés *directed acyclic graph*, grafo dirigido acíclico), y lo ejecuta según un horario.
+- <strong><font color='darkmagenta'>Prefect</font></strong>: Convierte funciones de Python en tareas y flujos mediante decoradores, con un estilo cercano al del código de análisis.
+- <strong><font color='darkmagenta'>Dagster</font></strong>: El protagonista de esta clase. Su unidad central no es la tarea, sino el activo de datos que la tarea produce.
+- <strong><font color="dodgerblue">Argo Workflows</font></strong> y <strong><font color="dodgerblue">Kubeflow Pipelines</font></strong>: Orquestan contenedores sobre <strong><font color="dodgerblue">Kubernetes</font></strong>, la plataforma estándar para administrar contenedores en un clúster de servidores.
+- Los orquestadores de las plataformas en la nube, como <strong><font color="dodgerblue">Databricks Workflows</font></strong> o <strong><font color="dodgerblue">Azure Data Factory</font></strong>, integrados con el resto de los servicios de cada proveedor.
+
+Ninguno es “el mejor” en abstracto. La elección depende de lo que ya usa la organización, del equipo que lo mantendrá y del tipo de flujo. Lo que sí comparten todos es la necesidad de describir el flujo como un **grafo dirigido acíclico**: Un conjunto de pasos unidos por flechas que indican dependencias, sin ciclos, de modo que siempre existe un orden en que ejecutarlos. Es la misma estructura que ya vimos en los pipelines de <strong><font color='darkmagenta'>Kedro</font></strong>.
+
+::: {.callout-note}
+## ¿Qué queda por hacer después de empaquetar el proyecto?
+
+Recordemos el mapa de probabilidades de daño en pilares de la última clase de Kedro. Habíamos definido las funciones que calculaban las características, cómo se conectaban entre sí y dónde quedaba el archivo GeoJSON. Supongamos que ahora nos piden actualizar el mapa cada vez que se reciba una nueva tabla de pilares. ¿En qué parte del código de inferencia tendríamos que revisar si llegó la tabla?
+
+Podemos conservar el pipeline y encomendarle al orquestador que detecte la llegada del archivo, solicite la ejecución y registre su resultado. En el historial nos interesará distinguir, por ejemplo, una ejecución que terminó de otra que tendremos que reintentar. Una alternativa para integrar ambas herramientas consiste en traducir los nodos del proyecto a las unidades que ejecuta el orquestador, como se propone en los complementos `kedro-airflow` y `kedro-dagster`.
+:::
+
+### Tareas versus activos de datos
+
+La mayoría de los orquestadores clásicos están **centrados en tareas**: El usuario describe qué hacer (descargar, limpiar, entrenar) y en qué orden, y el orquestador lo ejecuta. Los datos que cada tarea lee y escribe son asunto de la tarea; el orquestador no sabe que existen. Si preguntamos a <strong><font color="dodgerblue">Apache Airflow</font></strong> “¿cuándo se actualizó por última vez la tabla de variables?”, no tiene cómo respondernos, porque nunca supo que había una tabla: Sólo sabe que la tarea `build_features` terminó bien a las 19:42.
+
+<strong><font color='darkmagenta'>Dagster</font></strong> invierte el punto de vista. Su unidad central es el **asset** (activo de datos): Un objeto persistente que el flujo produce y que a alguien le importa, como una tabla, un archivo, un conjunto de variables, un modelo entrenado o una serie de estimaciones. En lugar de declarar tareas, declaramos los assets que queremos que existan y, para cada uno, la función que lo calcula a partir de otros assets. El orquestador deduce el orden de ejecución de esas dependencias, igual que <strong><font color='darkmagenta'>Kedro</font></strong> deduce el orden de los nodos a partir de los nombres de sus entradas y salidas.
+
+La diferencia parece de vocabulario, pero cambia las preguntas que el sistema puede responder:
+
+- **Linaje:** Para cada asset, de qué otros assets depende y cuáles dependen de él.
+- **Frescura:** Cuándo se materializó por última vez y si sus insumos cambiaron desde entonces.
+- **Calidad:** Qué chequeos se ejecutaron sobre él, si pasaron y con qué valores.
+- **Historia:** Cada materialización queda registrada con sus metadatos (número de filas, métricas, ruta del archivo), de modo que podemos comparar la de hoy con la de la semana pasada.
+
+La **materialización** de un asset es el acto de ejecutar su función y guardar el resultado. Es el equivalente de “correr un nodo”, pero dicho desde el punto de vista del dato: No decimos que se ejecutó la tarea de variables, sino que se materializó la tabla de variables.
+
+La @tbl-kedro-versus-dagster resume cómo se corresponden las ideas de ambas herramientas. Ojo: Las correspondencias son aproximadas, porque cada herramienta resuelve un problema distinto:
+
+| Idea | <strong><font color='darkmagenta'>Kedro</font></strong> | <strong><font color='darkmagenta'>Dagster</font></strong> |
+|---|---|---|
+| Unidad de cálculo | Nodo (una función pura) | Asset (una función que produce un activo de datos) |
+| Dependencias | Nombres de entradas y salidas de los nodos | Parámetros de la función del asset |
+| Grafo | Pipeline | Grafo de assets (linaje) |
+| Lectura y escritura de datos | Catálogo de datos | I/O managers |
+| Conexiones externas | Credenciales y datasets | Recursos |
+| Parámetros | `parameters.yml` | Clases de configuración (`dg.Config`) |
+| Calidad de los datos | Hooks o nodos de validación | Asset checks |
+| Ejecución | `kedro run`, a pedido | Runs a pedido, programados o gatillados por eventos |
+| Visualización | <strong><font color='darkmagenta'>Kedro-Viz</font></strong> | La interfaz web de <strong><font color='darkmagenta'>Dagster</font></strong> |
+
+: Correspondencia aproximada entre los conceptos de <strong><font color='darkmagenta'>Kedro</font></strong> y de <strong><font color='darkmagenta'>Dagster</font></strong>. {#tbl-kedro-versus-dagster}
+
+## Instalación de <font color='darkmagenta'>Dagster</font>
+
+<strong><font color='darkmagenta'>Dagster</font></strong> requiere Python 3.11 o superior y se distribuye en varios paquetes. El núcleo, `dagster`, contiene la librería con la que definimos assets, chequeos y programaciones. La interfaz web vive en `dagster-webserver`, y la herramienta de línea de comandos `dg`, con la que creamos y ejecutamos proyectos, en `dagster-dg-cli`. Como siempre, la recomendación es instalarlos dentro de un entorno virtual propio:
+
+```bash
+# Creamos y activamos un entorno virtual (en Windows).
+python -m venv .venv
+.venv\Scripts\activate
+
+# Instalamos el núcleo, la interfaz web y la línea de comandos.
+pip install dagster dagster-webserver dagster-dg-cli
+```
+
+La documentación de <strong><font color='darkmagenta'>Dagster</font></strong> recomienda, además, <strong><font color="dodgerblue">uv</font></strong>, un administrador de paquetes y entornos de Python escrito en <strong><font color="firebrick">Rust</font></strong>, mucho más rápido que `pip`. Con él, el comando `uvx create-dagster@latest project nombre-del-proyecto` descarga el creador de proyectos, genera la estructura de carpetas y crea el entorno virtual en un solo paso. Usaremos ese creador más adelante.
+
+Comprobemos la instalación. La herramienta `dg` es un programa ejecutable que quedó en la misma carpeta que el intérprete de Python del entorno. Igual que hicimos con <strong><font color='darkmagenta'>Kedro</font></strong>, definamos una función auxiliar que la ejecuta y limpia su salida. La función desactiva los colores de la terminal y la telemetría de <strong><font color='darkmagenta'>Dagster</font></strong> (un registro anónimo de uso), indica la carpeta donde <strong><font color='darkmagenta'>Dagster</font></strong> guarda su historial y reemplaza las rutas propias de esta máquina, que no le dicen nada a quien lee:
+
+```{python}
+def run_dg(arguments, cwd, dagster_home=None, last_lines=None):
+    """
+    Ejecuta un comando de `dg` en un proceso nuevo y retorna su salida limpia.
+
+    Parámetros:
+        arguments: Lista con los argumentos que siguen a `dg`, por ejemplo `["--version"]`.
+        cwd: Carpeta desde la que se ejecuta el comando.
+        dagster_home: Carpeta donde Dagster guarda su historial. Si es `None`, Dagster
+            usa un historial temporal que se pierde al terminar el comando.
+        last_lines: Cantidad de líneas finales que se conservan. Si es `None`, se
+            conservan todas.
+
+    Retorna:
+        La salida del comando como texto, sin rutas locales.
+    """
+    # Preparamos las variables de entorno del proceso nuevo.
+    env = {
+        **os.environ,
+        "NO_COLOR": "1",
+        "COLUMNS": "100",
+        "PYTHONIOENCODING": "utf-8",
+        "DAGSTER_DISABLE_TELEMETRY": "true",
+        "PYTHONPATH": str(Path(cwd) / "src"),
+    }
+    if dagster_home is not None:
+        env["DAGSTER_HOME"] = str(dagster_home)
+
+    # Ejecutamos dg desde la carpeta de ejecutables del intérprete de este notebook.
+    dg_exe = Path(sys.executable).parent / "dg"
+    completed = subprocess.run(
+        [str(dg_exe), *arguments],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    # Limpiamos la salida línea a línea.
+    lines = []
+    for line_i in (completed.stdout + completed.stderr).splitlines():
+        clean_i = line_i.replace(str(WORK_DIR) + os.sep, "").replace(str(WORK_DIR), ".")
+        clean_i = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "<ruta local>", clean_i)
+        lines.append(clean_i.rstrip())
+
+    # Conservamos sólo las últimas líneas cuando se solicita.
+    if last_lines is not None:
+        lines = lines[-last_lines:]
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
+```
+
+Ya podemos consultar la versión instalada, junto con la del núcleo:
+
+```{python}
+# Consultamos la versión de la línea de comandos y del núcleo de Dagster.
+print(run_dg(["--version"], cwd=WORK_DIR))
+print(f"dagster, version {dg.__version__}")
+```
+
+Ambas versiones coinciden, como debe ser: Los paquetes de <strong><font color='darkmagenta'>Dagster</font></strong> se publican juntos y conviene instalarlos siempre en la misma versión.
+
+::: {.callout-note}
+## La carpeta `DAGSTER_HOME`
+
+<strong><font color='darkmagenta'>Dagster</font></strong> guarda el historial de ejecuciones, los registros y los resultados de los chequeos en una base de datos local, dentro de la carpeta que indica la variable de entorno `DAGSTER_HOME`. Si la variable no existe, usa una carpeta temporal y el historial se pierde al terminar el proceso. En esa misma carpeta podemos dejar un archivo `dagster.yaml` con la configuración de la instancia; por ejemplo, las líneas `telemetry:` y `enabled: false` desactivan la telemetría de forma permanente. En un servidor de producción, el historial suele vivir en una base de datos <strong><font color="dodgerblue">PostgreSQL</font></strong> compartida en lugar de archivos locales.
+:::
+
+## Conceptos esenciales
+
+<strong><font color='darkmagenta'>Dagster</font></strong> tiene un vocabulario propio, y conviene recorrerlo antes de escribir código. Casi todos sus conceptos tienen un equivalente en otros orquestadores, aunque con otro nombre, así que el esfuerzo de aprenderlos se aprovecha más allá de esta herramienta. Los agrupamos según la pregunta que responden.
+
+### ¿Qué queremos que exista?
+
+- **Asset:** Un activo de datos persistente, como una tabla, un archivo, un modelo o una serie de estimaciones, junto con la función que lo calcula. Se define decorando una función con `@dg.asset`. Su nombre (la **clave** del asset, *asset key*) es, por defecto, el nombre de la función. Las dependencias se declaran como parámetros: Si la función del asset `shift_tonnage` recibe un parámetro llamado `feeder_readings`, entonces `shift_tonnage` depende del asset `feeder_readings`. En otros orquestadores, la idea más cercana es la de un *dataset* o una tabla de salida de una tarea.
+- **Materialización:** La ejecución de la función de un asset y el almacenamiento de su resultado. Cada materialización queda registrada con su fecha, su ejecución de origen y sus metadatos.
+- **Asset check:** Una función que verifica una propiedad de un asset (que no tenga días duplicados, que su cobertura supere un umbral, que un modelo le gane a una referencia) y retorna si pasó o no, con metadatos que explican el resultado. Se define con `@dg.asset_check`. Un chequeo puede ser **bloqueante**: Si falla, los assets que dependen del asset revisado no se materializan. Es la versión de <strong><font color='darkmagenta'>Dagster</font></strong> de las pruebas de calidad de datos que otras herramientas, como <strong><font color='darkmagenta'>Great Expectations</font></strong> o las pruebas de <strong><font color="dodgerblue">dbt</font></strong>, ofrecen por separado.
+
+### ¿Cómo se conecta con el mundo?
+
+- **Recurso** (*resource*): Un objeto que da acceso a un sistema externo, como una base de datos, un historizador de procesos, una API o un servicio de almacenamiento. Se define heredando de `dg.ConfigurableResource` y se entrega a los assets que lo piden por su nombre. Separar el recurso del asset permite, por ejemplo, usar un archivo local en desarrollo y el historizador real en producción sin tocar la lógica. Es lo que otros orquestadores llaman conexiones (*connections*) o *hooks*.
+- **I/O manager:** Un recurso especial que decide cómo se guarda el valor que retorna un asset y cómo se lee cuando otro asset lo necesita. Por defecto, <strong><font color='darkmagenta'>Dagster</font></strong> guarda cada valor con `pickle` en una carpeta local, pero podemos escribir uno que guarde tablas en Parquet, en una base de datos o en la nube. Cumple el mismo papel que el catálogo de datos de <strong><font color='darkmagenta'>Kedro</font></strong>: Que las funciones no sepan dónde viven los datos.
+- **Configuración:** Los parámetros que se pueden cambiar al lanzar una ejecución, sin editar el código. Se declaran como clases que heredan de `dg.Config`, con sus campos tipados y sus valores por defecto. Equivalen a los archivos de parámetros de <strong><font color='darkmagenta'>Kedro</font></strong>.
+
+### ¿Cuándo y cómo se ejecuta?
+
+- **Job:** Una selección de assets que se ejecutan juntos. Se define con `dg.define_asset_job()`. Es la unidad que se programa y que se lanza desde la interfaz o la línea de comandos.
+- **Op y graph:** Antes de los assets, la unidad de cálculo de <strong><font color='darkmagenta'>Dagster</font></strong> era el *op*, una tarea, y un *graph* era un grafo de ops. Siguen existiendo para flujos que no producen activos de datos (por ejemplo, enviar un correo), pero la documentación actual recomienda partir siempre por los assets. Por dentro, cada asset se ejecuta como un op.
+- **Run:** Una ejecución concreta de un job, con su identificador, su configuración, sus registros y el resultado de cada paso. Es el equivalente de una corrida de `kedro run`, pero queda guardada en el historial.
+- **Executor:** El componente que decide cómo se ejecutan los pasos de un run. El ejecutor por defecto lanza cada paso en un proceso separado, lo que permite ejecutar en paralelo los pasos independientes.
+- **Schedule:** Una programación que lanza un job según una expresión <strong><font color="dodgerblue">cron</font></strong>. Se define con `dg.ScheduleDefinition`. Es el reemplazo directo de <strong><font color="dodgerblue">cron</font></strong>, pero con historial, interfaz y reintentos.
+- **Sensor:** Una función que <strong><font color='darkmagenta'>Dagster</font></strong> evalúa periódicamente y que lanza un job cuando ocurre un evento, por ejemplo, cuando aparece un archivo nuevo en una carpeta. Otros orquestadores los llaman *triggers*.
+- **Partición:** Una forma de dividir un asset en porciones, típicamente por tiempo (un archivo por día), para materializar sólo las porciones nuevas en lugar de recalcular todo. Las particiones son fundamentales con datos de planta, que crecen cada hora, y les dedicaremos una clase propia.
+
+### ¿Cómo se organiza el proyecto?
+
+- **Definitions:** El objeto que reúne todo lo que <strong><font color='darkmagenta'>Dagster</font></strong> debe conocer de un proyecto: Assets, chequeos, recursos, jobs, programaciones y sensores. Sólo lo que está en `dg.Definitions` aparece en la interfaz y se puede ejecutar.
+- **Code location:** Un conjunto de definiciones que se carga en un mismo entorno de Python. Una organización puede tener varias, una por proyecto, de modo que cada una tenga sus propias dependencias sin interferir con las demás.
+- **Componente:** Una plantilla que construye definiciones a partir de una configuración en YAML. Por ejemplo, un componente podría generar un asset de ingesta por cada señal listada en un archivo, sin repetir el mismo código diez veces. <strong><font color='darkmagenta'>Dagster</font></strong> trae componentes para integrarse con otras herramientas, y podemos escribir los nuestros.
+
+### Una primera demostración
+
+Veamos varios de estos conceptos funcionando, antes de armar un proyecto completo. Consideremos un turno de 12 horas en la correa que alimenta un molino SAG. Queremos tres assets: Las lecturas horarias de alimentación del turno, el tonelaje total y la utilización (la fracción de horas en que la correa operó), más un chequeo que avise si la utilización cae bajo 90%. Definamos primero la configuración del asset de lecturas, que fijará la duración del turno:
+
+```{python}
+class ShiftConfig(dg.Config):
+    """Parámetros del turno."""
+
+    shift_h: int = 12
+```
+
+La clase `ShiftConfig` hereda de `dg.Config`, que a su vez se apoya en <strong><font color='darkmagenta'>Pydantic</font></strong>, una librería que valida que cada campo tenga el tipo declarado. Si alguien lanza la ejecución con `shift_h="doce"`, <strong><font color='darkmagenta'>Dagster</font></strong> rechazará la configuración antes de ejecutar nada. Definamos ahora los tres assets y el chequeo:
+
+```{python}
+@dg.asset
+def feeder_readings(config: ShiftConfig) -> pd.Series:
+    """Alimentación horaria de la correa durante el turno, en t/h."""
+    hours = pd.date_range("2016-05-02 08:00", periods=12, freq="h")
+    readings = pd.Series(
+        [
+            2210.0, 2265.0, 2190.0, 0.0, 0.0, 1980.0,
+            2240.0, 2300.0, 2275.0, 2250.0, 2205.0, 2230.0,
+        ],
+        index=hours,
+        name="feed_tph",
+    )
+    return readings.iloc[: config.shift_h]
+
+
+@dg.asset
+def shift_tonnage(feeder_readings: pd.Series) -> float:
+    """Tonelaje total del turno, en toneladas."""
+    return float(feeder_readings.sum())
+
+
+@dg.asset
+def shift_utilization(feeder_readings: pd.Series) -> float:
+    """Fracción de las horas del turno en que la correa operó."""
+    return float(feeder_readings.gt(0).mean())
+
+
+@dg.asset_check(asset=shift_utilization)
+def utilization_above_target(shift_utilization: float) -> dg.AssetCheckResult:
+    """La utilización del turno debe ser de al menos 90%."""
+    return dg.AssetCheckResult(
+        passed=shift_utilization >= 0.90,
+        metadata={"utilization": round(shift_utilization, 3)},
+    )
+```
+
+Notemos tres detalles. Primero, ninguna función llama a otra: El asset `shift_tonnage` recibe un parámetro llamado `feeder_readings`, y eso basta para que <strong><font color='darkmagenta'>Dagster</font></strong> entienda que depende del asset del mismo nombre y le entregue su valor. Segundo, el asset `feeder_readings` recibe su configuración a través de un parámetro llamado `config`, anotado con la clase `ShiftConfig`. Tercero, el chequeo declara con `asset=shift_utilization` qué asset revisa, y recibe su valor de la misma forma que un asset recibe sus dependencias. Como cada hora de una correa a unas 2200 t/h equivale a 2200 toneladas, sumar las lecturas horarias entrega directamente el tonelaje del turno.
+
+La función `dg.materialize()` ejecuta un conjunto de assets dentro del proceso actual, sin servidor ni interfaz. Es la forma más simple de probar assets mientras los escribimos. Para que no imprima su registro detallado, le pasamos una configuración que sólo deja pasar mensajes de nivel `WARNING` o superior:
+
+```{python}
+# Configuración de registro que silencia los mensajes informativos de Dagster.
+QUIET_LOGGERS = {"console": {"config": {"log_level": "WARNING"}}}
+
+# Materializamos los tres assets y el chequeo, con la configuración por defecto.
+shift_result = dg.materialize(
+    [feeder_readings, shift_tonnage, shift_utilization, utilization_above_target],
+    run_config=dg.RunConfig(loggers=QUIET_LOGGERS),
+)
+
+# Revisamos el resultado del run y el valor de cada asset.
+print(f"Run exitoso: {shift_result.success}")
+print(f"Tonelaje del turno: {shift_result.output_for_node('shift_tonnage'):.0f} t")
+print(f"Utilización del turno: {shift_result.output_for_node('shift_utilization'):.1%}")
+```
+
+El run terminó bien: Se movieron 22145 toneladas en el turno, con una utilización de 83.3%, porque la correa estuvo detenida dos de las doce horas. Veamos qué dijo el chequeo:
+
+```{python}
+# Revisamos la evaluación de cada chequeo del run.
+for evaluation_i in shift_result.get_asset_check_evaluations():
+    utilization_i = evaluation_i.metadata["utilization"].value
+    print(
+        f"{evaluation_i.check_name}: {'pasó' if evaluation_i.passed else 'no pasó'} "
+        f"(utilización {utilization_i})"
+    )
+```
+
+El chequeo no pasó, y eso es justo lo que queríamos ver: Que un chequeo falle no hace fallar el run. Los assets se materializaron igual y el resultado del chequeo quedó registrado, para que alguien lo revise. Si quisiéramos detener los assets que dependen de `shift_utilization` cuando la utilización es baja, declararíamos el chequeo con `blocking=True`, como haremos más adelante.
+
+Finalmente, cambiemos la configuración sin tocar el código. Lancemos sólo los dos primeros assets con un turno de seis horas, entregando una instancia de `ShiftConfig` para el asset `feeder_readings`:
+
+```{python}
+# Materializamos sólo las lecturas y el tonelaje, con un turno de seis horas.
+half_shift_result = dg.materialize(
+    [feeder_readings, shift_tonnage],
+    run_config=dg.RunConfig(
+        ops={"feeder_readings": ShiftConfig(shift_h=6)},
+        loggers=QUIET_LOGGERS,
+    ),
+)
+half_tonnage = half_shift_result.output_for_node("shift_tonnage")
+print(f"Tonelaje de las primeras seis horas: {half_tonnage:.0f} t")
+```
+
+La configuración se entrega por asset, bajo la clave `ops` (recordemos que cada asset se ejecuta como un op). El tonelaje de las primeras seis horas, 8645 toneladas, es bastante menos de la mitad del total, porque las dos horas detenidas cayeron justo en esa mitad del turno.
+
+Esta demostración vive entera en un notebook, que es justo lo que el módulo anterior nos enseñó a evitar. Un proyecto real de <strong><font color='darkmagenta'>Dagster</font></strong> reparte estas definiciones en archivos, dentro de una estructura de carpetas estándar, y las ejecuta con la herramienta `dg`. Para armarlo necesitamos primero un problema que valga la pena.
+
+## El problema: Un sensor virtual de P80
+
+El caso que nos acompañará en todo este módulo viene del corazón de una planta concentradora de sulfuros de cobre: El paso entre la molienda y la flotación.
+
+### El P80 y su importancia en la flotación
+
+La **flotación** separa las partículas que contienen el mineral de interés (por ejemplo, la calcopirita, un sulfuro de cobre) de la ganga, el resto de la roca. Para que una partícula de calcopirita flote, tiene que estar **liberada**, es decir, expuesta en su superficie y no encerrada dentro de un fragmento de ganga. La molienda existe para eso: Reducir la roca hasta un tamaño en que el mineral quede liberado. Pero moler más de la cuenta también es un problema, porque consume energía (la molienda es, por lejos, el mayor consumidor de energía de una concentradora) y porque las partículas demasiado finas flotan mal. Hay, entonces, una ventana de tamaño en que la flotación rinde mejor, y la operación intenta mantenerse dentro de ella.
+
+El tamaño de un producto de molienda no es un número, sino una distribución: Hay partículas de todos los tamaños. Para resumirla, la industria usa el **P80**, el tamaño de malla por el que pasa el 80% de la masa del producto. Si $F(s)$ es la fracción acumulada de la masa compuesta por partículas de tamaño menor que $s$, el P80 es el tamaño que cumple:
+
+::: {.eq-scroll}
+$$
+F\left(P_{80}\right) = 0.8
+\tag{1.1}
+$$
+:::
+
+Se mide en micrones (µm). Un P80 de 250 µm significa que el 80% de la masa pasa por una malla de 250 µm y el 20% restante es más grueso. Mientras más bajo el P80, más fino es el producto.
+
+### El circuito y sus señales
+
+La @fig-circuito-molienda-p80 muestra el circuito de molienda del caso de estudio. El mineral llega desde el acopio por una correa y entra a un molino SAG (del inglés *semi-autogenous grinding*), un cilindro rotatorio de gran diámetro que muele la roca usando como medios de molienda las propias rocas y una carga de bolas de acero. Un harnero separa la descarga del SAG: Los fragmentos gruesos que el molino no logra moler, llamados *pebbles*, se chancan y vuelven al molino, y el resto pasa a un cajón desde donde se bombea a una batería de **hidrociclones**. Un hidrociclón es un clasificador sin partes móviles: La pulpa entra a presión de forma tangencial, gira, y la fuerza centrífuga envía las partículas gruesas hacia la pared y hacia abajo (la descarga, o *underflow*), mientras las finas salen por arriba (el rebose, u *overflow*). La descarga va a un molino de bolas, que la remuele y la devuelve al cajón; el rebose, ya fino, es la alimentación de la flotación.
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales del conjunto de datos. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"sag_water_m3h"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_tph"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_power_kw")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+El problema está en la última caja. El P80 de la alimentación a flotación se mide con un **ensayo manual de laboratorio**: Se toma una muestra de pulpa, se seca, se tamiza por una serie de mallas y se calcula el tamaño por el que pasa el 80% de la masa. El resultado se registra una vez por **día de producción**, a las 18:00, y el día de producción va desde las 19:00 del día anterior hasta las 19:00 del día en curso. Un dato diario, que llega al final de la jornada, sirve para el reporte, pero no para operar: Cuando el ensayo dice que el producto estuvo grueso, el turno que lo produjo ya terminó.
+
+Un **sensor virtual** (en inglés, *soft sensor*) es un modelo que estima una variable difícil o cara de medir a partir de otras que se miden continuamente. Aquí queremos estimar el P80 cada dos horas usando las señales que el historizador registra cada hora, y queremos que el modelo se actualice solo cada día, cuando llega el ensayo nuevo. Es un caso ideal para un orquestador: Dos fuentes que llegan con ritmos distintos, una etiqueta con errores de registro que hay que vigilar, un modelo que se reentrena y una salida que otros sistemas consumen.
+
+### Qué esperamos de la física
+
+Antes de mirar los datos, conviene preguntarnos qué señales deberían mover el P80 y en qué dirección. La relación clásica entre energía y tamaño es la **ley de Bond**, que vincula la energía específica $W$ que se entrega al mineral (en kWh/t, la energía por tonelada) con los tamaños de alimentación $F_{80}$ y de producto $P_{80}$, ambos en micrones:
+
+::: {.eq-scroll}
+$$
+W = 10\, W_{i} \left( \frac{1}{\sqrt{P_{80}}} - \frac{1}{\sqrt{F_{80}}} \right)
+\tag{1.2}
+$$
+:::
+
+donde $W_{i}$ es el **índice de trabajo de Bond** (en inglés, *Bond work index*, BWI), una medida de la dureza del mineral en kWh/t. La ecuación (1.2) dice que, para un mismo mineral, entregar más energía por tonelada produce un P80 más fino, y que un mineral más duro (mayor $W_{i}$) necesita más energía para llegar al mismo tamaño. De ahí salen nuestras expectativas:
+
+- **Alimentación** (`feed_tph`): Con la potencia de los molinos casi fija, más toneladas por hora significan menos energía por tonelada y, por lo tanto, un producto más grueso.
+- **Energía específica** (potencia dividida por alimentación): Más kWh/t, producto más fino.
+- **Dureza del mineral** (`ore_bwi_kwh_t`, y el parámetro de impacto `ore_axb`, que mide la resistencia del mineral a la fractura por impacto en el SAG; mientras mayor, más blando): Un mineral más duro debería dar un producto más grueso.
+- **Clasificación** (`cyclone_pressure_bar`): Una mayor presión de alimentación a los hidrociclones aumenta la fuerza centrífuga y desplaza el corte hacia tamaños más finos.
+
+Ojo: Estas son tendencias esperadas, no relaciones garantizadas. En una planta real las variables se mueven juntas (cuando el mineral es duro, la operación baja la alimentación), y el modelo verá el efecto combinado.
+
+### Los datos
+
+Los datos provienen de un circuito de molienda real y cubren poco menos de tres años de operación. La primera fuente es el archivo <strong><font color="forestgreen">`grinding_hourly.csv`</font></strong>, con una fila por hora y las siguientes columnas:
+
+- `timestamp`: Inicio de cada hora, en hora local.
+- `feed_tph`: Alimentación fresca al molino SAG, en t/h.
+- `sag_power_kw` y `ball_mill_power_kw`: Potencia de los molinos SAG y de bolas, en kW.
+- `sag_solids_pct`: Porcentaje de sólidos en peso de la pulpa del SAG.
+- `cyclone_pressure_bar`: Presión de alimentación a los hidrociclones, en bar.
+- `pebbles_tph`: Flujo de pebbles que se recircula al SAG, en t/h.
+- `sag_water_m3h`: Agua de proceso agregada al SAG, en m³/h.
+- `ore_bwi_kwh_t` y `ore_axb`: Índice de trabajo de Bond y parámetro de impacto del mineral alimentado, estimados desde el modelo de bloques de la mina.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/grinding_hourly.csv" download="grinding_hourly.csv">Descargar grinding_hourly.csv</a>
+</div>
+
+La segunda fuente es el archivo <strong><font color="forestgreen">`p80_lab_daily.csv`</font></strong>, con un ensayo por día de producción: La hora de registro (`sample_time`) y el P80 informado por el laboratorio (`p80_um`), en micrones:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/p80_lab_daily.csv" download="p80_lab_daily.csv">Descargar p80_lab_daily.csv</a>
+</div>
+
+Echemos un vistazo a ambas fuentes antes de orquestar nada. Leamos las señales horarias:
+
+```{python}
+# Leemos las señales horarias de molienda.
+hourly = pd.read_csv(
+    "datasets/grinding_hourly.csv",
+    parse_dates=["timestamp"],
+    index_col="timestamp",
+)
+hourly.describe().T.round(2)
+```
+
+Son 24369 horas, desde enero de 2016 hasta octubre de 2018. La tabla ya muestra un rasgo típico de los datos de planta: Todas las señales tienen mínimos cercanos a cero, o incluso negativos, que corresponden a las horas con el molino detenido, cuando los instrumentos registran ruido alrededor de cero. Cerca del 7% de las horas tiene una alimentación menor que 400 t/h. Esas horas no dicen nada sobre el P80 del producto y tendremos que excluirlas. Las columnas de dureza, además, tienen unos 4700 `NaN`, en los periodos en que el modelo de bloques no logró asignar el mineral alimentado. Leamos ahora los ensayos de laboratorio:
+
+```{python}
+# Leemos los ensayos diarios de P80.
+lab = pd.read_csv("datasets/p80_lab_daily.csv", parse_dates=["sample_time"])
+lab["p80_um"].describe().round(1)
+```
+
+Hay 954 ensayos, pero el resumen tiene algo muy raro: Un máximo de casi 26000 µm, ¡26 milímetros!, el tamaño de una piedra, no el de una pulpa que va a flotación. Es un error de digitación evidente. Antes de culpar a un único valor, grafiquemos la serie completa, recortando el eje vertical para que ese valor no aplaste al resto. Primero marquemos los ensayos sospechosos: Los que caen fuera de un rango físicamente plausible y, de paso, los que superan los 340 µm, para mirarlos con más cuidado:
+
+```{python}
+# Marcamos los ensayos fuera de rango y los ensayos altos dentro del rango.
+lab_flags = lab.assign(
+    day_of_month=lab["sample_time"].dt.day,
+    out_of_range=~lab["p80_um"].between(100, 550),
+    high=lab["p80_um"].between(340, 550),
+)
+
+# Contamos los ensayos altos según el día del mes en que se registraron.
+lab_flags.loc[lab_flags["high"], "day_of_month"].value_counts()
+```
+
+Aquí aparece algo mucho más interesante que un error de digitación. De los 44 ensayos con P80 sobre 340 µm, 43 se registraron un día 11 o un día 16 del mes. Ningún fenómeno de molienda sabe qué día del mes es: Un patrón así apunta a un procedimiento (un ensayo distinto, una muestra de otro punto, un registro mal configurado) que se repite en esas fechas, no al comportamiento del circuito. La @fig-ensayos-p80 lo muestra en el tiempo:
+
+```{python}
+#| label: fig-ensayos-p80
+#| fig-cap: "P80 diario de la alimentación a flotación informado por el laboratorio. Los ensayos de los días 11 y 16 de cada mes con P80 sobre 340 µm forman un artefacto recurrente, separado del resto de la serie. El error de digitación de casi 26000 µm queda fuera del eje: La línea punteada marca su fecha y la flecha apunta hacia arriba, donde quedaría su valor."
+#| echo: false
+
+# Separamos los ensayos regulares, el artefacto recurrente y el error de digitación.
+artefact = lab_flags["high"] & lab_flags["day_of_month"].isin([11, 16])
+regular = lab_flags[~artefact & ~lab_flags["out_of_range"]]
+typo = lab_flags[lab_flags["out_of_range"]].iloc[0]
+
+# Graficamos la serie de ensayos.
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(
+    regular["sample_time"],
+    regular["p80_um"],
+    color="tab:blue",
+    linewidth=0.8,
+    label="Ensayos regulares",
+)
+ax.scatter(
+    lab_flags.loc[artefact, "sample_time"],
+    lab_flags.loc[artefact, "p80_um"],
+    color="tab:red",
+    s=18,
+    zorder=3,
+    label="Días 11 y 16 sobre 340 µm",
+)
+
+# Marcamos la fecha del error de digitación con una línea punteada y una flecha
+# que apunta hacia arriba, fuera del eje, donde quedaría su valor.
+ax.axvline(
+    typo["sample_time"],
+    color="black",
+    linewidth=0.8,
+    linestyle=":",
+)
+ax.annotate(
+    "",
+    xy=(typo["sample_time"], 1.0),
+    xycoords=("data", "axes fraction"),
+    xytext=(typo["sample_time"], 0.86),
+    textcoords=("data", "axes fraction"),
+    arrowprops={"arrowstyle": "-|>", "color": "black"},
+)
+ax.annotate(
+    f"Error de digitación ({typo['sample_time']:%d-%m-%Y}):\n"
+    f"{typo['p80_um']:.0f} µm, fuera del eje",
+    xy=(typo["sample_time"], 0.93),
+    xycoords=("data", "axes fraction"),
+    xytext=(-8, 0),
+    textcoords="offset points",
+    ha="right",
+    va="center",
+)
+ax.set_ylim(100, 480)
+ax.set_ylabel("P80 (µm)")
+ax.set_title(
+    "Ensayos diarios de P80 de la alimentación a flotación",
+    loc="left",
+    fontweight="bold",
+)
+ax.legend(loc="lower left")
+plt.show()
+```
+
+Entre los percentiles 5 y 95 de la serie regular encontramos valores de P80 de aproximadamente 225 a 300 µm. Fijémonos en la franja de puntos rojos sobre estos valores. Si tuviésemos sólo la distribución de frecuencias, ¿se nos habría ocurrido revisar el día del mes en que se tomó cada muestra?
+
+Para estudiar la incidencia de estos ensayos dejaremos los registros originales en la tabla e identificaremos mediante un parámetro los días en que aplicaremos la regla de descarte. Llevaremos también la cuenta de cuántos ensayos dejamos fuera del ajuste. Queda pendiente averiguar con el laboratorio cómo se toma la muestra y cómo se registra el resultado los días 11 y 16. La periodicidad que observamos en la figura, por sí sola, difícilmente nos permitiría identificar la causa.
+
+### Un modelo consistente con la granularidad de la etiqueta
+
+Queda resolver un detalle de fondo. La etiqueta es diaria, pero queremos estimaciones cada dos horas. Si ajustamos un modelo con datos diarios, ¿por qué podríamos aplicarlo a bloques de dos horas?
+
+Dividamos el día de producción $d$ en bloques de dos horas $b \in B_{d}$, y llamemos $\mathbf{x}_{b} \in \mathbb{R}^{n}$ al vector de las $n$ variables promediadas en el bloque $b$ (alimentación, energías específicas, dureza y demás). Usaremos un modelo lineal, que estima el P80 de cada bloque como:
+
+::: {.eq-scroll}
+$$
+\hat{y}_{b} = \beta_{0} + \boldsymbol{\beta}^{\top}\mathbf{x}_{b}
+\tag{1.3}
+$$
+:::
+
+Si el ensayo diario representa el producto medio del día, lo natural es compararlo con la media de las estimaciones de sus bloques. Y como el modelo es lineal, esa media es la estimación sobre las variables medias del día:
+
+::: {.eq-scroll}
+$$
+\frac{1}{\left|B_{d}\right|}\sum_{b \in B_{d}} \hat{y}_{b} = \beta_{0} + \boldsymbol{\beta}^{\top}\left(\frac{1}{\left|B_{d}\right|}\sum_{b \in B_{d}} \mathbf{x}_{b}\right) = \beta_{0} + \boldsymbol{\beta}^{\top}\overline{\mathbf{x}}_{d}
+\tag{1.4}
+$$
+:::
+
+donde $\left|B_{d}\right|$ es el número de bloques válidos del día y $\overline{\mathbf{x}}_{d}$ la media de sus variables. La ecuación (1.4) nos dice que basta ajustar $\beta_{0}$ y $\boldsymbol{\beta}$ con las medias diarias, que es la granularidad de la etiqueta, y aplicar los mismos coeficientes a cada bloque: La media de las estimaciones de dos horas reproducirá exactamente la estimación diaria. Esta idea se conoce como **desagregación temporal**, y es la razón por la que preferimos aquí un modelo lineal en las variables a uno de árboles, cuya media sobre los bloques no coincide con su predicción sobre la media.
+
+Para estimar los coeficientes usaremos un **modelo de regresión lineal regularizado de tipo “red elástica”** (del inglés *elastic net*), que penaliza a la vez la suma de los valores absolutos de los coeficientes (como la regresión Lasso) y la suma de sus cuadrados (como la regresión Ridge). La primera penalización tiende a anular los coeficientes de las variables que no aportan, y la segunda estabiliza el ajuste cuando las variables están correlacionadas, como ocurre aquí con la alimentación y las energías específicas. La intensidad de la penalización se elegirá por validación cruzada, respetando el orden temporal de los días.
+
+::: {.callout-note}
+## ¿Qué podemos verificar con un ensayo diario?
+
+Consideremos dos bloques con estimaciones de 240 y 280 µm. Si intercambiamos las estimaciones, la media sigue siendo 260 µm. Al compararla con un ensayo diario obtendríamos exactamente el mismo error en ambos casos, aun cuando en uno de ellos el producto se estaría engrosando y en el otro se estaría afinando.
+
+La ecuación (1.4) nos permite verificar la consistencia entre dos cálculos efectuados con el mismo modelo. Para extender el ejercicio a una base de *splines*, por ejemplo, tendríamos que evaluar las funciones base en cada bloque y **promediar las variables ya transformadas** antes de ajustar los coeficientes. Evaluar un spline en la media de la alimentación puede darnos un valor distinto de la media de sus evaluaciones.
+
+También podríamos incorporar como característica la granulometría que mide una cámara sobre la correa de alimentación. Para evaluar la variación del producto dentro del día necesitaríamos mediciones del producto con una frecuencia comparable a la de las estimaciones.
+:::
+
+## Un proyecto de <font color='darkmagenta'>Dagster</font> paso a paso
+
+Ya tenemos el problema, los datos y el modelo. Ahora los convertiremos en un proyecto de <strong><font color='darkmagenta'>Dagster</font></strong>, siguiendo el mismo orden del tutorial oficial de la herramienta: Primero creamos el proyecto, luego definimos los assets y sus dependencias, después los recursos que los conectan con los datos, la configuración, los chequeos y, al final, el job y la programación que los ejecutan todos los días. Igual que en el módulo de <strong><font color='darkmagenta'>Kedro</font></strong>, el proyecto ya está terminado y se puede descargar completo al final de la clase. Aquí lo recorreremos pieza por pieza, explicando cada decisión antes de ejecutarlo.
+
+### El proyecto
+
+El tutorial parte creando un proyecto vacío con el creador oficial, que se ejecuta mediante <strong><font color="dodgerblue">uv</font></strong>:
+
+```bash
+# Creamos un proyecto vacío con el creador oficial de Dagster.
+uvx create-dagster@latest project p80-soft-sensor
+
+# Entramos al proyecto y activamos su entorno virtual (en Windows).
+cd p80-soft-sensor
+.venv\Scripts\activate
+```
+
+El creador genera un paquete de Python con su archivo `pyproject.toml`, una carpeta `src/p80_soft_sensor/` con el código, una carpeta `tests/` para las pruebas y un entorno virtual con <strong><font color='darkmagenta'>Dagster</font></strong> ya instalado. Sobre ese esqueleto escribimos el sensor. En esta clase no repetiremos la creación: Copiaremos el proyecto terminado a la carpeta temporal, le entregaremos los dos archivos de datos y prepararemos una carpeta `DAGSTER_HOME` para su historial:
+
+```{python}
+# Copiamos el proyecto terminado a la carpeta temporal, sin cachés.
+project_dir = WORK_DIR / "p80-soft-sensor"
+shutil.copytree(
+    Path("p80-soft-sensor"),
+    project_dir,
+    ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"),
+)
+
+# Copiamos los datos de planta a la carpeta de datos crudos del proyecto.
+for file_i in ["grinding_hourly.csv", "p80_lab_daily.csv"]:
+    shutil.copy(Path("datasets") / file_i, project_dir / "data" / "raw" / file_i)
+
+# Creamos la carpeta del historial de Dagster, con la telemetría desactivada.
+dagster_home = WORK_DIR / "dagster_home"
+dagster_home.mkdir()
+(dagster_home / "dagster.yaml").write_text("telemetry:\n  enabled: false\n")
+```
+
+Quedaron disponibles dos rutas: `project_dir`, la raíz del proyecto, y `dagster_home`, la carpeta donde <strong><font color='darkmagenta'>Dagster</font></strong> guardará el historial de ejecuciones. Para recorrer lo que copiamos, reutilicemos la función que dibuja el árbol de carpetas de un directorio, la misma que usamos con <strong><font color='darkmagenta'>Kedro</font></strong>:
+
+```{python}
+def print_tree(root, max_depth=None):
+    """
+    Imprime el árbol de carpetas y archivos de un directorio.
+
+    Parámetros:
+        root: Carpeta cuyo contenido se desea mostrar.
+        max_depth: Profundidad máxima que se recorre. Si es `None`, se recorre completa.
+
+    Retorna:
+        None. La función imprime el árbol.
+    """
+    print(f"{root.name}/")
+
+    def walk(folder, prefix, depth):
+        # Ordenamos primero las carpetas y luego los archivos, ignorando cachés.
+        entries = sorted(
+            (path_i for path_i in folder.iterdir() if path_i.name != "__pycache__"),
+            key=lambda path_i: (path_i.is_file(), path_i.name.lower()),
+        )
+        for index_i, entry_i in enumerate(entries):
+            is_last_i = index_i == len(entries) - 1
+            connector_i = "└── " if is_last_i else "├── "
+            suffix_i = "/" if entry_i.is_dir() else ""
+            print(f"{prefix}{connector_i}{entry_i.name}{suffix_i}")
+            if entry_i.is_dir() and (max_depth is None or depth < max_depth):
+                walk(entry_i, prefix + ("    " if is_last_i else "│   "), depth + 1)
+
+    walk(root, "", 1)
+```
+
+Veamos la estructura del proyecto:
+
+```{python}
+# Mostramos el árbol completo del proyecto.
+print_tree(project_dir)
+```
+
+La estructura es más corta que la de un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, porque <strong><font color='darkmagenta'>Dagster</font></strong> no impone carpetas de configuración ni capas de datos. Sus piezas son las siguientes:
+
+- **`pyproject.toml`:** Describe el paquete, sus dependencias y, en la sección `[tool.dg]`, le dice a la herramienta `dg` que esta carpeta es un proyecto de <strong><font color='darkmagenta'>Dagster</font></strong>.
+- **`data/`:** Contiene los datos crudos (`raw/`) y los resultados que guardará el administrador de I/O (`storage/`). Esta carpeta es una decisión nuestra, no de <strong><font color='darkmagenta'>Dagster</font></strong>.
+- **`src/p80_soft_sensor/soft_sensor.py`:** Las funciones puras del sensor (cálculo de variables, bloques de dos horas, limpieza de la etiqueta, tabla de entrenamiento y ajuste del modelo). No importa <strong><font color='darkmagenta'>Dagster</font></strong>, igual que los nodos de <strong><font color='darkmagenta'>Kedro</font></strong> no importaban <strong><font color='darkmagenta'>Kedro</font></strong>.
+- **`src/p80_soft_sensor/defs/`:** Las definiciones de <strong><font color='darkmagenta'>Dagster</font></strong>, separadas por tipo: Assets, chequeos, recursos y programaciones.
+- **`src/p80_soft_sensor/definitions.py`:** El punto de entrada que reúne todas las definiciones.
+- **`tests/`:** Las pruebas unitarias de las funciones puras.
+
+La sección `[tool.dg]` del archivo `pyproject.toml` es breve:
+
+```toml
+[tool.dg]
+directory_type = "project"
+
+[tool.dg.project]
+root_module = "p80_soft_sensor"
+registry_modules = [
+    "p80_soft_sensor.components.*",
+]
+```
+
+La clave `directory_type` declara que la carpeta es un proyecto, `root_module` indica el paquete de Python que contiene el código y `registry_modules` dice dónde buscar componentes propios, si algún día los escribimos. El archivo `definitions.py` es igual de corto:
+
+```python
+from pathlib import Path
+
+from dagster import definitions, load_from_defs_folder
+
+
+@definitions
+def defs():
+    return load_from_defs_folder(path_within_project=Path(__file__).parent)
+```
+
+El decorador `@definitions` marca la función que entrega el objeto `Definitions` del proyecto, y la función `load_from_defs_folder()` recorre la carpeta `defs/`, importa cada módulo y reúne todo lo que encuentre: Assets, chequeos, recursos, jobs y programaciones. Ésta es una diferencia práctica con <strong><font color='darkmagenta'>Kedro</font></strong>, donde registrábamos cada pipeline a mano en `pipeline_registry.py`. Aquí basta escribir un asset en cualquier archivo de `defs/` para que el proyecto lo reconozca.
+
+### Assets y dependencias
+
+El tutorial agrega cada tipo de definición con el comando `dg scaffold defs`, que crea el archivo con una plantilla mínima dentro de `defs/`:
+
+```bash
+# Creamos los archivos de assets y de recursos a partir de sus plantillas.
+dg scaffold defs dagster.asset assets.py
+dg scaffold defs dagster.resources resources.py
+```
+
+En el archivo `defs/assets.py` definimos los ocho assets del sensor. Los dos primeros leen las fuentes de planta tal como llegan, sin transformarlas:
+
+```python
+@dg.asset(group_name="ingestion", kinds={"pandas", "csv"})
+def raw_grinding_hourly(plant_data: PlantDataResource) -> pd.DataFrame:
+    """Señales horarias del circuito de molienda, tal como llegan del historizador."""
+    return plant_data.read_hourly()
+
+
+@dg.asset(group_name="ingestion", kinds={"pandas", "csv"})
+def raw_p80_lab(plant_data: PlantDataResource) -> pd.DataFrame:
+    """Ensayos diarios de P80 de la alimentación a flotación, tal como llegan del laboratorio."""
+    return plant_data.read_lab()
+```
+
+Cada función decorada con `@dg.asset` declara un activo de datos. Su nombre es la **clave** del asset (`raw_grinding_hourly`), su docstring es la descripción que aparecerá en la interfaz web y su valor de retorno es el contenido del activo. El argumento `group_name` agrupa los assets en la interfaz (aquí, `ingestion`, `processing` y `modeling`), y `kinds` agrega etiquetas que indican con qué tecnología se construye cada uno. El parámetro `plant_data` no es un asset, sino un recurso, que veremos en la sección siguiente.
+
+El tercer asset muestra cómo se declara una dependencia:
+
+```python
+@dg.asset(group_name="processing", kinds={"pandas"})
+def grinding_blocks(
+    context: dg.AssetExecutionContext,
+    config: ProcessingConfig,
+    raw_grinding_hourly: pd.DataFrame,
+) -> pd.DataFrame:
+    """Variables del modelo promediadas en bloques de 2 h con el molino en operación."""
+    # Calculamos las variables horarias y las promediamos por bloque.
+    features = soft_sensor.hourly_features(raw_grinding_hourly, config.running_min_tph)
+    blocks = soft_sensor.block_means(features, config.block_h, config.min_running_h)
+
+    # Registramos cuántos bloques posibles sobrevivieron al filtro de operación.
+    possible = len(raw_grinding_hourly) // config.block_h
+    context.add_output_metadata(
+        {
+            "blocks": len(blocks),
+            "coverage": round(len(blocks) / possible, 3),
+        }
+    )
+    return blocks
+```
+
+El parámetro `raw_grinding_hourly` tiene el mismo nombre que el primer asset, y eso basta: <strong><font color='darkmagenta'>Dagster</font></strong> lee los nombres de los parámetros, entiende que `grinding_blocks` depende de `raw_grinding_hourly` y, al ejecutarlo, le entrega la tabla que ese asset produjo. Es la misma idea que unía los nodos de <strong><font color='darkmagenta'>Kedro</font></strong> por los nombres de sus entradas y salidas, pero sin un pipeline que lo declare: El grafo completo sale de las firmas de las funciones.
+
+Los otros dos parámetros son especiales. El parámetro `context`, del tipo `AssetExecutionContext`, da acceso al registro, a la ejecución en curso y al método `add_output_metadata()`, con el que adjuntamos **metadatos** a la materialización: Aquí, el número de bloques y la cobertura, que quedarán guardados en el historial junto a cada ejecución. El parámetro `config` recibe la configuración del asset. La lógica, en cambio, no está aquí: El asset sólo llama a las funciones puras de `soft_sensor.py` y registra lo que ocurrió.
+
+Los cinco assets restantes siguen el mismo patrón. El asset `p80_labels` limpia los ensayos de `raw_p80_lab`; `training_days` une las medias diarias de `grinding_blocks` con la etiqueta válida; `p80_model` ajusta la red elástica con los días anteriores al periodo de prueba; `model_evaluation` compara la estimación diaria con la persistencia del ensayo en el periodo de prueba; y `p80_estimates_2h` aplica el modelo a cada bloque de dos horas. En la @fig-linaje-sensor-p80 está el grafo que resulta.
+
+```{mermaid}
+%%| label: fig-linaje-sensor-p80
+%%| fig-cap: "Linaje de los assets del sensor virtual de P80. En azul, los assets de ingesta, que leen las fuentes de planta; en gris, los de procesamiento; en verde, los de modelamiento; y en rojo, los cuatro chequeos, unidos con líneas punteadas al asset que verifican."
+flowchart TD
+    A["raw_grinding_hourly"]:::data
+    B["raw_p80_lab"]:::data
+    C["grinding_blocks"]:::step
+    D["p80_labels"]:::step
+    E["training_days"]:::result
+    F["p80_model"]:::result
+    G["model_evaluation"]:::result
+    H["p80_estimates_2h"]:::result
+    K1["one_sample_per_day"]:::check
+    K2["block_coverage"]:::check
+    K3["discarded_labels_share"]:::check
+    K4["beats_persistence"]:::check
+
+    A --> C
+    B --> D
+    C --> E
+    D --> E
+    E --> F
+    F --> G
+    E --> G
+    F --> H
+    C --> H
+    B -.- K1
+    C -.- K2
+    D -.- K3
+    G -.- K4
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,color:#FFFFFF
+    classDef check fill:#8B1E2D,stroke:#F19CA8,color:#FFFFFF
+```
+
+Notemos que `p80_estimates_2h` depende a la vez del modelo y de los bloques: El modelo se ajusta con medias diarias, pero se aplica a las variables de cada bloque, tal como exige la ecuación (1.4).
+
+::: {.callout-note}
+## Dependencias sin pasar datos
+
+A veces un asset depende de otro, pero no necesita recibir su valor. Ocurre, por ejemplo, cuando el asset anterior escribe una tabla en una base de datos y el siguiente la consulta directamente con <strong><font color="firebrick">SQL</font></strong>. Para esos casos, el decorador acepta el argumento `deps`, como en `@dg.asset(deps=["raw_p80_lab"])`: La dependencia queda en el linaje y en el orden de ejecución, pero <strong><font color='darkmagenta'>Dagster</font></strong> no carga ni entrega ningún valor. El tutorial oficial usa esta forma, porque sus assets leen y escriben tablas en una base de datos <strong><font color="dodgerblue">DuckDB</font></strong>. Nosotros preferimos pasar los valores como parámetros, porque nuestros assets son tablas de <strong><font color='darkmagenta'>Pandas</font></strong> que viven en memoria mientras se calculan.
+:::
+
+### Recursos y el administrador de I/O
+
+Los assets de ingesta reciben el parámetro `plant_data`, un **recurso**. Un recurso encapsula el acceso a un sistema externo, de modo que los assets digan *qué* necesitan y no *cómo* conseguirlo. El nuestro está definido en `defs/resources.py`:
+
+```python
+class PlantDataResource(dg.ConfigurableResource):
+    """
+    Acceso a las fuentes de datos de la planta.
+
+    En operación, este recurso consultaría el historizador de procesos y el sistema del
+    laboratorio. En el proyecto de ejemplo, ambos se reemplazan por dos archivos CSV.
+    """
+
+    data_dir: str
+
+    def read_hourly(self) -> pd.DataFrame:
+        """Lee las señales horarias de molienda, indexadas por su marca de tiempo."""
+        return pd.read_csv(
+            Path(self.data_dir) / "grinding_hourly.csv",
+            parse_dates=["timestamp"],
+            index_col="timestamp",
+        )
+
+    def read_lab(self) -> pd.DataFrame:
+        """Lee los ensayos diarios de P80 del laboratorio."""
+        return pd.read_csv(
+            Path(self.data_dir) / "p80_lab_daily.csv",
+            parse_dates=["sample_time"],
+        )
+```
+
+La clase hereda de `ConfigurableResource`, que funciona como un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong>: Sus atributos se declaran con su tipo (aquí, sólo `data_dir`) y <strong><font color='darkmagenta'>Dagster</font></strong> los valida antes de ejecutar. La ventaja de este diseño se nota el día en que el sensor pase a operación. Entonces bastará escribir otro recurso con los mismos métodos, `read_hourly()` y `read_lab()`, que consulte un historizador tipo PI y la base de datos del laboratorio, y los assets no cambiarán en una sola línea. Lo mismo sirve para las pruebas, que pueden entregar un recurso falso con una tabla de cinco filas.
+
+El mismo archivo define el **administrador de I/O**, el objeto que decide dónde vive el valor que retorna cada asset. Tiene dos métodos: `handle_output()`, que guarda el valor al terminar el asset, y `load_input()`, que lo lee cuando otro asset lo pide como parámetro:
+
+```python
+class LocalPickleIOManager(dg.ConfigurableIOManager):
+    """
+    Guarda el valor de cada asset en un archivo pickle dentro de `base_dir`.
+
+    El nombre del archivo es la clave del asset, así que cada asset tiene un único archivo, que
+    se reemplaza en cada materialización.
+    """
+
+    base_dir: str
+
+    def _path(self, context) -> Path:
+        # Construimos la ruta a partir de la clave del asset.
+        return Path(self.base_dir) / f"{'_'.join(context.asset_key.path)}.pkl"
+
+    def handle_output(self, context: dg.OutputContext, obj) -> None:
+        # Guardamos el valor que retornó el asset.
+        path = self._path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(pickle.dumps(obj))
+
+        # Registramos la ruta y, si es una tabla, su número de filas.
+        metadata = {"path": dg.MetadataValue.path(str(path))}
+        if isinstance(obj, pd.DataFrame):
+            metadata["rows"] = len(obj)
+        context.add_output_metadata(metadata)
+
+    def load_input(self, context: dg.InputContext):
+        # Leemos el valor que guardó el asset del que dependemos.
+        return pickle.loads(self._path(context.upstream_output).read_bytes())
+```
+
+Este administrador guarda cada asset como un archivo pickle con el nombre de su clave, dentro de `data/storage/`. <strong><font color='darkmagenta'>Dagster</font></strong> trae uno parecido por defecto, que guarda los pickles dentro de `DAGSTER_HOME`. Escribimos el nuestro por dos razones: Para que los resultados queden en una carpeta conocida del proyecto, donde podremos leerlos después, y para ver que un administrador de I/O no es más que una clase con dos métodos. El papel es el mismo que cumplía el catálogo de datos de <strong><font color='darkmagenta'>Kedro</font></strong>, con una diferencia de enfoque: En <strong><font color='darkmagenta'>Kedro</font></strong> declarábamos en YAML el tipo y la ruta de cada dataset, mientras que aquí una sola clase decide, con código, dónde vive cualquier asset que la use.
+
+Al final del archivo, una función decorada con `@dg.definitions` registra ambos objetos con las claves que esperan los assets:
+
+```python
+@dg.definitions
+def resources() -> dg.Definitions:
+    """Registra los recursos con las claves que usan los assets."""
+    return dg.Definitions(
+        resources={
+            "plant_data": PlantDataResource(data_dir="data/raw"),
+            "io_manager": LocalPickleIOManager(base_dir="data/storage"),
+        }
+    )
+```
+
+La clave `plant_data` coincide con el nombre del parámetro de los assets de ingesta, y la clave `io_manager` es la que <strong><font color='darkmagenta'>Dagster</font></strong> busca por defecto para el administrador de I/O de todos los assets. Las rutas son relativas a la raíz del proyecto, desde donde ejecutaremos los comandos.
+
+### Configuración
+
+Los números que gobiernan el sensor (el umbral de operación del molino, el largo de los bloques, el rango válido del P80, los días del artefacto o el inicio del periodo de prueba) no están escritos dentro de las funciones. Viven en tres clases de configuración, al comienzo de `defs/assets.py`:
+
+```python
+class ProcessingConfig(dg.Config):
+    """Parámetros del cálculo de variables por bloque."""
+
+    running_min_tph: float = 400.0
+    block_h: int = 2
+    min_running_h: int = 2
+
+
+class LabelConfig(dg.Config):
+    """Parámetros de la limpieza de la etiqueta diaria."""
+
+    valid_range_um: list[float] = [100.0, 550.0]
+    artefact_days: list[int] = [11, 16]
+    artefact_min_um: float = 340.0
+
+
+class ModelConfig(dg.Config):
+    """Parámetros del ajuste y de la evaluación del modelo."""
+
+    test_start: str = "2018-04-01"
+    day_end_h: int = 19
+    min_blocks: int = 6
+    cv_splits: int = 5
+    l1_ratio: list[float] = [0.1, 0.5, 0.9, 1.0]
+```
+
+Cada clase hereda de `dg.Config`, que también funciona como un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong>, y cada atributo lleva su tipo y su valor por defecto. Un asset recibe su configuración declarando un parámetro `config` con la clase correspondiente, como hizo `grinding_blocks` con `ProcessingConfig`. Si no decimos nada, se usan los valores por defecto. Para cambiarlos en una ejecución, entregamos una **configuración de ejecución** (*run config*), que en YAML tiene esta forma:
+
+```yaml
+ops:
+  p80_labels:
+    config:
+      artefact_days: []
+```
+
+Como vimos en la demostración, la configuración se entrega bajo la clave `ops`, porque cada asset se ejecuta como una operación cuyo nombre coincide con la clave del asset. Este bloque se puede pegar en la interfaz web antes de lanzar una ejecución, o pasar a la línea de comandos en un archivo.
+
+La comparación con los parámetros de <strong><font color='darkmagenta'>Kedro</font></strong> es instructiva. En <strong><font color='darkmagenta'>Kedro</font></strong>, los parámetros vivían en archivos YAML, organizados por ambientes, y eran diccionarios sin tipo: Un error de digitación se descubría cuando el nodo fallaba. En <strong><font color='darkmagenta'>Dagster</font></strong>, la configuración está tipada y se valida antes de que la ejecución comience, de modo que un valor `"diez"` donde se esperaba un número detiene todo antes de leer un solo dato. A cambio, los valores por defecto viven en el código, y separar los de desarrollo de los de producción requiere un poco más de trabajo.
+
+### Chequeos
+
+Los cuatro chequeos del sensor están en `defs/checks.py`. Veamos los dos primeros:
+
+```python
+@dg.asset_check(asset="raw_p80_lab", blocking=True)
+def one_sample_per_day(raw_p80_lab: pd.DataFrame) -> dg.AssetCheckResult:
+    """El laboratorio debe reportar a lo más un ensayo por día de producción."""
+    days = raw_p80_lab["sample_time"].dt.normalize()
+    duplicated = int(days.duplicated().sum())
+    return dg.AssetCheckResult(
+        passed=duplicated == 0,
+        metadata={"duplicated_days": duplicated},
+    )
+
+
+@dg.asset_check(asset="p80_labels")
+def discarded_labels_share(p80_labels: pd.DataFrame) -> dg.AssetCheckResult:
+    """Avisa si se descarta más del 10% de los ensayos de laboratorio."""
+    share = float(p80_labels["status"].ne("válido").mean())
+    return dg.AssetCheckResult(
+        passed=share <= MAX_DISCARDED_SHARE,
+        severity=dg.AssetCheckSeverity.WARN,
+        metadata={"discarded_share": round(share, 3)},
+    )
+```
+
+Un chequeo es una función decorada con `@dg.asset_check`, cuyo argumento `asset` indica qué activo verifica. Recibe el valor del asset igual que lo recibiría otro asset, por el nombre de su parámetro, y retorna un `AssetCheckResult` con tres piezas: Si pasó (`passed`), qué tan grave es que falle (`severity`) y los metadatos que explican el resultado. Dos argumentos cambian el comportamiento del chequeo:
+
+- **`blocking=True`:** Si el chequeo falla, los assets que dependen del asset verificado no se materializan en esa ejecución. Lo usamos en `one_sample_per_day`, porque un día con dos ensayos rompería la unión con las variables y todo lo que viene después estaría mal.
+- **`severity=dg.AssetCheckSeverity.WARN`:** Un fallo aparece como advertencia y no como error. Lo usamos en `discarded_labels_share`, porque una fracción alta de descartes merece una revisión, pero no invalida el modelo por sí sola.
+
+La @tbl-chequeos-sensor resume los cuatro chequeos del proyecto:
+
+| Chequeo | Asset | Condición | Tipo |
+|---|---|---|---|
+| `one_sample_per_day` | `raw_p80_lab` | A lo más un ensayo por día | Error, bloqueante |
+| `discarded_labels_share` | `p80_labels` | Se descarta a lo más el 10% de los ensayos | Advertencia |
+| `block_coverage` | `grinding_blocks` | Al menos el 80% de los bloques tiene el molino en operación | Advertencia |
+| `beats_persistence` | `model_evaluation` | El RMSE del sensor es menor que el de la persistencia | Error |
+
+: Chequeos del sensor virtual de P80, con el asset que verifica cada uno y su tipo. {#tbl-chequeos-sensor}
+
+El último chequeo merece un comentario. La **persistencia** es el pronóstico más simple que existe: Suponer que el P80 de hoy será igual al del último ensayo. Un sensor virtual que no la supera no aporta nada que el turno no sepa ya, así que es el umbral mínimo que exigimos antes de usar sus estimaciones.
+
+### Jobs y programaciones
+
+Falta decidir qué se ejecuta y cuándo. El archivo `defs/schedules.py` define ambas cosas:
+
+```python
+# Job que materializa todos los assets del proyecto, con sus chequeos.
+p80_daily_job = dg.define_asset_job(
+    name="p80_daily_job",
+    selection=dg.AssetSelection.all(),
+)
+
+# Programación diaria: El día de producción cierra a las 19:00 y el ensayo se registra a las
+# 18:00, así que actualizamos el sensor a las 19:30.
+p80_daily_schedule = dg.ScheduleDefinition(
+    name="p80_daily_schedule",
+    job=p80_daily_job,
+    cron_schedule="30 19 * * *",
+    execution_timezone="America/Santiago",
+)
+```
+
+El **job** `p80_daily_job` selecciona todos los assets del proyecto con `AssetSelection.all()`; los chequeos de esos assets se ejecutan con ellos. La **programación** lo lanza con la misma expresión <strong><font color="dodgerblue">cron</font></strong> que usamos como ejemplo al comienzo de la clase, `"30 19 * * *"`: A las 19:30, todos los días. El argumento `execution_timezone` fija la zona horaria, que en Chile no es un detalle: Sin él, la hora de ejecución se correría con cada cambio de horario de verano.
+
+Una programación no hace nada por sí sola. Quien la ejecuta es el **daemon** de <strong><font color='darkmagenta'>Dagster</font></strong>, un proceso que corre en segundo plano y revisa cada cierto tiempo si alguna programación o sensor debe disparar una ejecución. Además, las programaciones nacen detenidas y hay que activarlas, desde la interfaz web o al definirlas con el argumento `default_status`.
+
+### Componentes
+
+El último paso del tutorial presenta los **componentes**: Piezas reutilizables que generan definiciones a partir de un archivo YAML, sin escribir el código de cada asset. Un componente se instancia con un archivo `defs.yaml` dentro de `defs/`, que indica el tipo de componente y sus atributos. Así, un equipo de datos puede ofrecer un componente para “ejecutar un script con su entorno” o “correr una consulta <strong><font color="firebrick">SQL</font></strong> con plantilla”, y quien lo usa sólo completa un YAML. Consultemos los componentes que trae la instalación:
+
+```{python}
+# Listamos los componentes disponibles en el proyecto.
+print(run_dg(["list", "components"], cwd=project_dir))
+```
+
+Son seis, todos del núcleo de <strong><font color='darkmagenta'>Dagster</font></strong>. Dos de ellos ya los estamos usando sin saberlo: La carpeta `defs/` se carga como un `DefsFolderComponent`, y cada uno de nuestros archivos de Python, como un `DefinitionsComponent`. Los demás ejecutan funciones, scripts o consultas declaradas en YAML. Con un solo modelo y ocho assets no necesitamos más que eso, así que dejaremos los componentes propios para cuando el proyecto crezca y algún patrón se repita lo suficiente para merecer el suyo.
+
+### Validar y recorrer las definiciones
+
+Antes de ejecutar nada, conviene comprobar que el proyecto carga sin errores. El comando `dg check defs` importa todas las definiciones y valida los archivos YAML de los componentes:
+
+```{python}
+# Validamos que todas las definiciones del proyecto se carguen.
+print(run_dg(["check", "defs"], cwd=project_dir))
+```
+
+El proyecto carga completo. Si un asset pidiera un recurso que no existe, o si dos assets tuvieran la misma clave, el error aparecería aquí y no en medio de una ejecución nocturna. El comando `dg list defs` va un paso más allá y lista todo lo que se cargó. Con la opción `--json`, su salida es un texto en formato JSON que podemos convertir en tablas de <strong><font color='darkmagenta'>Pandas</font></strong>:
+
+```{python}
+# Listamos las definiciones del proyecto en formato JSON.
+definitions_json = json.loads(run_dg(["list", "defs", "--json"], cwd=project_dir))
+
+# Construimos la tabla de assets con su grupo y sus dependencias.
+assets_table = (
+    pd.DataFrame(definitions_json["assets"])
+    .assign(
+        kinds=lambda df: df["kinds"].map(", ".join),
+        dependency_keys=lambda df: df["dependency_keys"].map(", ".join),
+    )
+    .set_index("asset_key")
+    .loc[:, ["group_name", "kinds", "dependency_keys"]]
+)
+assets_table
+```
+
+La tabla confirma el grafo de la @fig-linaje-sensor-p80: Los dos assets de ingesta no tienen dependencias, y cada uno de los demás depende exactamente de los assets cuyos nombres aparecen como parámetros en su función. Los chequeos también quedaron registrados, cada uno junto al asset que verifica:
+
+```{python}
+# Construimos la tabla de chequeos con el asset que verifica cada uno.
+(
+    pd.DataFrame(definitions_json["asset_checks"])
+    .set_index("name")
+    .loc[:, ["asset_key", "description"]]
+)
+```
+
+El JSON trae, además, el job y la programación que definimos, y el diccionario de recursos:
+
+```{python}
+# Contamos las definiciones de cada tipo.
+{kind_i: len(items_i) for kind_i, items_i in definitions_json.items()}
+```
+
+Ocho assets, cuatro chequeos, un job, dos recursos y una programación; ningún sensor, porque no los hemos definido.
+
+### La interfaz web y <font color='darkmagenta'>Kedro-Viz</font>
+
+Para trabajar con el proyecto de forma interactiva, <strong><font color='darkmagenta'>Dagster</font></strong> ofrece una interfaz web, que se lanza desde la raíz del proyecto:
+
+```bash
+# Lanzamos la interfaz web y el daemon en http://127.0.0.1:3000.
+dg dev
+```
+
+El comando inicia dos procesos: El servidor web y el daemon que ejecuta las programaciones. En el navegador encontramos el grafo de assets agrupado por `group_name`, con el estado de cada asset (si está materializado y cuándo) y el resultado de sus chequeos. Desde ahí podemos materializar un asset o el grafo completo, editar la configuración de ejecución antes de lanzar, revisar los registros de cada ejecución paso a paso y activar la programación diaria. No la lanzaremos en esta página, porque es un servidor que queda corriendo hasta que lo detenemos, pero vale la pena abrirla con el proyecto descargado.
+
+A primera vista, el grafo de assets se parece mucho a <strong><font color='darkmagenta'>Kedro-Viz</font></strong>, la aplicación que en el módulo anterior dibujaba los nodos, los datasets y los parámetros de un pipeline. Ambas muestran un grafo dirigido acíclico, ambas permiten seleccionar cada elemento y leer su descripción, y ambas agrupan los elementos (por pipeline o capa en <strong><font color='darkmagenta'>Kedro-Viz</font></strong>, por grupo en <strong><font color='darkmagenta'>Dagster</font></strong>). Pero su alcance es muy distinto, y la diferencia resume bien la distancia entre empaquetar y orquestar:
+
+| Aspecto | <strong><font color='darkmagenta'>Kedro-Viz</font></strong> | Interfaz web de <strong><font color='darkmagenta'>Dagster</font></strong> |
+|---|---|---|
+| Qué muestra | La estructura del proyecto: Nodos, datasets y parámetros | La estructura y el estado: Cuándo se materializó cada asset y si pasaron sus chequeos |
+| Qué necesita | Sólo el código del proyecto | El código y el historial de la instancia (`DAGSTER_HOME`) |
+| Ejecuta el flujo | No; la ejecución se lanza aparte, con `kedro run` | Sí; materializa assets, lanza jobs y activa programaciones |
+| Historial | No guarda ejecuciones | Guarda cada run, con sus eventos, registros y metadatos |
+| Versión estática | Sí, con `kedro viz build`, publicable en cualquier servidor web | No; es una aplicación con servidor, que consulta el historial en vivo |
+| Uso típico | Entender, documentar y revisar un proyecto | Operar el flujo y vigilar su salud día a día |
+
+: Alcance de <strong><font color='darkmagenta'>Kedro-Viz</font></strong> y de la interfaz web de <strong><font color='darkmagenta'>Dagster</font></strong>. {#tbl-kedro-viz-versus-dagster-ui}
+
+Dicho de otra forma, <strong><font color='darkmagenta'>Kedro-Viz</font></strong> es un plano del proyecto, mientras que la interfaz de <strong><font color='darkmagenta'>Dagster</font></strong> es un panel de operación. Por eso en el módulo anterior pudimos incrustar la vista de <strong><font color='darkmagenta'>Kedro-Viz</font></strong> en la propia clase, y aquí no podemos hacer lo mismo: Sin un servidor que consulte el historial, la interfaz de <strong><font color='darkmagenta'>Dagster</font></strong> no tendría nada que mostrar además del grafo, que ya dibujamos en la @fig-linaje-sensor-p80. El uso de esta interfaz para vigilar un flujo en operación (alertas, salud de los assets, ejecuciones fallidas y su reintento) lo veremos con calma más adelante, cuando hablemos de monitoreo.
+
+## El sensor en operación
+
+Con el proyecto validado, podemos ejecutarlo como lo haría la programación a las 19:30 y revisar lo que quedó registrado.
+
+**Ejemplo 1.1 – Un sensor virtual de P80 orquestado con Dagster:** Consideremos el circuito de la @fig-circuito-molienda-p80 al cierre de un día de producción. El laboratorio ya registró su ensayo de las 18:00. Con las señales horarias disponibles reconstruiremos las estimaciones de los bloques de dos horas del día y compararemos su promedio con el ensayo. Observemos que al ejecutar el proyecto una vez al día obtenemos la serie de bloques en una sola corrida. Para entregarle al turno una nueva estimación al término de cada bloque tendríamos que modificar también la frecuencia de ejecución.
+
+Comencemos por definir una función que nos permita revisar en una tabla el resultado y los metadatos de cada chequeo.
+
+```{python}
+def check_table(evaluations):
+    """
+    Construye una tabla con el resultado y los metadatos de un conjunto de chequeos.
+
+    Parámetros:
+        evaluations: Evaluaciones de chequeos de Dagster, cada una con su nombre, su
+            resultado y sus metadatos.
+
+    Retorna:
+        Un DataFrame indexado por el nombre del chequeo, con la columna `passed` y una
+        columna por cada metadato. Un metadato que un chequeo no registra queda como `NaN`.
+    """
+    return pd.DataFrame(
+        [
+            {
+                "check": evaluation_i.check_name,
+                "passed": evaluation_i.passed,
+                **{
+                    key_j: value_j.value for key_j, value_j in evaluation_i.metadata.items()
+                },
+            }
+            for evaluation_i in evaluations
+        ]
+    ).set_index("check")
+```
+
+Ahora sí, lancemos el job diario desde la raíz del proyecto, con el historial persistente en `dagster_home`:
+
+```{python}
+# Lanzamos el job diario desde la raíz del proyecto, con un historial persistente.
+launch_log = run_dg(
+    ["launch", "--job", "p80_daily_job"],
+    cwd=project_dir,
+    dagster_home=dagster_home,
+)
+```
+
+El comando tarda cerca de un minuto y su salida es un registro de unas 150 líneas, una por evento. Cada línea tiene la fecha, el nivel del mensaje, el job, el identificador del run, el paso y el **tipo de evento**, separados por guiones. En vez de leerlas una a una, contemos los tipos de evento:
+
+```{python}
+# Extraemos el tipo de evento de cada línea del registro de Dagster.
+event_types = pd.Series(
+    [
+        line_i.split(" - ")[-2]
+        for line_i in launch_log.splitlines()
+        if " - dagster - " in line_i
+    ],
+    name="event_type",
+)
+
+# Contamos los eventos de cada tipo.
+event_types.value_counts()
+```
+
+El registro cuenta la historia completa del run. Hubo doce pasos (`STEP_START` y `STEP_SUCCESS`), uno por cada asset y uno por cada chequeo; ocho materializaciones (`ASSET_MATERIALIZATION`), una por asset; cuatro evaluaciones de chequeos (`ASSET_CHECK_EVALUATION`); y un `RUN_SUCCESS` al final. Los eventos `HANDLED_OUTPUT` y `LOADED_INPUT` son el administrador de I/O guardando y leyendo valores, y `STEP_WORKER_STARTING` revela algo del ejecutor: Por defecto, `dg launch` ejecuta cada paso en un proceso de Python distinto. Así, dos assets independientes, como `grinding_blocks` y `p80_labels`, pueden calcularse en paralelo, a cambio de pagar el arranque de un proceso por paso. Con assets tan livianos como los nuestros, ese costo explica casi todo el minuto que tardó el run.
+
+Todo lo anterior quedó guardado en el historial de `dagster_home`, que podemos consultar desde Python. La clase `DagsterInstance` representa esa instalación de <strong><font color='darkmagenta'>Dagster</font></strong>, con su base de datos de ejecuciones y eventos. Abrámosla y recuperemos las evaluaciones de los chequeos del último run:
+
+```{python}
+# Abrimos la instancia de Dagster que guardó el historial del run.
+instance = dg.DagsterInstance.from_config(str(dagster_home))
+last_run = instance.get_runs(limit=1)[0]
+
+# Recuperamos los eventos de evaluación de chequeos del run.
+check_records = instance.get_records_for_run(
+    last_run.run_id,
+    of_type=dg.DagsterEventType.ASSET_CHECK_EVALUATION,
+).records
+
+# Extraemos la evaluación de cada evento y construimos la tabla de chequeos.
+launch_checks = check_table(
+    [
+        record_i.event_log_entry.dagster_event.event_specific_data
+        for record_i in check_records
+    ]
+)
+```
+
+Cada registro guarda un evento completo, con su fecha y su run, y la evaluación del chequeo viene en su campo `event_specific_data`; con ella armamos la tabla `launch_checks`. Veamos el estado del run y la tabla:
+
+```{python}
+# Mostramos el estado del run y los resultados de los chequeos.
+print(f"Estado del run: {last_run.status.value}")
+launch_checks
+```
+
+Los cuatro chequeos pasaron. El laboratorio no repitió ningún día, se descartó el 4.6% de los ensayos (bajo el límite de 10%), el molino estuvo en operación en el 91.1% de los bloques posibles (sobre el mínimo de 80%) y el sensor superó a la persistencia. Las columnas de metadatos son lo que distingue a un chequeo de un simple `assert`: No sólo dice si pasó, sino por cuánto, y ese número queda en el historial de cada día. Si la fracción de descartes empezara a subir semana a semana, lo veríamos mucho antes de que cruzara el límite.
+
+Los valores de los assets, en cambio, no están en el historial, sino donde los dejó nuestro administrador de I/O: Un archivo pickle por asset en `data/storage/`. Leámoslos todos en un diccionario, cuyas claves son los nombres de los assets:
+
+```{python}
+# Leemos los valores que el administrador de I/O guardó en el proyecto.
+storage_dir = project_dir / "data" / "storage"
+stored = {
+    path_i.stem: pickle.loads(path_i.read_bytes())
+    for path_i in sorted(storage_dir.glob("*.pkl"))
+}
+list(stored)
+```
+
+Ahí están los ocho assets. Revisemos primero la etiqueta, contando los ensayos según su estado:
+
+```{python}
+# Contamos los ensayos de laboratorio según su estado.
+stored["p80_labels"]["status"].value_counts()
+```
+
+De los 954 ensayos, 910 son válidos, 43 se descartaron como artefacto recurrente (los ensayos sobre 340 µm registrados un día 11 o 16) y uno quedó fuera de rango: El valor de 25973.4 µm, el error de digitación que vimos en la @fig-ensayos-p80. El ensayo de 344.1 µm de un día 14 sigue siendo válido, porque la regla no lo alcanza. Esto es lo que entendemos por una regla explícita: Cualquiera puede leer en `LabelConfig` qué se descarta y por qué, y discutirlo.
+
+Pasemos al modelo. El asset `p80_model` es un pipeline de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> cuyo último paso es la red elástica. Como las variables se estandarizaron antes del ajuste, cada coeficiente mide cuántos micrones cambia el P80 estimado cuando su variable aumenta en una desviación estándar:
+
+```{python}
+# Extraemos los coeficientes estandarizados de la red elástica.
+p80_model = stored["p80_model"]
+coefficients = (
+    pd.Series(
+        p80_model[-1].coef_,
+        index=p80_model.feature_names_in_,
+        name="coef_um",
+    )
+    .sort_values(key=abs, ascending=False)
+    .round(2)
+)
+coefficients
+```
+
+El coeficiente de la alimentación indica que, manteniendo las demás características constantes, al aumentar el tonelaje horario en una desviación estándar el P80 estimado aumenta en aproximadamente 16 µm. El signo coincide con el que anticipamos al estudiar la ley de Bond. Para la energía específica del SAG obtenemos un coeficiente negativo y para la del molino de bolas uno positivo. Los de la presión de los hidrociclones y la dureza son prácticamente nulos.
+
+¿Podríamos concluir que al aumentar la potencia del molino de bolas engrosaríamos el producto? Recordemos que utilizamos el tonelaje de alimentación como denominador al calcular las energías específicas y el consumo de agua por tonelada, y que incluimos además el propio tonelaje como característica. Si modificamos la alimentación manteniendo las potencias constantes, cambian simultáneamente varios términos de la regresión. Conviene tenerlo presente al interpretar los coeficientes de la red elástica.
+
+Lo que sí podemos evaluar es la capacidad de predecir. El asset `model_evaluation` tiene, para cada día del periodo de prueba, el ensayo, la estimación diaria y la persistencia. Agreguemos una tercera referencia, todavía más simple que la persistencia: Estimar siempre la media de la etiqueta en el periodo de entrenamiento. Calculemos los tres errores:
+
+```{python}
+# Tomamos la evaluación diaria y la media de la etiqueta en el entrenamiento.
+evaluation = stored["model_evaluation"]
+training_days = stored["training_days"]
+train_mean_um = training_days.loc[training_days.index < "2018-04-01", "p80_um"].mean()
+
+# Calculamos el RMSE de cada método en el periodo de prueba.
+test_rmse = pd.Series(
+    {
+        "Sensor virtual": evaluation["p80_um"] - evaluation["p80_hat_um"],
+        "Persistencia": evaluation["p80_um"] - evaluation["persistence_um"],
+        "Media del entrenamiento": evaluation["p80_um"] - train_mean_um,
+    }
+).map(lambda error_i: float(np.sqrt((error_i**2).mean()))).round(2)
+test_rmse
+```
+
+En los 162 días de prueba obtuvimos una raíz del error cuadrático medio de 11.9 µm para el sensor, de 16.9 µm al repetir el último ensayo y de 18.6 µm al utilizar la media del entrenamiento. Calculemos la disminución relativa del error con respecto a la persistencia. Para comparar ambos métodos sobre los mismos días comprobemos primero que disponemos de los tres valores en cada fila.
+
+```{python}
+# Comparamos los errores de ambos métodos sobre los mismos ensayos diarios.
+paired = evaluation[["p80_um", "p80_hat_um", "persistence_um"]]
+assert paired.notna().all().all()
+sensor_error = paired["p80_hat_um"] - paired["p80_um"]
+last_error = paired["persistence_um"] - paired["p80_um"]
+relative_gain = 1 - np.sqrt(sensor_error.pow(2).sum() / last_error.pow(2).sum())
+print(f"Días comparados: {len(paired)}")
+print(f"Reducción relativa del RMSE diario: {relative_gain:.1%}")
+```
+
+Observemos que las dos sumas de cuadrados tienen el mismo número de términos, de modo que al dividir los RMSE se simplifica el número de días. La disminución de casi un 30% corresponde al periodo posterior al ajuste. Para averiguar cuánto varía este resultado con el mineral que estamos tratando podríamos repetir la comparación en periodos sucesivos, ajustando el modelo cada vez con los antecedentes disponibles hasta el comienzo del periodo respectivo.
+
+Para ver qué entrega el sensor al turno, preparemos dos vistas: La estimación diaria del periodo de prueba completo y, para tres semanas de agosto, las estimaciones de dos horas junto a los ensayos. Ubicaremos cada ensayo al cierre de su día de producción, a las 19:00, porque representa el producto medio de ese día:
+
+```{python}
+# Seleccionamos tres semanas del periodo de prueba.
+window_start, window_end = "2018-08-01", "2018-08-22"
+
+# Tomamos las estimaciones de dos horas de la ventana.
+estimates_window = stored["p80_estimates_2h"].loc[window_start:window_end, "p80_hat_um"]
+
+# Ubicamos cada ensayo de la ventana al cierre de su día de producción.
+lab_window = (
+    evaluation.loc[window_start:window_end, "p80_um"]
+    .rename(lambda day_i: day_i + pd.Timedelta(hours=19))
+)
+```
+
+Las variables `estimates_window` y `lab_window` contienen las dos series de la ventana, y `evaluation` las series diarias del periodo de prueba. Construyamos la figura:
+
+```{python}
+#| label: fig-sensor-p80-operacion
+#| fig-cap: "Sensor virtual de P80 en el periodo de prueba. (a) Ensayo diario de laboratorio y estimación diaria del sensor, entre abril y septiembre de 2018. (b) Estimaciones cada dos horas y ensayos de tres semanas de agosto; cada ensayo está ubicado al cierre de su día de producción."
+fig, axes = plt.subplots(nrows=2, figsize=(9, 7))
+
+# Panel (a): Ensayo y estimación diaria en todo el periodo de prueba.
+axes[0].plot(
+    evaluation.index,
+    evaluation["p80_um"],
+    color="0.45",
+    linewidth=1,
+    marker="o",
+    markersize=3,
+    label="Ensayo de laboratorio",
+)
+axes[0].plot(
+    evaluation.index,
+    evaluation["p80_hat_um"],
+    color="tab:blue",
+    linewidth=1.5,
+    label="Sensor virtual (diario)",
+)
+axes[0].set_title("(a) Periodo de prueba", loc="left", fontweight="bold")
+axes[0].set_ylabel("P80 (µm)")
+axes[0].legend(loc="lower left")
+
+# Panel (b): Estimaciones de dos horas y ensayos en tres semanas.
+axes[1].step(
+    estimates_window.index,
+    estimates_window,
+    where="post",
+    color="tab:blue",
+    linewidth=1,
+    label="Sensor virtual (cada 2 h)",
+)
+axes[1].scatter(
+    lab_window.index,
+    lab_window,
+    color="0.2",
+    s=30,
+    zorder=3,
+    label="Ensayo de laboratorio",
+)
+axes[1].set_title("(b) Tres semanas de agosto", loc="left", fontweight="bold")
+axes[1].set_ylabel("P80 (µm)")
+axes[1].legend(loc="lower left")
+
+fig.subplots_adjust(hspace=0.35)
+plt.show()
+```
+
+En el panel (a), la estimación diaria sigue los cambios de nivel de la etiqueta con bastante fidelidad, aunque suaviza los extremos: Los días más finos y más gruesos quedan algo más cerca de la media de lo que fueron. Es el comportamiento esperable de un modelo lineal penalizado, que acerca sus estimaciones al centro cuando las variables no alcanzan a explicar un valor extremo. El panel (b) muestra lo que el sensor agrega al turno. Entre dos ensayos, el laboratorio no dice nada, mientras que el sensor entrega doce estimaciones por día y deja ver en qué bloques se movió el producto. Ojo con lo que esas variaciones significan: Dado el peso del coeficiente de la alimentación, la mayoría de ellas son cambios de tonelaje traducidos a micrones. El 19 de agosto es el mejor ejemplo a favor: Durante la mañana la alimentación cayó bajo 1000 t/h (contra unas 2500 t/h en el resto de la ventana), el sensor bajó hasta unos 205 µm y el ensayo de ese día marcó 219.5 µm, el más fino de las tres semanas. El ejemplo en contra está a comienzos de mes: El 2 de agosto el laboratorio informó 225.3 µm, y el sensor estimó 279.7 µm para el día, sin salir de su rango habitual. Ese día cambió algo que nuestras variables no ven, quizás la granulometría de la alimentación o el estado de los revestimientos, y ningún orquestador puede reparar eso; sólo una medición adicional.
+
+Ahora probemos la configuración. ¿Qué habría pasado si no hubiéramos detectado el artefacto de los días 11 y 16? Basta entregar `artefact_days=[]` a la configuración del asset `p80_labels`. Esta vez materializaremos en el proceso de este notebook, con `dg.materialize()`, como en la demostración. Para eso necesitamos importar el paquete del proyecto, agregando su carpeta `src` a las rutas donde Python busca módulos:
+
+```{python}
+# Agregamos el código del proyecto a las rutas de búsqueda de Python.
+sys.path.insert(0, str(project_dir / "src"))
+
+# Importamos los módulos de assets y chequeos, y las clases de recursos.
+from p80_soft_sensor.defs import assets as sensor_assets
+from p80_soft_sensor.defs import checks as sensor_checks
+from p80_soft_sensor.defs.resources import LocalPickleIOManager, PlantDataResource
+```
+
+Las funciones `load_assets_from_modules()` y `load_asset_checks_from_modules()` reúnen todos los assets y chequeos definidos en esos módulos. Los recursos los creamos con rutas completas, porque esta vez no ejecutamos desde la raíz del proyecto, y guardamos los resultados en una carpeta aparte, para no pisar los del run anterior:
+
+```{python}
+# Reunimos los assets y los chequeos del proyecto.
+sensor_definitions = [
+    *dg.load_assets_from_modules([sensor_assets]),
+    *dg.load_asset_checks_from_modules([sensor_checks]),
+]
+
+# Materializamos todo sin marcar el artefacto de los días 11 y 16.
+no_artefact_result = dg.materialize(
+    sensor_definitions,
+    resources={
+        "plant_data": PlantDataResource(data_dir=str(project_dir / "data" / "raw")),
+        "io_manager": LocalPickleIOManager(base_dir=str(WORK_DIR / "no_artefact")),
+    },
+    run_config=dg.RunConfig(
+        ops={"p80_labels": sensor_assets.LabelConfig(artefact_days=[])},
+        loggers=QUIET_LOGGERS,
+    ),
+)
+
+# Construimos la tabla de chequeos de este run.
+no_artefact_checks = check_table(no_artefact_result.get_asset_check_evaluations())
+```
+
+Comparemos los metadatos de los dos chequeos afectados, con y sin la regla del artefacto. Como cada metadato aparece en un solo chequeo, el método `max()` de cada columna simplemente recoge su único valor, ignorando los `NaN` de los demás:
+
+```{python}
+# Comparamos los metadatos de los chequeos de la etiqueta y del modelo.
+metric_columns = ["discarded_share", "rmse_model_um", "rmse_persistence_um", "skill"]
+pd.DataFrame(
+    {
+        "Con la regla": launch_checks[metric_columns].max(),
+        "Sin la regla": no_artefact_checks[metric_columns].max(),
+    }
+)
+```
+
+Al omitir la regla de los días 11 y 16 sólo descartamos el error de digitación, aproximadamente el 0.1% de los ensayos. El RMSE diario del sensor pasó de 11.9 a 24.8 µm. A pesar de ello, el índice `skill` aumentó de 0.295 a 0.324 y volvimos a aprobar los cuatro chequeos. ¿Cómo se explica que mejore el índice si el error se duplicó?
+
+Revisemos la fila `rmse_persistence_um`. Al incorporar un ensayo anormalmente alto cambiamos el valor con que evaluamos la estimación de ese día y, además, el que utilizaremos como predicción por persistencia para el próximo ensayo. En este ejercicio el RMSE de la persistencia aumentó proporcionalmente más que el del sensor. Cambiamos, por lo tanto, tanto el numerador como el denominador del cociente que interviene en el cálculo de `skill`.
+
+Revisemos ahora qué le pedimos verificar a `discarded_labels_share`. Si aceptásemos todos los ensayos obtendríamos una fracción de descarte nula y el chequeo pasaría. Por su parte, para calcular `beats_persistence` comparamos ambos métodos con la misma etiqueta. Ninguna de estas dos condiciones establece cuántos valores superiores a 340 µm podrían quedar entre los ensayos aceptados. Podríamos registrar esa fracción por día del mes y contrastarla con el historial de la planta antes de modificar la regla de descarte.
+
+◼︎
+
+## El proyecto completo
+
+El proyecto `p80-soft-sensor` se puede descargar completo y recorrer archivo por archivo en el explorador que sigue. Está ordenado según la lectura natural: Primero la descripción del paquete, luego las funciones puras del sensor, después las definiciones de <strong><font color='darkmagenta'>Dagster</font></strong> (recursos, assets, chequeos y programación) y, al final, las pruebas. Para ejecutarlo, hay que copiar los dos archivos de datos de esta clase en `data/raw/`:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="p80-soft-sensor.zip" download="p80-soft-sensor.zip">Descargar p80-soft-sensor.zip</a>
+</div>
+
+<iframe class="source-explorer-frame" src="codigo/" title="Explorador del código fuente del proyecto p80-soft-sensor" width="100%" height="760" loading="lazy" allow="clipboard-write"></iframe>
+
+::: {.callout-note}
+## Las pruebas del proyecto
+
+El archivo `tests/test_soft_sensor.py` tiene cuatro pruebas unitarias para las funciones puras del sensor. Cada una construye unas pocas horas o unos pocos ensayos con valores elegidos a mano y verifica algo concreto: Que cada hora caiga en el bloque de dos horas correcto, que las horas con el molino detenido no entren a las medias, que la limpieza de la etiqueta marque bien el artefacto y el valor fuera de rango, y que el día de producción cierre a las 19:00. Se ejecutan desde la raíz del proyecto con el comando `pytest`. Igual que con <strong><font color='darkmagenta'>Kedro</font></strong>, esto es posible porque la lógica vive fuera de los assets: Para probarla no hace falta <strong><font color='darkmagenta'>Dagster</font></strong>.
+:::
+
+Ejecutemos estas pruebas en la copia del proyecto que utilizamos en el ejemplo (1.1).
+
+```{python}
+# Ejecutamos las pruebas desde la raíz del proyecto y verificamos el código de salida.
+tests = subprocess.run(
+    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+    cwd=project_dir,
+    env={**os.environ, "PYTHONPATH": str(project_dir / "src")},
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+    check=True,
+)
+print(tests.stdout.strip().splitlines()[-1])
+```
+
+Terminado el ejemplo, cerremos la instancia de Dagster antes de borrar la carpeta temporal que contiene su base de datos.
+
+```{python}
+# Cerramos la instancia de Dagster y eliminamos la carpeta temporal de trabajo.
+instance.dispose()
+shutil.rmtree(WORK_DIR)
+```
+
+## Comentarios finales
+
+Volvamos a las 19:30 del día que elegimos al comenzar la clase. Si en el historial encontramos una corrida exitosa, ¿podemos afirmar que el ensayo de hoy intervino en el cálculo? En el ejemplo (1.1) tendríamos que revisar hasta qué fecha leímos los datos del laboratorio y cuáles de esos ensayos quedaron en la etiqueta después de aplicar las reglas de descarte. Incluso podríamos haber completado la ejecución con los archivos de ayer.
+
+Al comparar dos configuraciones de la limpieza obtuvimos resultados bastante distintos sobre los mismos antecedentes de planta. Para reproducir la comparación nos sirvió conservar los datos originales, modificar el parámetro de un asset y escribir los resultados de la segunda corrida en otra carpeta. Los metadatos de los chequeos nos permitieron revisar en conjunto cuánto descartamos y cómo variaron los errores del sensor y de la persistencia.
+
+Quedaron dos escalas de tiempo en nuestro ejercicio. Con las mediciones horarias calculamos hasta doce estimaciones por día de producción. Con los ensayos del laboratorio pudimos evaluar una sola estimación diaria. Sería interesante contar, al menos durante una campaña de muestreo, con ensayos por bloque que nos permitieran estudiar la primera de estas series.
+
+En la [clase siguiente](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/construccion-automatizacion-y-operacion-con-dagster/) separaremos la historia de la molienda en particiones diarias. Así podremos recalcular las señales de un día sin tener que procesar nuevamente los casi tres años de historia. También estudiaremos cómo solicitar una ejecución cuando aparezca un archivo en la carpeta del laboratorio. A ese mecanismo Dagster le llama **sensor**. Ojo con la coincidencia de nombres, porque en la próxima clase utilizaremos un sensor para actualizar los datos de nuestro sensor virtual de P80.

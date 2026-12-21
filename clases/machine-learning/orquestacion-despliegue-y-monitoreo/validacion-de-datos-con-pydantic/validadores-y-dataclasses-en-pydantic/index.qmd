@@ -1,0 +1,1107 @@
+---
+title: "Validadores y dataclasses en Pydantic"
+subtitle: "Reglas de proceso como funciones: Validadores de campo y de modelo, contexto, serialización, uniones discriminadas y dataclasses validadas"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+¿Qué les parece una alimentación de 2800 t/h al molino SAG? Si revisamos los datos de la clase anterior, veremos que es bastante habitual. ¿Y si durante esas mismas horas la potencia del molino es de 0 kW? En esta clase utilizaremos los **validadores** de <strong><font color='darkmagenta'>Pydantic</font></strong> para revisar en conjunto ambas mediciones. También veremos cómo convertir las unidades de los ensayos de P80, cómo validar una *dataclass* y qué podemos averiguar acerca del funcionamiento de un instrumento a partir de una serie de lecturas horarias.
+:::
+
+::: {.class-keywords}
+[Validadores de campo]{.class-keyword}
+[Validadores de modelo]{.class-keyword}
+[Annotated]{.class-keyword}
+[ValidationInfo]{.class-keyword}
+[PydanticCustomError]{.class-keyword}
+[Serialización]{.class-keyword}
+[Uniones discriminadas]{.class-keyword}
+[Dataclasses]{.class-keyword}
+[Sensor congelado]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/introduccion-a-pydantic/) definimos, entre otras cosas, un rango admisible para el P80 del rebose de la batería de hidrociclones. Supongamos ahora que el laboratorio nos envía el resultado de un ensayo en milímetros. Si el P80 es de 0.2704 mm, ¿en qué momento debiésemos multiplicarlo por 1000? ¿Antes o después de verificar que se encuentra dentro del rango que definimos en micrones?
+
+Para responder a esta pregunta revisaremos el orden en que <strong><font color='darkmagenta'>Pydantic</font></strong> ejecuta las funciones que utilizaremos para validar un campo o un modelo completo. Les recomiendo tener a mano las secciones de la documentación dedicadas a los [validadores](https://pydantic.dev/docs/validation/latest/concepts/validators/) y a las [*dataclasses*](https://pydantic.dev/docs/validation/latest/concepts/dataclasses/).
+
+Importemos lo necesario. Como en la clase anterior, además de nuestras librerías habituales usamos algunos módulos de la librería estándar y varios objetos de <strong><font color='darkmagenta'>Pydantic</font></strong>, que presentaremos a medida que aparezcan:
+
+```{python}
+import dataclasses
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Annotated, Literal, Self
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    OnErrorOmit,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    computed_field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+from pydantic.dataclasses import dataclass as pydantic_dataclass
+from pydantic_core import PydanticCustomError
+```
+
+Fijamos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Usaremos los mismos dos archivos de la clase anterior, que pueden descargarse desde ahí: Los ensayos diarios de P80 en <strong><font color="forestgreen">`p80_lab_daily.csv`</font></strong> y las señales horarias del circuito en <strong><font color="forestgreen">`grinding_hourly.csv`</font></strong>. Los leemos desde su carpeta:
+
+```{python}
+DATA_DIR = "../introduccion-a-pydantic/datasets"
+
+lab = pd.read_csv(f"{DATA_DIR}/p80_lab_daily.csv")
+hourly = pd.read_csv(f"{DATA_DIR}/grinding_hourly.csv")
+
+print(f"Ensayos: {len(lab)}")
+print(f"Lecturas horarias: {len(hourly)}")
+```
+
+## Validadores de campo
+
+### Dónde ocurre un validador
+
+Para entender los validadores conviene recordar qué hace <strong><font color='darkmagenta'>Pydantic</font></strong> con cada campo. Recibe un valor crudo, lo convierte al tipo anotado y revisa las restricciones. Llamaremos a ese trabajo la **validación interna** del campo. Un validador es una función que se engancha a esa validación interna en uno de cuatro modos:
+
+- **Después (*after*):** La función recibe el valor ya convertido y revisado. Es el modo más común y el más seguro, porque trabaja con el tipo correcto.
+- **Antes (*before*):** La función recibe el valor crudo, tal como llegó, y entrega algo que luego pasa por la validación interna. Sirve para limpiar o normalizar.
+- **Envolvente (*wrap*):** La función recibe el valor crudo y la validación interna como un argumento, y decide si llamarla, cuándo y con qué. Es el modo más flexible.
+- **Reemplazo (*plain*):** La función reemplaza la validación interna por completo. Lo que retorne es el valor final, sin conversión ni restricciones.
+
+La @fig-modos-validador muestra el recorrido de un valor:
+
+```{mermaid}
+%%| label: fig-modos-validador
+%%| fig-cap: "Recorrido de un valor por los validadores de un campo. El validador anterior recibe el valor crudo y el posterior recibe el valor ya convertido al tipo anotado y revisado contra sus restricciones. Un validador envolvente rodea la validación interna y decide cuándo llamarla, y uno de reemplazo la sustituye por completo. Los colores indican la función de cada elemento: el dato crudo en azul, los validadores que escribimos en gris, la validación interna de Pydantic en rojo y el valor final en verde."
+flowchart TB
+    RAW[("Valor crudo<br/>'274,9'")] --> BEF["Validador<br/>anterior<br/>(before)"]
+    BEF --> CORE{{"Validación interna:<br/>conversión y<br/>restricciones"}}
+    CORE --> AFT["Validador<br/>posterior<br/>(after)"]
+    AFT --> OUT[("Valor final<br/>274.9")]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class RAW data
+    class BEF,AFT step
+    class CORE central
+    class OUT result
+```
+
+Hay dos formas de declarar un validador: Con el decorador `@field_validator` dentro del modelo, o con las clases `AfterValidator`, `BeforeValidator`, `WrapValidator` y `PlainValidator` dentro de un tipo `Annotated`. La primera agrupa las reglas en el modelo; la segunda permite reutilizarlas en muchos modelos, como hicimos con `P80Microns`. Veremos ambas.
+
+### Validadores posteriores
+
+Partamos por el caso más simple. Los ensayos de P80 se toman siempre a las 18:00, y un ensayo con otra hora indica que alguien registró mal la muestra o que se mezcló con otro punto de muestreo. Es una regla que no se puede expresar con un rango. Escribámosla como un validador posterior:
+
+```{python}
+class LabAssay(BaseModel):
+    """Un ensayo diario de P80 del rebose de los hidrociclones."""
+
+    sample_time: datetime
+    p80_um: float = Field(gt=0, le=1000)
+
+    @field_validator("sample_time")
+    @classmethod
+    def check_sampling_hour(cls, value):
+        """Revisa que el ensayo corresponda al muestreo de las 18:00."""
+        if (value.hour, value.minute) != (18, 0):
+            raise ValueError(
+                f"Sampling must be at 18:00, got {value:%H:%M}"
+            )
+        return value
+```
+
+Notemos cuatro detalles. El decorador `@field_validator` recibe el nombre del campo, y su modo por defecto es el posterior. Debajo va `@classmethod`, porque el validador se ejecuta antes de que el objeto exista y por eso recibe la clase, no la instancia. La función recibe `value` ya convertido: Es un `datetime`, así que podemos usar `value.hour` sin preguntarnos si llegó como texto. Y la función debe **retornar** el valor, porque lo que retorne es lo que queda en el campo. Probemos con una hora correcta y con una equivocada:
+
+```{python}
+print(LabAssay(sample_time="2016-01-01 18:00", p80_um=274.9))
+
+try:
+    LabAssay(sample_time="2016-01-01 08:00", p80_um=274.9)
+except ValidationError as error:
+    print(error.errors(include_url=False))
+```
+
+El error es de tipo `value_error`, y su mensaje es el nuestro, con el prefijo “Value error,”. Esa es la regla general: Un validador señala un problema levantando un `ValueError`, y <strong><font color='darkmagenta'>Pydantic</font></strong> lo convierte en un error de validación más, con su ubicación y su valor de entrada. Todos los errores de un modelo siguen acumulándose, así que un validador que falla no impide que se reporten los problemas de los otros campos.
+
+::: {.callout-warning}
+## No validar con `assert`
+
+En algunos ejemplos de internet se validan valores con `assert value > 0`. <strong><font color='darkmagenta'>Pydantic</font></strong> convierte también los `AssertionError` en errores de validación, pero Python **elimina** todas las sentencias `assert` cuando se ejecuta con la opción `-O` de optimización. Una regla escrita con `assert` puede desaparecer en producción sin que nadie lo note. Usemos siempre `ValueError`.
+:::
+
+### Validadores anteriores
+
+El validador anterior recibe el valor crudo, antes de cualquier conversión. Es el lugar natural para limpiar formatos. Un caso típico de los archivos editados a mano es la coma decimal: `"274,9"` no es un número para Python, pero sabemos exactamente qué quiso decir quien lo escribió. Otro caso es la anotación de ensayos que no se hicieron: Los laboratorios suelen escribir algo como `"s/m"` (sin muestra) en la celda. Ambos se resuelven antes de convertir:
+
+```{python}
+class LabSheetAssay(BaseModel):
+    """Un ensayo de P80 leído de una planilla editada a mano."""
+
+    sample_time: datetime
+    p80_um: float | None = Field(default=None, gt=0, le=1000)
+
+    @field_validator("p80_um", mode="before")
+    @classmethod
+    def clean_p80_text(cls, value):
+        """Corrige la coma decimal y traduce las celdas sin muestra."""
+        if isinstance(value, str):
+            value = value.strip().lower()
+            if value in {"s/m", "sin muestra", ""}:
+                return None
+            return value.replace(",", ".")
+        return value
+```
+
+Probemos con varias formas de escribir el mismo ensayo:
+
+```{python}
+raw_values = [274.9, "274.9", "274,9", " 274,9 ", "s/m", "S/M", "274.9 um"]
+
+for value_i in raw_values:
+    try:
+        assay_i = LabSheetAssay(sample_time="2016-01-01 18:00", p80_um=value_i)
+        print(f"{value_i!r:>12} -> {assay_i.p80_um}")
+    except ValidationError as error:
+        print(f"{value_i!r:>12} -> {error.errors()[0]['type']}")
+```
+
+El validador anterior no reemplaza la validación interna: La prepara. Después de corregir la coma, el texto `"274.9"` sigue pasando por la conversión a `float` y por las restricciones. Por eso `"274.9 um"` todavía falla: No le enseñamos a quitar unidades, y está bien que falle. Un validador anterior debe hacer **una** limpieza bien definida y dejar que todo lo demás siga su curso normal. Ojo con un detalle: Como recibe valores crudos, debe estar preparado para cualquier tipo. Por eso preguntamos `isinstance(value, str)` antes de usar métodos de texto, y devolvemos el valor intacto en cualquier otro caso.
+
+### Validadores envolventes y el contexto de validación
+
+En la última clase de <strong><font color='darkmagenta'>Dagster</font></strong>, el laboratorio empezó a informar el P80 en milímetros. El valor 0.27 mm es el mismo ensayo que 270 µm, pero un modelo que espera micrones lo rechazaría por demasiado bajo, o peor, lo aceptaría si el límite inferior fuera cero. La unidad no viene en la celda: Es información **externa** al dato, que conoce quien lee el archivo. Para pasársela al modelo, los métodos de validación aceptan un argumento `context`, un diccionario libre que llega a los validadores a través del objeto `ValidationInfo`.
+
+Aprovechemos el caso para presentar el modo envolvente. Un validador envolvente recibe tres argumentos: El valor crudo, un `handler` que ejecuta la validación interna y la información de validación. Puede transformar el valor antes de llamar al `handler`, revisar el resultado después, o capturar sus errores:
+
+```{python}
+millimetres = TypeAdapter(float)
+
+
+class UnitAwareAssay(BaseModel):
+    """Un ensayo de P80 que acepta micrones o milímetros."""
+
+    sample_time: datetime
+    p80_um: float = Field(gt=0, le=1000)
+
+    @field_validator("p80_um", mode="wrap")
+    @classmethod
+    def convert_units(cls, value, handler, info: ValidationInfo):
+        """Convierte el P80 a micrones según la unidad del contexto."""
+        unit = (info.context or {}).get("p80_unit", "um")
+        if unit not in {"um", "mm"}:
+            raise ValueError(f"Unknown P80 unit: {unit}")
+
+        if unit == "mm":
+            value = millimetres.validate_python(value) * 1000
+        return handler(value)
+```
+
+Fíjense que las restricciones `gt=0` y `le=1000` corresponden al P80 expresado en micrones. Si recibimos el resultado en milímetros, utilizamos un `TypeAdapter` para obtener un número de punto flotante y lo multiplicamos por 1000. Recién entonces llamamos a `handler()`, que aplica las restricciones del campo. Veamos qué obtenemos al informar un mismo ensayo en ambas unidades.
+
+```{python}
+row_um = {"sample_time": "2018-07-01 18:00", "p80_um": "270.4"}
+row_mm = {"sample_time": "2018-07-01 18:00", "p80_um": "0.2704"}
+
+print(UnitAwareAssay.model_validate(row_um))
+print(UnitAwareAssay.model_validate(row_mm, context={"p80_unit": "mm"}))
+
+print(UnitAwareAssay.model_validate(row_mm))
+```
+
+En los dos primeros casos obtenemos 270.4 µm. ¿Qué ocurrió en el tercero? Al omitir la unidad asumimos que el laboratorio nos informó un P80 de 0.2704 µm. Por pequeño que nos parezca este valor para el rebose de los hidrociclones, es mayor que cero. Si hubiésemos especificado, por ejemplo, `gt=50`, habríamos detectado el error. Para fijar ese límite tendríamos que conocer la granulometría del producto del circuito en que estamos trabajando.
+
+`ValidationInfo` trae más información que el contexto. Los atributos que más usaremos son:
+
+- **`context`:** El diccionario que pasamos al validar, o `None` si no pasamos ninguno.
+- **`data`:** Los campos **ya validados** del modelo, como diccionario. Los campos se validan en el orden en que se declaran, así que un validador sólo ve los que están antes que él.
+- **`field_name`:** El nombre del campo que se está validando, útil cuando un validador se aplica a varios campos.
+- **`mode`:** `"python"` o `"json"`, según el método de validación que se usó.
+
+### Validadores de reemplazo
+
+El modo de reemplazo es el más radical: La función recibe el valor crudo y lo que retorne es el valor final, sin conversión ni restricciones. Veamos qué significa con un ejemplo deliberadamente peligroso, un P80 que se convierte a `float` a mano:
+
+```{python}
+class PlainAssay(BaseModel):
+    """Un ensayo de P80 cuya validación interna se reemplaza."""
+
+    p80_um: float = Field(gt=0, le=1000)
+
+    @field_validator("p80_um", mode="plain")
+    @classmethod
+    def parse_p80(cls, value):
+        """Convierte el P80 a número, sin ninguna otra revisión."""
+        return float(value)
+
+
+print(PlainAssay(p80_um="25973.4"))
+```
+
+El P80 de 25973.4 µm pasó, a pesar de `le=1000`: Al reemplazar la validación interna, las restricciones de `Field()` dejaron de aplicarse. Con `PlainValidator` dentro de un tipo `Annotated` pasa algo parecido, con un matiz: Las restricciones escritas **antes** del validador se ignoran, y las escritas después se aplican sobre su resultado. Es una sutileza más para preferir otros modos. El modo de reemplazo es útil para tipos que <strong><font color='darkmagenta'>Pydantic</font></strong> no sabe validar por sí mismo, como objetos de otras librerías, pero en un campo numérico casi nunca es lo que queremos.
+
+### Validadores reutilizables con `Annotated`
+
+Los validadores escritos con `@field_validator` pertenecen a un modelo. Cuando una misma regla aparece en muchos modelos, conviene escribirla como función independiente y adjuntarla a un tipo con `Annotated`, igual que hicimos con las restricciones de `Field()`. Escribamos las dos reglas del P80 como funciones:
+
+```{python}
+def parse_decimal_comma(value):
+    """Reemplaza la coma decimal de un texto por un punto."""
+    if isinstance(value, str):
+        return value.strip().replace(",", ".")
+    return value
+
+
+def round_to_lab_precision(value):
+    """Redondea el P80 a la décima de micrón que informa el laboratorio."""
+    return round(value, 1)
+```
+
+Y construyamos con ellas un tipo para el P80, con el validador anterior para limpiar el texto y el posterior para redondear:
+
+```{python}
+LabP80 = Annotated[
+    float,
+    BeforeValidator(parse_decimal_comma),
+    Field(gt=50, le=1000),
+    AfterValidator(round_to_lab_precision),
+]
+
+
+class CleanAssay(BaseModel):
+    """Un ensayo de P80 con el tipo reutilizable."""
+
+    sample_time: datetime
+    p80_um: LabP80
+
+
+CleanAssay(sample_time="2016-01-01 18:00", p80_um="274,9312")
+```
+
+Ahora cualquier modelo que use `LabP80` hereda las dos reglas, y si mañana cambia la precisión del laboratorio, el cambio se hace en un solo lugar. Cuando un tipo tiene varios validadores, el orden importa, y sigue una regla que vale la pena memorizar: **Los validadores anteriores y envolventes se ejecutan de derecha a izquierda, y los posteriores, de izquierda a derecha**. Comprobémoslo con cuatro validadores que sólo anuncian su paso:
+
+```{python}
+def announce(name):
+    """Construye un validador que imprime su nombre y deja pasar el valor."""
+
+    def validator(value):
+        print(f"  {name}")
+        return value
+
+    return validator
+
+
+TracedFloat = Annotated[
+    float,
+    BeforeValidator(announce("anterior 1")),
+    AfterValidator(announce("posterior 1")),
+    BeforeValidator(announce("anterior 2")),
+    AfterValidator(announce("posterior 2")),
+]
+
+
+class TracedModel(BaseModel):
+    """Un modelo para seguir el orden de los validadores."""
+
+    value: TracedFloat
+
+
+print("Orden de ejecución:")
+TracedModel(value="1.5")
+```
+
+Una forma de recordarlo es imaginar el tipo como capas de una cebolla, con la validación interna en el centro: Los validadores anteriores se ejecutan de afuera hacia adentro, empezando por el último que escribimos, y los posteriores de adentro hacia afuera, empezando por el primero.
+
+### Errores con nombre propio
+
+Todos los errores que levantamos hasta ahora son de tipo `value_error`. Para quien lee un mensaje basta, pero para el código que clasifica errores es poco: Un P80 fuera de hora y una unidad desconocida quedan en la misma categoría. Para errores con un tipo propio, <strong><font color='darkmagenta'>Pydantic</font></strong> ofrece `PydanticCustomError`, que recibe un código, una plantilla de mensaje y un diccionario de contexto:
+
+```{python}
+class TimedAssay(BaseModel):
+    """Un ensayo de P80 con un error propio para la hora de muestreo."""
+
+    sample_time: datetime
+    p80_um: LabP80
+
+    @field_validator("sample_time")
+    @classmethod
+    def check_sampling_hour(cls, value):
+        """Revisa que el ensayo corresponda al muestreo de las 18:00."""
+        if (value.hour, value.minute) != (18, 0):
+            raise PydanticCustomError(
+                "sampling_hour",
+                "Sampling must be at 18:00, got {hour}",
+                {"hour": f"{value:%H:%M}"},
+            )
+        return value
+
+
+try:
+    TimedAssay(sample_time="2016-01-01 08:00", p80_um="274,9")
+except ValidationError as error:
+    print(error.errors(include_url=False))
+```
+
+El error tiene ahora tipo `sampling_hour`, el mensaje se armó desde la plantilla y el contexto quedó disponible en `ctx`. Un registro de errores puede contar cuántos ensayos llegaron fuera de hora sin interpretar textos, y una interfaz puede traducir el mensaje a partir del código y el contexto.
+
+## Validadores de modelo
+
+### Reglas entre campos
+
+Hay reglas que no pertenecen a ningún campo en particular, porque relacionan varios. La clase anterior terminó con un ejemplo: Una correa que marca 2800 t/h mientras el molino SAG no consume potencia. Cada valor, por separado, está en su rango; juntos, describen algo imposible. Para estas reglas existe el decorador `@model_validator`.
+
+En su modo posterior, el validador de modelo se ejecuta cuando todos los campos ya fueron validados, y recibe el objeto completo como `self`. Escribamos la regla de consistencia entre la alimentación y la potencia:
+
+```{python}
+class MillSnapshot(BaseModel):
+    """La alimentación y la potencia del molino SAG en una hora."""
+
+    feed_tph: float = Field(ge=-5, le=3500)
+    sag_power_kw: float = Field(ge=-5, le=12000)
+
+    @model_validator(mode="after")
+    def check_power_with_load(self) -> Self:
+        """Revisa que una alimentación alta venga con el molino girando."""
+        if self.feed_tph >= 500 and self.sag_power_kw < 1000:
+            raise PydanticCustomError(
+                "feed_without_power",
+                "Feed {feed} t/h with SAG power {power} kW",
+                {"feed": self.feed_tph, "power": self.sag_power_kw},
+            )
+        return self
+
+
+try:
+    MillSnapshot(feed_tph=2825.8, sag_power_kw=-5)
+except ValidationError as error:
+    print(error.errors(include_url=False))
+```
+
+El error no tiene un campo en `loc`, que queda vacío: Es del modelo completo. Notemos también la anotación `-> Self`, que indica que el validador retorna el mismo objeto. En el modo posterior, el validador debe retornar `self`; si no lo hace, <strong><font color='darkmagenta'>Pydantic</font></strong> emite una advertencia.
+
+¿De dónde salen los umbrales de 500 t/h y 1000 kW? De la operación. Con el molino en régimen, la potencia del SAG está sobre 8000 kW y la alimentación sobre 2000 t/h. Los umbrales están muy por debajo de esos valores, para que la regla sólo detecte situaciones imposibles y no las variaciones normales de un arranque o de un cambio de mineral. Una regla de validación que dispara con la operación normal termina ignorada.
+
+### Validadores de modelo anteriores
+
+El validador de modelo también tiene modo anterior. Recibe los datos crudos, normalmente un diccionario, antes de que se valide cualquier campo, y debe retornar los datos que se validarán. Es el lugar para cambios de estructura, como renombrar campos o fusionar columnas. Retomemos el cambio de formato del laboratorio, que en la clase de <strong><font color='darkmagenta'>Dagster</font></strong> pasó de una columna `p80_um` a una `p80_mm`. Si decidimos aceptar ambos formatos, el validador anterior puede traducir el nuevo al antiguo:
+
+```{python}
+class FormatTolerantAssay(BaseModel):
+    """Un ensayo de P80 que acepta el formato antiguo y el nuevo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sample_time: datetime
+    p80_um: LabP80
+
+    @model_validator(mode="before")
+    @classmethod
+    def translate_mm_column(cls, data):
+        """Convierte la columna en milímetros del formato nuevo."""
+        if isinstance(data, dict) and "p80_mm" in data:
+            if "p80_um" in data:
+                raise PydanticCustomError(
+                    "ambiguous_p80_unit",
+                    "Provide either p80_um or p80_mm",
+                )
+            data = dict(data)
+            data["p80_um"] = millimetres.validate_python(data.pop("p80_mm")) * 1000
+        return data
+
+
+old_format_row = {"sample_time": "2018-07-01 18:00", "p80_um": 270.4}
+new_format_row = {"sample_time": "2018-07-01 18:00", "p80_mm": 0.2704}
+
+print(FormatTolerantAssay.model_validate(old_format_row))
+print(FormatTolerantAssay.model_validate(new_format_row))
+```
+
+¿Para qué copiamos el diccionario? Imprimamos el registro en milímetros después de validarlo y veamos qué sucede si el laboratorio incluye ambas columnas en un mismo archivo.
+
+```{python}
+print(new_format_row)
+try:
+    FormatTolerantAssay.model_validate({**old_format_row, "p80_mm": 0.31})
+except ValidationError as error:
+    if error.error_count() != 1 or error.errors()[0]["type"] != "ambiguous_p80_unit":
+        raise
+    print(f"{type(error).__name__}: {error}")
+else:
+    raise AssertionError("Se aceptaron dos resultados para el mismo ensayo.")
+```
+
+La operación `pop()` elimina la llave `p80_mm` de la copia. El diccionario original conserva el resultado tal cual lo recibimos. En el segundo caso tendríamos que escoger entre 270.4 y 310 µm. Si asignásemos directamente el resultado de la conversión a `data["p80_um"]`, perderíamos el primer valor y `extra="forbid"` tampoco nos serviría de mucho. Al validar los campos ya habríamos eliminado la columna adicional. Por eso revisamos las llaves al comienzo del método, una vez que verificamos que recibimos un diccionario.
+
+¿Es buena idea aceptar ambos formatos en silencio? Depende. En la clase de <strong><font color='darkmagenta'>Dagster</font></strong> preferimos que el cambio detuviera el flujo, porque nadie nos había avisado y queríamos que una persona lo revisara. Una vez acordado el nuevo formato con el laboratorio, un validador como éste permite procesar el historial completo, con archivos de ambas épocas, sin dos modelos distintos. La herramienta es la misma; la decisión es de gobierno de datos.
+
+## Serialización a la medida
+
+Los validadores controlan cómo **entran** los datos a un modelo. La serialización controla cómo **salen**, con `model_dump()` y `model_dump_json()`. Por defecto, cada campo sale tal como está guardado, pero muchas veces queremos otra cosa: Redondear para un reporte, agregar un valor derivado o excluir un campo interno. <strong><font color='darkmagenta'>Pydantic</font></strong> ofrece tres herramientas para eso:
+
+- **`@field_serializer`:** Una función que define cómo se escribe un campo al serializar, sin cambiar su valor dentro del objeto.
+- **`@computed_field`:** Una propiedad calculada a partir de otros campos que aparece en la serialización y en el esquema JSON como si fuera un campo más.
+- **Los argumentos de `model_dump()`:** `include` y `exclude` eligen qué campos salen, `exclude_none=True` omite los que valen `None`, y `by_alias=True` usa los alias de serialización.
+
+Veamos las dos primeras en un ensayo que se publica en un reporte: Queremos el P80 en micrones y en milímetros, y la fecha sólo como día, porque la hora es siempre la misma:
+
+```{python}
+class ReportedAssay(BaseModel):
+    """Un ensayo de P80 preparado para un reporte."""
+
+    sample_time: datetime
+    p80_um: LabP80
+
+    @computed_field
+    @property
+    def p80_mm(self) -> float:
+        """El P80 en milímetros."""
+        return round(self.p80_um / 1000, 4)
+
+    @field_serializer("sample_time")
+    def serialize_sample_day(self, value):
+        """Escribe sólo el día del ensayo."""
+        return value.strftime("%Y-%m-%d")
+
+
+reported_assay = ReportedAssay(sample_time="2016-01-01 18:00", p80_um="274,9")
+
+print(reported_assay.sample_time)
+print(reported_assay.model_dump())
+print(reported_assay.model_dump_json(exclude={"p80_mm"}))
+```
+
+Dentro del objeto, `sample_time` sigue siendo un `datetime` completo; sólo al serializar se escribe como día. El campo calculado `p80_mm` aparece en el diccionario sin haberse declarado como campo, y se puede excluir como cualquier otro. Un campo calculado necesita una anotación de retorno (`-> float`), porque <strong><font color='darkmagenta'>Pydantic</font></strong> la usa para describirlo en el esquema JSON.
+
+## Uniones discriminadas
+
+En el proyecto del sensor virtual conviven dos fuentes de P80: El ensayo del laboratorio, que es la medición de referencia, y la estimación del modelo, que además trae una medida de su incertidumbre. Un reporte que mezcla ambas necesita un campo que acepte cualquiera de los dos registros. En <strong><font color='darkmagenta'>Pydantic</font></strong>, eso se expresa con una **unión** de tipos, `LabP80Record | SensorP80Record`, y la pregunta es cómo decide la librería cuál de los dos modelos usar.
+
+Por defecto, <strong><font color='darkmagenta'>Pydantic</font></strong> prueba cada opción y se queda con la que mejor calce. Funciona, pero tiene dos costos: Prueba todas las opciones con cada dato, y cuando ninguna calza, reporta los errores de todas, lo que vuelve los mensajes difíciles de leer. Una **unión discriminada** resuelve ambos problemas con un campo que dice explícitamente de qué tipo es cada registro, el **discriminador**. Declaremos los dos registros con un campo `source` de tipo `Literal`:
+
+```{python}
+class LabP80Record(BaseModel):
+    """Un P80 medido por el laboratorio."""
+
+    source: Literal["lab"]
+    sample_time: datetime
+    p80_um: LabP80
+
+
+class SensorP80Record(BaseModel):
+    """Un P80 estimado por el sensor virtual."""
+
+    source: Literal["sensor"]
+    sample_time: datetime
+    p80_um: LabP80
+    interval_um: float = Field(
+        gt=0,
+        description="Semiancho del intervalo de predicción.",
+    )
+
+
+P80Record = Annotated[
+    LabP80Record | SensorP80Record,
+    Field(discriminator="source"),
+]
+```
+
+Ahora validamos una lista mixta con un `TypeAdapter`. El tercer registro dice venir del sensor, pero no trae el intervalo:
+
+```{python}
+p80_record_adapter = TypeAdapter(list[P80Record])
+
+mixed_records = [
+    {"source": "lab", "sample_time": "2018-02-11 18:00", "p80_um": 268.1},
+    {
+        "source": "sensor",
+        "sample_time": "2018-02-11 19:00",
+        "p80_um": 266.4,
+        "interval_um": 11.2,
+    },
+    {"source": "sensor", "sample_time": "2018-02-11 20:00", "p80_um": 265.0},
+]
+
+try:
+    p80_record_adapter.validate_python(mixed_records)
+except ValidationError as error:
+    print(error.errors(include_url=False))
+```
+
+El error apunta exactamente al problema: En `loc`, la ruta `(2, 'sensor', 'interval_um')` dice que el tercer registro se validó como registro del sensor, porque así lo indicaba su discriminador, y que le falta el intervalo. Sin discriminador, el mensaje habría dicho también que el registro no calza con un ensayo de laboratorio, lo que es cierto pero irrelevante. Quitemos el registro malo y veamos qué obtenemos:
+
+```{python}
+p80_records = p80_record_adapter.validate_python(mixed_records[:2])
+
+for record_i in p80_records:
+    print(type(record_i).__name__, record_i.p80_um)
+```
+
+Cada registro quedó como una instancia del modelo que le corresponde. El resto del código puede preguntar por su tipo o por su campo `source` y tratarlo como corresponde.
+
+## Dataclasses de Pydantic
+
+### Validar sin heredar de `BaseModel`
+
+Hasta ahora todos nuestros modelos heredan de `BaseModel`. Pero muchos proyectos ya tienen sus estructuras escritas como *dataclasses* de la librería estándar, que vimos en la clase anterior: Clases con anotaciones que no validan nada. Reescribirlas como modelos significa cambiar su comportamiento en todos los lugares donde se usan. <strong><font color='darkmagenta'>Pydantic</font></strong> ofrece una alternativa: Un decorador `dataclass` propio que se usa igual que el de la librería estándar, pero que valida al crear el objeto. Lo importamos como `pydantic_dataclass`, para distinguirlo del estándar. Declaremos un ensayo:
+
+```{python}
+@pydantic_dataclass
+class AssayRecord:
+    """Un ensayo de P80 como dataclass validada."""
+
+    sample_time: datetime
+    p80_um: LabP80 = Field(description="P80 en micrones.")
+
+    def __post_init__(self):
+        """Se ejecuta al final de la creación del objeto."""
+        print(f"  Ensayo creado: {self.sample_time:%Y-%m-%d}, {self.p80_um} µm")
+
+
+assay_record = AssayRecord(sample_time="2016-01-01 18:00", p80_um="274,9")
+
+try:
+    AssayRecord(sample_time="ayer", p80_um="25973,4")
+except ValidationError as error:
+    print(f"{type(error).__name__}: {error.error_count()} errores en {error.title}")
+```
+
+El ensayo correcto se creó con sus tipos convertidos y el P80 corregido por el validador de `LabP80`. El incorrecto levantó el mismo `ValidationError` que un modelo. El método `__post_init__()`, que las *dataclasses* estándar ejecutan al terminar de crear un objeto, se ejecuta aquí con los valores ya validados.
+
+Desde afuera, el objeto es una *dataclass* común y corriente, y funciona con todas las herramientas de la librería estándar:
+
+```{python}
+print(dataclasses.is_dataclass(assay_record))
+print(dataclasses.asdict(assay_record))
+```
+
+### Diferencias con `BaseModel`
+
+¿Cuándo usar cada uno? Las diferencias principales son:
+
+- **Métodos:** Una *dataclass* no tiene los métodos `model_validate()`, `model_dump()` ni `model_json_schema()`. Para validar diccionarios, serializar o generar el esquema se usa un `TypeAdapter`.
+- **Configuración:** Se pasa como argumento del decorador, por ejemplo `@pydantic_dataclass(config=ConfigDict(extra="forbid"))`, en lugar de un atributo `model_config`.
+- **Campos inesperados:** Por defecto se ignoran, como en un modelo.
+- **Asignaciones:** Igual que en un modelo, no se validan salvo que se configure `validate_assignment=True`.
+
+Usemos un `TypeAdapter` para validar el archivo completo del laboratorio como lista de *dataclasses* y serializar los dos primeros ensayos. Silenciamos `__post_init__()` mientras tanto con una versión sin impresión:
+
+```{python}
+@pydantic_dataclass
+class QuietAssayRecord:
+    """Un ensayo de P80 como dataclass validada, sin mensajes."""
+
+    sample_time: datetime
+    p80_um: LabP80
+
+
+assay_record_adapter = TypeAdapter(list[QuietAssayRecord])
+
+try:
+    assay_record_adapter.validate_python(lab.to_dict(orient="records"))
+except ValidationError as error:
+    print(f"{error.error_count()} error: {error.errors()[0]['loc']}")
+```
+
+Otra vez aparece el error de digitación del ensayo 733. En la clase anterior notamos que un `TypeAdapter` trata la lista como un solo dato: Si un elemento falla, falla todo. Cuando lo que queremos es descartar los elementos inválidos y quedarnos con el resto, envolvemos el tipo de los elementos en `OnErrorOmit`:
+
+```{python}
+tolerant_record_adapter = TypeAdapter(list[OnErrorOmit[QuietAssayRecord]])
+
+valid_records = tolerant_record_adapter.validate_python(
+    lab.to_dict(orient="records")
+)
+
+print(f"Ensayos válidos: {len(valid_records)} de {len(lab)}")
+print(tolerant_record_adapter.dump_python(valid_records[:2], mode="json"))
+```
+
+`OnErrorOmit` es cómodo, pero hay que usarlo con cuidado: Los elementos descartados desaparecen **sin dejar rastro**. Para un análisis exploratorio puede bastar; en un flujo de producción, cada registro rechazado debería quedar guardado con su error, como hicimos con el bucle de la clase anterior.
+
+En resumen, una *dataclass* de <strong><font color='darkmagenta'>Pydantic</font></strong> conviene cuando ya tenemos *dataclasses* y queremos agregarles validación sin cambiar su interfaz, o cuando una librería que usamos espera *dataclasses*. Para estructuras nuevas, `BaseModel` es la opción habitual: Tiene todos los métodos a mano y es lo que esperan herramientas como <strong><font color='darkmagenta'>FastAPI</font></strong>.
+
+## Reglas de proceso para las lecturas horarias
+
+**Ejemplo 2.1 – Reglas de proceso para las lecturas horarias:** Con todas las herramientas a mano, volvamos a las lecturas del historizador y escribamos el modelo que nos quedó pendiente en la clase anterior. Queremos tres cosas que no pudimos expresar con rangos:
+
+1. **El cero del instrumento.** Admitiremos una pequeña desviación bajo cero y la corregiremos a cero. En una aplicación a otra planta convendría determinar la tolerancia de cada instrumento en sus respectivas unidades.
+2. **Las ausencias.** Trataremos un `NaN` como un error si la señal es obligatoria y lo reemplazaremos por `None` si es opcional.
+3. **La consistencia entre señales.** Compararemos la alimentación al molino SAG con la potencia que consume.
+
+Además queremos que cada lectura sepa en qué estado estaba el molino, para usarlo después en la limpieza. Partamos por las dos funciones que preparan los valores crudos de una señal:
+
+```{python}
+INSTRUMENT_ZERO = -5.0
+
+
+def reject_missing(value):
+    """Convierte un NaN de una señal obligatoria en un error con nombre propio."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        raise PydanticCustomError("missing_reading", "Reading is missing")
+    return value
+
+
+def snap_instrument_zero(value):
+    """Lleva a cero las lecturas negativas dentro del cero del instrumento."""
+    if INSTRUMENT_ZERO <= value < 0:
+        return 0.0
+    return value
+
+
+def nan_to_none(value):
+    """Convierte un NaN de una señal opcional en None."""
+    if isinstance(value, float) and pd.isna(value):
+        return None
+    return value
+```
+
+Y construyamos con ellas dos tipos reutilizables. Notemos el orden: `snap_instrument_zero()` es un validador posterior, así que recibe un número ya convertido, y los límites físicos de `Field()` se revisan **antes** que él. Por eso el límite inferior de la señal es el cero del instrumento y no cero:
+
+```{python}
+def signal(upper):
+    """
+    Construye el tipo de una señal obligatoria del circuito.
+
+    Parámetros:
+        upper: Límite físico superior de la señal.
+
+    Retorna:
+        Un tipo anotado que rechaza los NaN, revisa los límites físicos
+        y lleva a cero el desplazamiento del instrumento.
+    """
+    return Annotated[
+        float,
+        BeforeValidator(reject_missing),
+        Field(ge=INSTRUMENT_ZERO, le=upper),
+        AfterValidator(snap_instrument_zero),
+    ]
+
+
+def optional_signal(lower, upper):
+    """
+    Construye el tipo de una señal opcional del modelo de bloques.
+
+    Parámetros:
+        lower: Límite físico inferior de la señal.
+        upper: Límite físico superior de la señal.
+
+    Retorna:
+        Un tipo anotado que acepta None y revisa los límites físicos.
+    """
+    return Annotated[
+        Annotated[float, Field(ge=lower, le=upper)] | None,
+        BeforeValidator(nan_to_none),
+    ]
+```
+
+En la señal opcional, los límites van **dentro** de la unión, junto al `float`. Si los pusiéramos afuera, se aplicarían también a `None`, y comparar `None` con un número es un error de Python, no de validación.
+
+Ahora el modelo. Además de los campos, tiene un campo calculado con el estado del molino y un validador de modelo con las dos reglas de consistencia: Alimentación alta sin potencia, que ya conocemos, y su recíproca, potencia alta con la correa vacía:
+
+```{python}
+class HourlyReading(BaseModel):
+    """Una lectura horaria del circuito de molienda, con reglas de proceso."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    timestamp: datetime
+    feed_tph: signal(3500)
+    sag_power_kw: signal(12000)
+    ball_mill_power_kw: signal(12000)
+    sag_solids_pct: signal(100)
+    cyclone_pressure_bar: signal(3)
+    pebbles_tph: signal(1500)
+    sag_water_m3h: signal(1500)
+    ore_bwi_kwh_t: optional_signal(5, 30) = None
+    ore_axb: optional_signal(10, 200) = None
+
+    @computed_field
+    @property
+    def mill_state(self) -> Literal["stopped", "transition", "running"]:
+        """El estado del molino SAG según la alimentación."""
+        if self.feed_tph <= 50:
+            return "stopped"
+        if self.feed_tph < 500:
+            return "transition"
+        return "running"
+
+    @model_validator(mode="after")
+    def check_feed_and_power(self) -> Self:
+        """Compara la alimentación al molino SAG con su consumo de potencia."""
+        if self.mill_state == "running" and self.sag_power_kw < 1000:
+            raise PydanticCustomError(
+                "feed_without_power",
+                "Feed {feed} t/h with SAG power {power} kW",
+                {"feed": self.feed_tph, "power": self.sag_power_kw},
+            )
+        if self.feed_tph < 100 and self.sag_power_kw > 3000:
+            raise PydanticCustomError(
+                "power_without_feed",
+                "SAG power {power} kW with feed {feed} t/h",
+                {"feed": self.feed_tph, "power": self.sag_power_kw},
+            )
+        return self
+```
+
+El modelo es inmutable (`frozen=True`), porque una lectura del historizador es un hecho que no debería editarse. Validemos todas las horas, esta vez directamente desde los diccionarios de <strong><font color='darkmagenta'>Pandas</font></strong>, con sus `NaN`. Guardamos las lecturas válidas y, para las rechazadas, la hora y el tipo de su primer error:
+
+```{python}
+valid_readings = []
+rejections = []
+
+for record_i in hourly.to_dict(orient="records"):
+    try:
+        valid_readings.append(HourlyReading.model_validate(record_i))
+    except ValidationError as error:
+        first_error_i = error.errors()[0]
+        rejections.append(
+            {
+                "timestamp": record_i["timestamp"],
+                "field": (
+                    first_error_i["loc"][0] if first_error_i["loc"] else "(modelo)"
+                ),
+                "type": first_error_i["type"],
+            }
+        )
+
+rejections = pd.DataFrame(rejections)
+
+print(f"Lecturas válidas: {len(valid_readings)}")
+print(f"Lecturas rechazadas: {len(rejections)}")
+```
+
+Veamos los motivos de los rechazos:
+
+```{python}
+rejections.value_counts(["type", "field"])
+```
+
+En la clase anterior rechazamos 2264 registros con `HourlyReading` y 669 con `TolerantHourlyReading`. Con las reglas de este ejemplo rechazamos 689. ¿Podemos concluir de inmediato que las 20 horas de diferencia corresponden a las que incumplen las restricciones de alimentación y potencia? Para saberlo tendríamos que comparar las fechas y horas de los registros rechazados en ambos ejercicios.
+
+Recordemos además que la tabla cuenta sólo el primer error de cada hora. Las ausencias de las señales obligatorias aparecen como `missing_reading` y seguimos encontrando valores de dureza fuera de rango. Revisemos en detalle las horas en que registramos alimentación al molino SAG con un bajo consumo de potencia.
+
+Los rechazos por `feed_without_power` merecen una mirada. Filtremos las horas con ese error:
+
+```{python}
+rejections.query("type == 'feed_without_power'")
+```
+
+De las 16 horas, 12 son consecutivas y corresponden a la tarde del 16 y la madrugada del 17 de agosto de 2017. El pesómetro de la correa indica unas 2800 t/h. Sin embargo, las potencias de ambos molinos y los flujos de pebbles y de agua están prácticamente en cero. ¿Se habrá mantenido el último registro del pesómetro durante la detención? Para averiguarlo tendríamos que revisar la señal original y las horas de detención de la correa. Las cuatro horas restantes corresponden al 6 de abril de 2018, esta vez con unas 530 t/h de alimentación.
+
+Preparemos los datos de una figura que muestre la regla. Tomamos la alimentación y la potencia de las lecturas válidas y de las horas rechazadas por consistencia:
+
+```{python}
+valid_frame = pd.DataFrame(
+    [
+        reading_i.model_dump(include={"feed_tph", "sag_power_kw", "mill_state"})
+        for reading_i in valid_readings
+    ]
+)
+
+consistency_hours = rejections.query(
+    "type in ['feed_without_power', 'power_without_feed']"
+)["timestamp"]
+consistency_frame = (
+    hourly
+    .loc[hourly["timestamp"].isin(consistency_hours)]
+    .assign(sag_power_kw=lambda df: df["sag_power_kw"].clip(lower=0))
+)
+
+valid_frame["mill_state"].value_counts()
+```
+
+La @fig-reglas-consistencia muestra todas las horas en el plano de la alimentación y la potencia:
+
+```{python}
+#| label: fig-reglas-consistencia
+#| fig-cap: "Alimentación y potencia del molino SAG de las lecturas horarias. Las lecturas válidas (en gris) forman dos grupos: El molino detenido, cerca del origen, y el molino en régimen, arriba a la derecha. Las zonas sombreadas son las dos reglas de consistencia del modelo, y los puntos rojos son las horas que las violaron: Abajo, la correa marcando carga con el molino sin potencia; arriba a la izquierda, el comienzo de una interpolación lineal del historizador."
+fig, ax = plt.subplots(figsize=(9, 5))
+
+ax.axvspan(500, 3500, ymax=1000 / 12000, color="#B22222", alpha=0.12)
+ax.axvspan(0, 100, ymin=3000 / 12000, color="#B22222", alpha=0.12)
+ax.scatter(
+    valid_frame["feed_tph"],
+    valid_frame["sag_power_kw"],
+    s=4,
+    color="#6B7280",
+    alpha=0.3,
+    label="Lectura válida",
+)
+ax.scatter(
+    consistency_frame["feed_tph"],
+    consistency_frame["sag_power_kw"],
+    s=30,
+    color="#B22222",
+    label="Rechazada por consistencia",
+)
+ax.set_xlim(0, 3500)
+ax.set_ylim(0, 12000)
+ax.set_xlabel("Alimentación (t/h)")
+ax.set_ylabel("Potencia del molino SAG (kW)")
+ax.set_title(
+    "Reglas de consistencia entre alimentación y potencia",
+    loc="left",
+    fontweight="bold",
+)
+ax.legend(loc="lower right")
+
+plt.show()
+```
+
+La figura guarda una sorpresa en la esquina superior izquierda. Las cuatro horas rechazadas por `power_without_feed`, del 19 de julio de 2016, son el comienzo de una fila de puntos perfectamente alineados, que cruza la figura hacia la derecha. Si miramos esas horas en la tabla original, todas las señales avanzan con incrementos idénticos de una hora a la siguiente: La alimentación sube exactamente 22.8 t/h por hora y la potencia del SAG, unos 10 kW. Ningún molino se comporta así. Es el historizador, que **interpoló linealmente** un período sin datos en lugar de dejarlo vacío. La regla de consistencia detectó sólo las primeras horas, donde la recta todavía tenía la correa vacía; el resto de la interpolación pasa como lecturas válidas. Detectarla exige mirar la secuencia completa, igual que el problema del próximo ejemplo.
+
+Fíjense dónde quedarían las 12 horas de agosto si proyectásemos los puntos sobre el eje de la alimentación. Difícilmente las distinguiríamos de las horas de operación normal. Al incorporar la potencia del SAG podemos separarlas y revisar en qué condiciones se registraron. ◼︎
+
+## Un sensor congelado
+
+**Ejemplo 2.2 – Un sensor congelado:** Supongamos que perdemos la comunicación con el instrumento que mide el porcentaje de sólidos en el molino SAG y que el historiador sigue registrando el último valor que recibió. ¿Qué encontraríamos al revisar los datos de una hora cualquiera? Probablemente un porcentaje de sólidos dentro del rango que especificamos para el campo `sag_solids_pct`.
+
+Revisemos ahora cuántas horas consecutivas se repite exactamente el mismo valor. Partamos por resolver un problema algo más sencillo, el de contar el mayor número de elementos consecutivos iguales en una lista.
+
+```{python}
+def longest_constant_run(values):
+    """
+    Mide la racha más larga de valores idénticos y consecutivos.
+
+    Parámetros:
+        values: Lista de valores.
+
+    Retorna:
+        La cantidad de valores de la racha más larga.
+    """
+    if not values:
+        return 0
+    longest = 1
+    current = 1
+    for previous_i, value_i in zip(values, values[1:]):
+        current = current + 1 if value_i == previous_i else 1
+        longest = max(longest, current)
+    return longest
+```
+
+Consideremos sospechosa una serie de 12 o más lecturas horarias idénticas con el molino en régimen. Excluiremos la dureza del modelo de bloques, que bien podría mantenerse constante mientras procesamos mineral de un mismo bloque. También tendremos que separar los períodos de operación cada vez que el molino se detenga, entre en transición o nos falte una lectura.
+
+```{python}
+FROZEN_HOURS = 12
+MONITORED_SIGNALS = [
+    "feed_tph",
+    "sag_power_kw",
+    "ball_mill_power_kw",
+    "sag_solids_pct",
+    "cyclone_pressure_bar",
+    "pebbles_tph",
+    "sag_water_m3h",
+]
+
+
+def operating_stretches(readings):
+    """Separa los períodos de operación con registros horarios consecutivos."""
+    stretch = []
+    previous = None
+    for reading in sorted(readings, key=lambda item: item.timestamp):
+        if reading.timestamp == previous:
+            raise ValueError("Hay dos registros para una misma hora.")
+        running = reading.mill_state == "running"
+        if stretch and (
+            not running or reading.timestamp - previous != timedelta(hours=1)
+        ):
+            yield stretch
+            stretch = []
+        if running:
+            stretch.append(reading)
+        previous = reading.timestamp
+    if stretch:
+        yield stretch
+
+
+class OperatingDay(BaseModel):
+    """Las lecturas horarias de un día, con su revisión de sensores congelados."""
+
+    day: str
+    readings: list[HourlyReading] = Field(min_length=1, max_length=24)
+
+    @model_validator(mode="after")
+    def check_frozen_signals(self) -> Self:
+        """Busca señales que repiten su valor con el molino en régimen."""
+        frozen = {}
+        for stretch in operating_stretches(self.readings):
+            for signal_i in MONITORED_SIGNALS:
+                values_i = [getattr(reading_j, signal_i) for reading_j in stretch]
+                hours_i = longest_constant_run(values_i)
+                if hours_i >= FROZEN_HOURS:
+                    frozen[signal_i] = max(hours_i, frozen.get(signal_i, 0))
+        if frozen:
+            raise PydanticCustomError(
+                "frozen_signal",
+                "Signals frozen while running: {frozen}",
+                {"frozen": frozen},
+            )
+        return self
+```
+
+¿Por qué nos dimos el trabajo de separar los períodos de operación? Tomemos una de las lecturas con el molino en régimen y repitámosla desde las 0 hasta las 12 h, ambas inclusive. Eliminemos la lectura de las 6 h.
+
+```{python}
+template = next(r for r in valid_readings if r.mill_state == "running")
+values = template.model_dump(exclude={"mill_state"})
+test_hours = [
+    HourlyReading.model_validate(
+        {**values, "timestamp": datetime(2018, 1, 1) + timedelta(hours=i)}
+    )
+    for i in range(13)
+]
+split_hours = test_hours[:6] + test_hours[7:]
+periods = [len(period) for period in operating_stretches(split_hours)]
+print(periods)
+assert periods == [6, 6]
+day_with_gap = OperatingDay(day="2018-01-01", readings=split_hours)
+
+# Intercalamos una hora de detención entre ambos períodos.
+stop = HourlyReading.model_validate(
+    {**values, "timestamp": datetime(2018, 1, 1, 6), "feed_tph": 0, "sag_power_kw": 0}
+)
+with_stop = test_hours[:6] + [stop] + test_hours[7:]
+assert [len(period) for period in operating_stretches(with_stop)] == [6, 6]
+day_with_stop = OperatingDay(day="2018-01-01", readings=with_stop)
+```
+
+En ambos casos tenemos dos períodos de 6 horas en régimen. Da lo mismo para efectos del cálculo que nos falte la lectura de las 6 h o que a esa hora el molino se encuentre detenido. Repongamos la lectura original de las 6 h y eliminemos la de las 12 h. ¿Qué obtenemos ahora?
+
+```{python}
+try:
+    OperatingDay(day="2018-01-01", readings=test_hours[:12])
+except ValidationError as error:
+    if error.error_count() != 1 or error.errors()[0]["type"] != "frozen_signal":
+        raise
+    print(f"{type(error).__name__}: {error}")
+else:
+    raise AssertionError("Se aceptaron 12 lecturas consecutivas idénticas.")
+```
+
+En ambos casos utilizamos la misma cantidad de registros. Sólo en el segundo pudimos verificar que las lecturas se mantuvieron constantes durante 12 horas consecutivas. Agrupemos ahora por día las lecturas que pasaron la validación del ejemplo anterior.
+
+```{python}
+readings_by_day = {}
+for reading_i in valid_readings:
+    day_i = f"{reading_i.timestamp:%Y-%m-%d}"
+    readings_by_day.setdefault(day_i, []).append(reading_i)
+
+frozen_days = []
+for day_i, readings_i in readings_by_day.items():
+    try:
+        OperatingDay(day=day_i, readings=readings_i)
+    except ValidationError as error:
+        if error.error_count() != 1 or error.errors()[0]["type"] != "frozen_signal":
+            raise
+        for signal_j, hours_j in error.errors()[0]["ctx"]["frozen"].items():
+            frozen_days.append(
+                {"day": day_i, "signal": signal_j, "hours": hours_j}
+            )
+
+frozen_days = pd.DataFrame(frozen_days)
+
+print(f"Días revisados: {len(readings_by_day)}")
+print(f"Días con alguna señal congelada: {frozen_days['day'].nunique()}")
+frozen_days["signal"].value_counts()
+```
+
+Notemos que al instanciar `OperatingDay` le entregamos una lista de objetos `HourlyReading`. Por defecto, <strong><font color='darkmagenta'>Pydantic</font></strong> reconoce las instancias de este modelo y se ahorra validar nuevamente cada uno de sus campos.
+
+En 59 de los 62 días que identificamos se repite el porcentaje de sólidos del molino SAG durante al menos 12 horas consecutivas de operación. Comparemos esta medición con la alimentación al molino entre el 10 de marzo y el 11 de abril de 2018.
+
+```{python}
+solids_window = (
+    hourly
+    .assign(timestamp=pd.to_datetime(hourly["timestamp"]))
+    .query("'2018-03-10' <= timestamp < '2018-04-12'")
+    [["timestamp", "sag_solids_pct", "feed_tph"]]
+)
+
+frozen_solids_days = pd.to_datetime(
+    frozen_days.query("signal == 'sag_solids_pct'")["day"]
+)
+frozen_solids_days = frozen_solids_days[
+    frozen_solids_days.between("2018-03-10", "2018-04-11")
+]
+
+print(f"Días congelados en la ventana: {len(frozen_solids_days)}")
+```
+
+La @fig-solidos-congelados muestra el porcentaje de sólidos en esa ventana:
+
+```{python}
+#| label: fig-solidos-congelados
+#| fig-cap: "Porcentaje de sólidos del molino SAG entre marzo y abril de 2018. Los días sombreados son los que el modelo del día marcó como congelados: Con el molino en régimen, la señal avanza a saltos y queda fija durante días completos, sobre todo en 76.04%, algo imposible para una variable que responde al agua, a la alimentación y a la granulometría del mineral. La meseta en 77% de la semana del 6 de abril no se marca, porque el molino estaba detenido."
+fig, ax = plt.subplots(figsize=(9, 4))
+
+for day_i in frozen_solids_days:
+    ax.axvspan(day_i, day_i + pd.Timedelta(days=1), color="#B22222", alpha=0.15)
+ax.plot(
+    solids_window["timestamp"],
+    solids_window["sag_solids_pct"],
+    color="#374151",
+    linewidth=1.2,
+)
+ax.set_ylim(60, 80)
+ax.set_ylabel("Sólidos en el SAG (%)")
+ax.set_title(
+    "Porcentaje de sólidos con días congelados",
+    loc="left",
+    fontweight="bold",
+)
+fig.autofmt_xdate()
+
+plt.show()
+```
+
+Mientras la alimentación al molino varía, el porcentaje de sólidos se mantiene fijo incluso durante días completos y luego cambia a saltos. Antes de utilizar esta variable para estimar el P80 convendría revisar con qué frecuencia se actualiza y con qué precisión se almacena en el historiador.
+
+¿Qué ocurriría si la señal se mantuviese constante desde las 18 h de un día hasta las 5 h del día siguiente? Al agrupar por día tendríamos nuevamente dos series de 6 lecturas. En este caso disponemos de las 12 mediciones consecutivas y somos nosotros mismos quienes interrumpimos la serie a medianoche. Podríamos aplicar `operating_stretches()` a la lista completa de lecturas o trabajar directamente con la serie de tiempo en <strong><font color='darkmagenta'>Pandas</font></strong> e incorporar la revisión a un chequeo de activos de <strong><font color='darkmagenta'>Dagster</font></strong>. ◼︎
+
+## Comentarios finales
+
+Volvamos al ensayo que recibimos en milímetros. Si la unidad viene indicada en el nombre de la columna, podemos resolver la conversión con un validador de modelo antes de validar los campos. Si viene indicada en otro archivo, podemos entregarla a un validador de campo a través del contexto. En ambos casos nos interesa aplicar los límites al resultado expresado en micrones. De ahí la importancia del orden en que se ejecutan los validadores, aun cuando los incorporemos a un tipo mediante `Annotated`.
+
+En los ejemplos de molienda, en cambio, tuvimos que decidir qué datos necesitábamos reunir para aplicar cada regla. Para comparar la alimentación con la potencia nos bastó una instancia de `HourlyReading`. Para revisar el porcentaje de sólidos tuvimos que ordenar varias de ellas y verificar la continuidad de los registros. Al asignarle un código a cada error mediante `PydanticCustomError` pudimos recuperar incluso el nombre de la señal y la duración del período que nos interesa revisar.
+
+En la próxima clase retomaremos el proyecto del sensor virtual de P80. Veremos qué datos conviene validar con <strong><font color='darkmagenta'>Pydantic</font></strong> al ejecutar los nodos de <strong><font color='darkmagenta'>Kedro</font></strong> y qué chequeos podemos efectuar sobre los activos de <strong><font color='darkmagenta'>Dagster</font></strong> antes de registrar el modelo con <strong><font color='darkmagenta'>MLflow</font></strong>.

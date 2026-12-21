@@ -19,7 +19,7 @@ execute:
 ::: {.callout-important}
 ## Idea central
 
-Un proyecto pequeño se entiende aunque esté desordenado. Uno grande, no. En esta clase tomaremos el clasificador de daño en pilares de la clase anterior y lo haremos crecer: Leerá sus datos desde una base de datos con credenciales, entrenará dos modelos con un mismo pipeline y los comparará en un reporte. Para que ese crecimiento no se convierta en caos, recorreremos en profundidad las tres piezas que sostienen un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>: La **configuración**, repartida en archivos con una sola responsabilidad, ambientes, credenciales y plantillas; el **catálogo de datos**, con sus tipos, patrones, versiones y capas; y los **nodos y pipelines**, con sus argumentos, namespaces, etiquetas, registro y cortes. La idea que atraviesa todo es la modularidad: Cada valor vive en un solo lugar, y cada archivo responde una sola pregunta.
+Supongamos que queremos comparar la regresión logística de la clase anterior con un bosque aleatorio. ¿Cuántas veces tendremos que separar los pilares de entrenamiento de los de prueba? ¿Cómo evitamos que al guardar las predicciones del bosque sobrescribamos las de la regresión? En esta clase leeremos los antecedentes de los pilares desde una base de datos y construiremos en Kedro un pipeline de modelamiento que utilizaremos dos veces. Estudiaremos cómo distribuir la configuración entre ambientes, dónde indicar las credenciales de la conexión y cómo aprovechar las plantillas y el versionado del catálogo de datos. Utilizaremos namespaces para distinguir las salidas de ambos clasificadores y etiquetas para ejecutar sólo aquellos nodos que nos interesen.
 :::
 
 ::: {.class-keywords}
@@ -34,11 +34,13 @@ Un proyecto pequeño se entiende aunque esté desordenado. Uno grande, no. En es
 [CLI de Kedro]{.class-keyword}
 :::
 
-En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/introduccion-a-kedro/) llevamos un clasificador de daño en pilares desde el notebook hasta un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>: Seis datasets, dos pipelines, un modelo y un comando para ejecutarlo todo. Era un proyecto ordenado, pero también pequeño, y en un proyecto pequeño casi cualquier organización funciona. La pregunta de esta clase es qué ocurre cuando el proyecto crece.
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/introduccion-a-kedro/) organizamos el cálculo de las características y el ajuste de una regresión logística en dos pipelines de Kedro. Para trabajar con los 923 pilares del nivel de producción declaramos seis datasets. Revisemos qué tendríamos que modificar para incorporar un segundo estimador.
 
-Y los proyectos crecen siempre. El modelo que hoy predice el daño en un nivel de producción mañana debe compararse con otro algoritmo, leer sus datos desde la base de datos geotécnica de la faena en lugar de un archivo enviado por correo, correr en el computador de un colega con otras rutas y, algún día, en un servidor que nadie mira. Cada una de esas exigencias agrega configuración, datos y código. Si no tenemos un criterio para ubicarlos, el proyecto se vuelve un notebook repartido en carpetas: Todo está escrito en alguna parte, pero nadie sabe dónde.
+Una posibilidad bastante tentadora consiste en copiar el pipeline de modelamiento, reemplazar la regresión logística por un bosque aleatorio y cambiar los nombres de los archivos en que guardamos los resultados. Hagamos el ejercicio mental de agregar ahora una característica a ambos clasificadores. ¿En cuántos lugares tendríamos que incorporarla? ¿Qué pasaría si en una de las copias modificásemos también la semilla con que separamos los datos?
 
-Ese criterio es la **modularidad**: Dividir el proyecto en piezas con una sola responsabilidad, que se puedan leer, probar y cambiar de forma independiente. Ya la aplicamos al código en la clase anterior, al separar la lógica en funciones puras. Ahora la llevaremos a la configuración, al catálogo de datos y a la forma en que armamos los pipelines.
+Consideremos por separado las operaciones que efectuaremos sobre el conjunto de pilares y las que dependen del estimador. Nos interesa hacer una sola partición, ajustar dos modelos sobre los mismos registros y reunir las métricas en una tabla. Al estudiar la **modularidad** de los pipelines veremos cómo representar estas dependencias sin tener que mantener dos copias de las funciones de entrenamiento y evaluación.
+
+Nos queda por resolver otro problema bastante habitual. Supongamos que en mi computador leo los datos de un archivo y que en el de un colega los antecedentes de los pilares se consultan directamente en la base de datos geotécnica. Revisemos qué información necesita la función que calcula las características y qué antecedentes le bastan al catálogo para entregarle la tabla en uno u otro caso.
 
 Antes de comenzar, preparemos las herramientas que usaremos a lo largo de la clase. Además de nuestras librerías habituales, importamos varios módulos de la librería estándar de Python, que ya conocimos en la clase anterior, y la función `roc_curve()` de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, que usaremos para comparar los modelos al final:
 
@@ -147,7 +149,7 @@ def clean_text(text):
 
     # Quitamos las referencias a archivos de librerías y cualquier otra ruta local.
     text = re.sub(r"\S+\.py:\d+: ", "", text)
-    return re.sub(r"[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
+    return re.sub(r"(?<!\w)[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
 
 
 def run_kedro(arguments, cwd, last_lines=None):
@@ -198,7 +200,11 @@ def run_kedro(arguments, cwd, last_lines=None):
     # Conservamos sólo las últimas líneas cuando se solicita.
     if last_lines is not None:
         lines = lines[-last_lines:]
-    return "\n".join(lines).strip()
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
 
 
 def summarize_run(log_text):
@@ -366,6 +372,7 @@ completed = subprocess.run(
     text=True,
     encoding="utf-8",
 )
+completed.check_returncode()
 print(completed.stdout)
 ```
 
@@ -500,7 +507,7 @@ settings_text = (project_dir / "src/pillar_collapse/settings.py").read_text(enco
 print(re.search(r"CONFIG_LOADER_ARGS = \{.*?\n\}", settings_text, flags=re.DOTALL).group(0))
 ```
 
-La fusión *soft* es la que conviene en casi todos los proyectos con ambientes adicionales, porque permite que cada ambiente sea un archivo corto que declara sólo sus diferencias. Leerlo responde de inmediato la pregunta "¿en qué se distingue este ambiente de la configuración compartida?".
+Volvamos al diccionario que acabamos de leer. Si en desarrollo queremos disminuir únicamente el número de árboles, nos conviene conservar tanto el nombre del estimador como los restantes hiperparámetros de `base/`. Con la fusión *soft* podemos indicar sólo el valor que cambia. Si en otro ambiente reemplazamos el estimador completo, tendríamos que revisar cuáles de los parámetros heredados admite el nuevo estimador. En ese caso puede convenirnos reemplazar el bloque completo.
 
 ### Parámetros en tiempo de ejecución
 
@@ -540,7 +547,7 @@ flowchart TB
     class F data
 ```
 
-Los parámetros en tiempo de ejecución son cómodos para explorar, pero tienen un costo: Una corrida lanzada con `--params` no se puede reproducir sólo a partir del repositorio, porque sus valores no quedaron escritos en ningún archivo. La regla práctica es usarlos para experimentos de una vez, y llevar a `base/` cualquier cambio que deba perdurar.
+Supongamos que repetimos mañana el ajuste a partir de los mismos archivos del repositorio. ¿Dónde quedó anotado el valor que acabamos de entregar mediante `--params`? Para reproducir esa corrida necesitamos registrar también los argumentos con que la lanzamos. Si después de los ensayos decidimos conservar el cambio, podemos incorporarlo al archivo de parámetros del ambiente correspondiente.
 
 ### Credenciales
 
@@ -596,10 +603,17 @@ El error dice exactamente qué variable falta y qué clave la necesita, antes de
 
 ```{python}
 # Intentamos ejecutar el proyecto en el ambiente dev, que no tiene credenciales.
-print(run_kedro(["run", "--env", "dev"], cwd=project_dir, last_lines=1))
+try:
+    run_kedro(["run", "--env", "dev"], cwd=project_dir, last_lines=1)
+except subprocess.CalledProcessError as error:
+    if "Unable to find credentials" not in error.output or "geotechnical_db" not in error.output:
+        raise
+    print(error.output)
+else:
+    raise AssertionError("El ambiente dev todavía no debiera disponer de la conexión.")
 ```
 
-Es el comportamiento correcto: En un proyecto real, el ambiente de desarrollo debería apuntar a una base de datos de pruebas, con sus propias credenciales. Lo resolveremos en el ejemplo final.
+Observemos que la consulta ni siquiera alcanzó a ejecutarse. Habíamos definido la variable de entorno, pero la referencia a ella quedó en `conf/local/credentials.yml`. Al combinar `base/` con `dev/` dejamos fuera justamente el archivo que relaciona `geotechnical_db` con la cadena de conexión. En el ejemplo (2.1) completaremos la configuración de desarrollo. En una faena podríamos utilizar allí las credenciales de una base de pruebas.
 
 ### Plantillas y resolvedores
 
@@ -709,9 +723,11 @@ La entrada declara un dataset dentro de otro: El externo es el caché y el inter
 La segunda opera **entre corridas**. El argumento `--only-missing-outputs` de `kedro run` revisa, antes de ejecutar, qué nodos ya tienen guardadas todas sus salidas persistentes (las que el catálogo escribe en disco) y los salta. Es útil cuando una corrida larga falló a mitad de camino: Al relanzarla, sólo se ejecuta lo que faltó. Lo veremos funcionar en el ejemplo final.
 
 ::: {.callout-warning}
-## El caché no sabe si un resultado está vigente
+## ¿Cuándo conviene reutilizar una salida?
 
-El argumento `--only-missing-outputs` revisa si una salida **existe**, no si está **vigente**. Si cambiamos un parámetro del modelo y relanzamos con ese argumento, <strong><font color='darkmagenta'>Kedro</font></strong> encontrará el clasificador anterior en disco y no lo volverá a entrenar. Después de cambiar la configuración o el código, la corrida debe ser completa, o al menos debe partir desde el nodo afectado, como veremos al estudiar los cortes de pipelines.
+Supongamos que ayer entrenamos un bosque de 50 árboles y que hoy aumentamos a 300 el número de estimadores. El archivo con el clasificador de ayer sigue en la misma carpeta. Al ejecutar el pipeline con `--only-missing-outputs` estamos consultando si existe el archivo. Su presencia en el catálogo de salidas persistentes y en el disco nada nos dice acerca del número de árboles con que se ajustó ese bosque.
+
+Si conservamos la misma partición, podríamos retomar el cálculo en el nodo que entrena el bosque y volver a calcular sus predicciones, sus métricas y la tabla comparativa. Si modificamos además la partición, tendríamos que volver a entrenar ambos clasificadores. Volveremos sobre esta distinción al estudiar los cortes de pipelines.
 :::
 
 ## El catálogo de datos
@@ -1404,7 +1420,7 @@ Con esto conocemos todas las piezas. Pongámoslas a trabajar juntas.
 
 ## Un proyecto modular completo
 
-**Ejemplo 2.1 – Comparación de dos clasificadores con un pipeline modular:** Volvamos al nivel de producción de la @fig-mapa-pilares. El clasificador de la clase anterior, una regresión logística, ordenaba razonablemente bien a los pilares según su riesgo de daño, pero dejaba una pregunta abierta: ¿Mejoraría la priorización un modelo más flexible, capaz de capturar interacciones entre las características, como un bosque aleatorio? Responderla es exactamente el tipo de cambio que hace crecer un proyecto, y nuestro proyecto modular ya está preparado para ella: Los dos modelos comparten la partición y la plantilla de modelamiento, y el pipeline de reporte los reúne en una tabla.
+**Ejemplo 2.1 – Comparación de dos clasificadores con un pipeline modular:** Volvamos al nivel de producción de la @fig-mapa-pilares. En la regresión logística de la clase anterior incorporamos características de la geometría, del macizo rocoso y de las solicitaciones de los pilares. ¿Cuánto cambiará el orden en que revisaríamos estos pilares si permitimos que el efecto de una característica dependa de los valores de las demás? Ajustemos un bosque aleatorio y comparemos sus predicciones con las de la regresión logística. Para ello utilizaremos la misma partición, las dos instancias del pipeline de modelamiento y el nodo de reporte que acabamos de construir.
 
 El proyecto ya se ejecutó completo cuando estudiamos el catálogo de datos. Leamos la tabla comparativa que dejó en la capa de reporte:
 
@@ -1598,8 +1614,14 @@ shutil.rmtree(WORK_DIR)
 
 ## Comentarios finales
 
-Partimos de una pregunta sencilla: ¿Qué ocurre con un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> cuando crece? La respuesta de la clase fue la modularidad, aplicada en tres frentes. En la **configuración**, cada archivo tiene una sola responsabilidad y cada valor vive en un solo lugar: Los parámetros se reparten por pipeline, los valores compartidos viven en `globals.yml`, los ambientes declaran sólo sus diferencias gracias a la fusión *soft*, las credenciales se nombran en el catálogo pero se leen de variables de entorno, y los parámetros de una corrida puntual se entregan en la línea de comandos. En el **catálogo**, las plantillas de YAML y los patrones de datasets evitan las repeticiones, el versionado guarda la historia de lo que importa y las capas dicen qué tan confiable es cada dato, ya sea con la convención de <strong><font color='darkmagenta'>Kedro</font></strong> o con la arquitectura medallón. En los **pipelines**, una plantilla instanciada en varios namespaces reemplaza al código copiado, las etiquetas agrupan por función, el registro declara qué se puede ejecutar y los cortes permiten retomar una ejecución desde cualquier punto, siempre que los datos intermedios sean persistentes.
+Supongamos que al abrir la carpeta `08_reporting/random_forest/` encontramos un área bajo la curva ROC de 0.919. ¿Por qué no encontramos el 0.925 que obtuvimos unas celdas más arriba? En el ejemplo (2.1) redujimos de 300 a 50 el número de árboles y volvimos a ejecutar el proyecto. Aunque cambiamos de ambiente, en ambos casos escribimos las métricas en la misma carpeta.
 
-En la operación, esa organización es la diferencia entre un proyecto que sólo entiende quien lo escribió y uno que un equipo puede mantener. Cuando el área de geomecánica pida evaluar un tercer modelo, el cambio será un bloque de parámetros y una línea de código; cuando pregunte con qué modelo se priorizó la fortificación de un sector hace un mes, la respuesta estará en una carpeta de versiones; y cuando la base de datos cambie de servidor, bastará con actualizar una variable de entorno. El ejemplo también mostró el límite de todo esto: <strong><font color='darkmagenta'>Kedro</font></strong> hizo trivial comparar dos modelos, pero no puede decirnos si la comparación es justa. Eso sigue dependiendo de cómo diseñamos la evaluación, y en este nivel, con pilares dañados agrupados en zonas, la partición al azar probablemente favorece al modelo más flexible.
+Conviene distinguir aquí dos operaciones que efectuamos sobre el catálogo. Con el patrón que utiliza el namespace separamos los resultados de la regresión logística de los del bosque aleatorio. Con el versionado del clasificador conservamos distintos ajustes de un mismo modelo. Si quisiéramos reconstruir el informe que recibió geomecánica el mes pasado, tendríamos que asociar la versión del modelo con los datos, los parámetros efectivos, la partición y el reporte de aquella corrida. En nuestro ejemplo el archivo de métricas se sobrescribe.
 
-Con estas dos clases recorrimos el núcleo de <strong><font color='darkmagenta'>Kedro</font></strong>: Cómo se estructura un proyecto, cómo se configura y cómo se arman sus pipelines. Hay una pregunta que todavía no respondimos: Quién ejecuta el proyecto. Hasta ahora lo lanzamos a mano, con `kedro run`, y para que corra todas las noches, reaccione cuando lleguen datos nuevos o avise cuando falle, necesitaremos herramientas que trabajen por encima de él.
+Volvamos ahora a la posibilidad de incorporar un tercer clasificador. Podemos reutilizar la partición y los nodos de entrenamiento y evaluación. Revisemos, sin embargo, los argumentos de `compare_models()`. Allí pedimos explícitamente las métricas de la regresión logística y las del bosque aleatorio. Además de configurar el estimador e incluirlo en `MODEL_NAMESPACES`, tendríamos que conectarle al nodo de reporte una tercera entrada y modificar la función que construye la tabla. Si se tratara de una nueva familia de estimadores, habría que incorporarla también al diccionario de clases disponibles.
+
+Dejamos planteado un ejercicio. ¿Cómo modificaríamos la función de comparación para que reciba las tablas de métricas como argumentos nombrados y use esos nombres como encabezados de las columnas? Al construir el nodo podríamos generar el diccionario de entradas a partir de los mismos namespaces que utilizamos para instanciar el pipeline.
+
+Al compartir la partición pudimos identificar los pilares en que ambos clasificadores se equivocaron. Ahora bien, en la planta del nivel observamos sectores en que se concentran los pilares dañados. Una partición al azar puede dejar pilares vecinos a ambos lados de la separación. Para estudiar la capacidad de generalizar a otro sector podríamos definir los grupos espaciales en el nodo de partición y repetir la comparación, conservando las dos ramas de modelamiento.
+
+En la [clase siguiente](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/desarrollo-herramientas-avanzadas-y-despliegue/) estudiaremos cómo probar los cambios que introduzcamos en el proyecto, registrar lo ocurrido durante una ejecución y entregar las predicciones en un mapa. Más adelante, al estudiar la orquestación, veremos cómo programar estas ejecuciones y qué hacer si alguna de ellas falla.

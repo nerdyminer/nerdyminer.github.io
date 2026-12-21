@@ -18,7 +18,7 @@ execute:
 ::: {.callout-important}
 ## Idea central
 
-Un proyecto ordenado todavía no es un proyecto en operación. Entre ambos hay dos tramos de trabajo. El primero es el **desarrollo** del día a día: Declarar bien las dependencias, dejar registro de lo que ocurre, probar el código de forma automática, mantener un estilo uniforme, encontrar los errores y, cada vez más, trabajar junto a un asistente de inteligencia artificial. El segundo son las **herramientas avanzadas** con que <strong><font color='darkmagenta'>Kedro</font></strong> se adapta a la operación: Datasets propios para las fuentes de una faena, hooks que agregan comportamiento sin tocar los nodos, sesiones que controlan el ciclo de vida de cada corrida y un servidor que permite pedir una corrida a través de la red. Con ambos tramos recorridos, daremos el primer paso hacia el **despliegue**: Empaquetar el proyecto y decidir cómo repartir sus nodos entre las máquinas que lo ejecutarán.
+Supongamos que el área de geomecánica nos entrega los antecedentes de ocho pilares y nos pide ubicarlos en un plano, indicando cuáles debiéramos revisar primero según el clasificador de la clase anterior. ¿Qué ocurre si en la tabla que recibimos falta la densidad de energía sísmica? ¿Cómo averiguamos con qué versión del clasificador obtuvimos las probabilidades que aparecen en el plano? A propósito de estas preguntas estudiaremos las dependencias, las pruebas, el registro de la ejecución y la depuración de un proyecto de Kedro. Revisaremos también cómo trabajar con un asistente mediante MCP, cómo escribir un dataset para el mapa y cómo registrar los modelos mediante hooks. Finalmente, ejecutaremos el pipeline desde una sesión de Python y un servicio HTTP y estudiaremos cómo empaquetarlo y distribuir sus nodos entre varias máquinas.
 :::
 
 ::: {.class-keywords}
@@ -36,9 +36,11 @@ Un proyecto ordenado todavía no es un proyecto en operación. Entre ambos hay d
 [Despliegue]{.class-keyword}
 :::
 
-En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/configuracion-catalogo-y-pipelines/) hicimos crecer el clasificador de daño en pilares hasta convertirlo en un proyecto modular: Lee sus datos desde una base de datos con credenciales, entrena dos modelos con un mismo pipeline y los compara en un reporte. Terminamos con una pregunta abierta: ¿Quién ejecuta el proyecto? Hasta ahora lo hemos lanzado a mano, con `kedro run`, desde un notebook. Pero en una faena el modelo tiene que vivir en otra parte. El área de geomecánica querrá consultar el riesgo de los pilares de un sector que entra en producción sin abrir un notebook; otra persona del equipo agregará un modelo nuevo y necesitará saber, antes de entregarlo, que no rompió lo que ya funcionaba; y algún día el proyecto correrá en un servidor que nadie mira, donde la única forma de saber qué pasó será lo que el propio proyecto haya registrado.
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/configuracion-catalogo-y-pipelines/) utilizamos los antecedentes de los pilares de un nivel de producción para ajustar una regresión logística y un bosque aleatorio. Para comparar los clasificadores nos interesaba conocer tanto la probabilidad estimada como la condición observada de cada pilar del conjunto de prueba.
 
-Esta clase recorre lo que hay que saber para llegar ahí, y es la primera del blog dedicada de lleno a prácticas de **ingeniería de software**. Vale la pena aclararlo de entrada: Quien escribe es ingeniero de minas, no ingeniero de software. Casi todo lo que sigue lo aprendí a patadas, en proyectos reales, cometiendo primero cada error que aquí intentaremos evitar. Por eso el enfoque no será el de un manual de buenas prácticas, sino el de alguien que tuvo que aprender qué herramientas resuelven qué problema, y en qué orden conviene incorporarlas cuando el equipo es pequeño y el proyecto tiene que entregar valor desde el primer día.
+Consideremos ahora la tabla que nos entrega geomecánica. Si dispusiésemos de la condición observada de todos los pilares, ¡bastaría con graficarla! Lo que nos interesa en esta oportunidad es aplicar un modelo ya entrenado a una tabla que carece de la columna `collapse_flag`. ¿Qué nodos del proyecto anterior tendremos que ejecutar nuevamente? ¿Cuáles podemos omitir?
+
+Ya les comenté en la introducción a Kedro que soy ingeniero de minas y que buena parte de lo que sé de ingeniería de software lo aprendí a patadas. Al trabajar en un equipo pequeño, con plazos bastante acotados, cuesta a veces justificar el tiempo que uno destina a escribir una prueba para una función de apenas unas líneas. Más adelante haremos un cambio bastante inocente en una de estas funciones y veremos qué alcanzamos a detectar antes de ejecutar siquiera el pipeline.
 
 La clase tiene tres partes. En la primera, **el ciclo de desarrollo**, veremos las prácticas que acompañan cada cambio: Dependencias, logging, pruebas, formato, depuración, inspección y el trabajo con asistentes de inteligencia artificial. En la segunda, **las herramientas avanzadas**, construiremos un dataset propio, escribiremos hooks (con los que también presentaremos <strong><font color='darkmagenta'>MLflow</font></strong>), estudiaremos el ciclo de vida de una corrida y expondremos el proyecto como un servicio HTTP. En la tercera, **una introducción al despliegue**, empaquetaremos el proyecto y revisaremos cómo agrupar sus nodos para ejecutarlo en una o en varias máquinas.
 
@@ -156,7 +158,7 @@ def clean_text(text):
 
     # Quitamos las referencias a archivos de librerías y cualquier otra ruta local.
     text = re.sub(r"\S+\.py:\d+: ", "", text)
-    return re.sub(r"[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
+    return re.sub(r"(?<!\w)[A-Za-z]:[\\/][^\s'\"]+", "<ruta local>", text)
 
 
 def run_module(module, arguments, cwd, last_lines=None, extra_env=None):
@@ -212,7 +214,11 @@ def run_module(module, arguments, cwd, last_lines=None, extra_env=None):
     # Conservamos sólo las últimas líneas cuando se solicita.
     if last_lines is not None:
         lines = lines[-last_lines:]
-    return "\n".join(lines).strip()
+    # Comprobamos el resultado del proceso antes de devolver el texto que mostraremos.
+    output = "\n".join(lines).strip()
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, output=output)
+    return output
 
 
 def run_kedro(arguments, cwd, last_lines=None, extra_env=None):
@@ -405,6 +411,7 @@ completed = subprocess.run(
     text=True,
     encoding="utf-8",
 )
+completed.check_returncode()
 print(completed.stdout)
 ```
 
@@ -481,7 +488,9 @@ Esa diferencia entre lo aceptado y lo instalado es la razón de ser del archivo 
 ::: {.callout-note}
 ## Rangos amplios o versiones exactas
 
-La regla práctica depende de quién va a instalar el código. Una **librería**, que otros proyectos instalan junto a muchas otras, debe declarar rangos amplios: Si fijara versiones exactas, chocaría con las de los demás. Una **aplicación**, como nuestro proyecto, que se instala sola en su propio ambiente, puede y debe fijar versiones exactas en su archivo de bloqueo, para que cada instalación sea idéntica. Por eso un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong> suele tener ambas piezas: Rangos razonables en `pyproject.toml` y versiones exactas en el archivo de bloqueo que se versiona junto al código.
+Supongamos que dos aplicaciones utilizan una misma **librería**, pero requieren versiones distintas de Pandas. Si al distribuir la librería fijamos una única versión de Pandas, podríamos impedir que se instale en alguna de las aplicaciones, aun cuando las funciones que utilizamos estén disponibles en ambas versiones.
+
+Para nuestro proyecto de pilares nos interesa resolver además el problema inverso. Una vez que comprobamos que el conjunto de dependencias funciona en un ambiente, quisiéramos recuperar esa combinación al instalar la **aplicación** en otro. De ahí la utilidad de declarar en `pyproject.toml` los rangos compatibles que hemos ensayado y conservar en el archivo de bloqueo las versiones que resolvimos para ese ambiente. Al comparar instalaciones conviene revisar también la versión de Python y la plataforma para la cual se resolvieron las dependencias.
 :::
 
 ### Logging
@@ -591,24 +600,39 @@ print(summarize_run(test_log, keywords=["PASSED", "FAILED", "passed", "failed"])
 Las 17 pruebas pasan, en un par de segundos. Las tres versiones de la prueba parametrizada aparecen por separado, identificadas por sus argumentos entre corchetes. Veamos ahora para qué sirve todo esto. Supongamos que alguien decide traducir las prioridades al español y cambia `"high"` por `"alta"` en el nodo de inferencia, sin acordarse de que el resto del proyecto (y quizás el software de geomecánica que lee el mapa) espera `"high"`. Hagamos ese cambio y volvamos a ejecutar las pruebas:
 
 ```{python}
-# Simulamos un cambio descuidado en el nodo de inferencia.
+# Guardamos una copia de la función de inferencia antes de modificarla.
 inference_nodes = project_dir / "src/pillar_collapse/pipelines/inference/nodes.py"
 original_nodes_text = inference_nodes.read_text(encoding="utf-8")
-inference_nodes.write_text(
-    original_nodes_text.replace('{True: "high"', '{True: "alta"'),
-    encoding="utf-8",
-)
 
-# Ejecutamos las pruebas y conservamos las líneas que resumen el resultado.
-test_log = run_module("pytest", ["-p", "no:anyio"], cwd=project_dir)
-print(summarize_run(test_log, keywords=["FAILED", "passed", "failed"]))
+# Cambiamos una etiqueta en la copia temporal y repetimos las pruebas.
+try:
+    inference_nodes.write_text(
+        original_nodes_text.replace('{True: "high"', '{True: "alta"'),
+        encoding="utf-8",
+    )
+    run_module("pytest", ["-p", "no:anyio"], cwd=project_dir)
+except subprocess.CalledProcessError as error:
+    failures = [line_i for line_i in error.output.splitlines() if line_i.startswith("FAILED ")]
+    if (
+        error.returncode != 1
+        or len(failures) != 2
+        or any("test_priority_depends_on_threshold" not in line_i for line_i in failures)
+    ):
+        raise
+    print(summarize_run(error.output, keywords=["FAILED", "passed", "failed"]))
+else:
+    raise AssertionError("Las pruebas debieron detectar el cambio de etiqueta.")
+finally:
+    inference_nodes.write_text(original_nodes_text, encoding="utf-8")
 ```
 
-Dos pruebas fallaron, y el resumen dice cuáles: Las versiones de `test_priority_depends_on_threshold()` en que esperábamos al menos un pilar prioritario. La tercera versión, con umbral 0.95, sigue pasando, porque ahí no esperábamos ningún pilar `"high"` y, efectivamente, no hay ninguno. El cambio se detectó antes de llegar a producción, en segundos y sin ejecutar el pipeline. Restauramos el archivo original:
+Detengámonos en los tres casos de `test_priority_depends_on_threshold()`. En dos de ellos esperábamos encontrar al menos un pilar con prioridad `"high"` y lo que recibimos fue `"alta"`. ¿Por qué pasó la prueba con umbral 0.95? Para ese umbral esperábamos encontrar cero pilares con la etiqueta `"high"` y ésa es justamente la cantidad que contamos. Si queremos comprobar también el vocabulario de la columna, podríamos verificar que cada valor pertenezca al conjunto de etiquetas admitidas.
+
+Como seguiremos trabajando con esta misma copia del proyecto, restituimos la función original en el bloque `finally`. Comprobemos que el contenido del archivo coincide con el que leímos antes del cambio.
 
 ```{python}
-# Restauramos el nodo de inferencia original.
-inference_nodes.write_text(original_nodes_text, encoding="utf-8")
+# Comprobamos que recuperamos el código que utilizaremos en el resto de la clase.
+assert inference_nodes.read_text(encoding="utf-8") == original_nodes_text
 ```
 
 ::: {.callout-note}
@@ -658,7 +682,7 @@ Ejecutamos el linter con las mismas reglas del proyecto. La opción `--config` l
 
 ```{python}
 # Revisamos el módulo con las reglas del proyecto.
-print(
+try:
     run_module(
         "ruff",
         [
@@ -671,14 +695,19 @@ print(
         ],
         cwd=sandbox_dir,
     )
-)
+except subprocess.CalledProcessError as error:
+    if error.returncode != 1 or "tonnage.py:" not in error.output:
+        raise
+    print(error.output)
+else:
+    raise AssertionError("Esperábamos encontrar infracciones en tonnage.py.")
 ```
 
 Cada línea indica el archivo, la fila y la columna del problema, el código de la regla y una explicación. Encontró importaciones desordenadas (`I001`), cuatro importaciones que no se usan (`F401`), la comparación con `None` escrita con `==` en lugar de `is` (`E711`) y el `print()` (`T201`). La marca `[*]` indica que el problema se puede corregir automáticamente con `ruff check --fix`. Veamos ahora qué cambiaría el formateador, con la opción `--diff`, que muestra los cambios sin aplicarlos:
 
 ```{python}
 # Mostramos los cambios que haría el formateador.
-print(
+try:
     run_module(
         "ruff",
         [
@@ -690,7 +719,12 @@ print(
         ],
         cwd=sandbox_dir,
     )
-)
+except subprocess.CalledProcessError as error:
+    if error.returncode != 1 or "tonnage.py" not in error.output:
+        raise
+    print(error.output)
+else:
+    raise AssertionError("El archivo de ejemplo todavía requiere cambios de formato.")
 ```
 
 Las líneas que empiezan con `-` son las originales, y las que empiezan con `+`, su versión formateada: Comillas dobles en lugar de simples, espacios alrededor de los operadores, ningún espacio alrededor del `=` de un argumento por defecto y dos líneas en blanco antes de una función. Por último, comprobemos que el proyecto completo cumple ambas revisiones:
@@ -713,19 +747,23 @@ Ejecutar las pruebas, el linter y el formateador a mano depende de que alguien s
 
 ### Depuración
 
-**Depurar** es encontrar la causa de un error. En un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, el error casi siempre ocurre dentro de un nodo, y la estrategia más útil se basa en una propiedad que construimos desde la primera clase: Los nodos son funciones puras, que no saben de dónde vienen sus datos. Eso significa que cualquier nodo se puede reproducir fuera del pipeline, en un notebook, con sus mismas entradas.
+Al **depurar** una ejecución nos interesa determinar en qué operación se produjo el error y con qué datos podemos reproducirlo. Recordemos que al escribir las funciones de procesamiento dejamos la lectura de las tablas a cargo del catálogo. Esto nos permite detenernos justo antes del nodo que falló, recuperar sus entradas y llamar a la función desde este notebook. Si la función utiliza además un archivo o una variable global, tendremos que reconstruir también ese estado.
 
 Provoquemos un error realista. Supongamos que alguien cree que la columna identificadora de la base de datos se llama `pillar_code` y la entrega como parámetro de la corrida:
 
 ```{python}
 # Ejecutamos el procesamiento con un nombre de columna equivocado.
-error_log = run_kedro(
-    ["run", "--pipelines", "data_processing", "--params", "id_column=pillar_code"],
-    cwd=project_dir,
-)
-
-# Mostramos las líneas que identifican el error.
-print(summarize_run(error_log, keywords=["Running node", "failed", "Error", "KeyError"]))
+try:
+    run_kedro(
+        ["run", "--pipelines", "data_processing", "--params", "id_column=pillar_code"],
+        cwd=project_dir,
+    )
+except subprocess.CalledProcessError as error:
+    if "KeyError" not in error.output or "pillar_code" not in error.output:
+        raise
+    print(summarize_run(error.output, keywords=["Running node", "failed", "Error", "KeyError"]))
+else:
+    raise AssertionError("La tabla de entrada carece de la columna pillar_code.")
 ```
 
 El registro dice tres cosas, y en este orden conviene leerlas. Primero, **qué nodo** falló: `prepare_pillars_node`. Segundo, **qué excepción** se produjo: Un `KeyError`, el error de <strong><font color='darkmagenta'>Pandas</font></strong> cuando se pide una columna que no existe, con el nombre de esa columna. Tercero, **dónde retomar**: <strong><font color='darkmagenta'>Kedro</font></strong> sugiere al final un comando con la opción `--from-nodes`, que vimos en la clase anterior, para repetir la corrida desde el nodo que falló sin volver a ejecutar los anteriores.
@@ -814,9 +852,9 @@ Aparece nuestro tipo propio, `pillar_collapse.datasets.GeoJSONPointsDataset`, ju
 
 Hoy buena parte del código se escribe junto a un **asistente de inteligencia artificial**: Un modelo de lenguaje integrado en el editor, que propone código, lo explica, lo corrige y, en su modo más autónomo, ejecuta tareas completas como crear archivos o correr comandos. A esta forma de trabajar, en que se describe en lenguaje natural lo que se quiere y el asistente escribe buena parte del código, se le llama informalmente *vibe coding*, un término que acuñó Andrej Karpathy a comienzos de 2025.
 
-Un asistente de este tipo sabe mucho de Python en general, pero tiene dos límites que importan en un proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>. El primero es que su conocimiento tiene una fecha de corte: Si se entrenó antes de la versión 1.0 de <strong><font color='darkmagenta'>Kedro</font></strong>, propondrá con toda confianza una sintaxis que ya no existe. El segundo es que no conoce nuestro proyecto: No sabe qué datasets declaramos ni qué convenciones seguimos, salvo que se lo digamos.
+Supongamos que le pedimos al asistente que agregue un nodo al pipeline de inferencia. Para escribir la función podría bastarle con una descripción del cálculo. Para conectarla tendrá que averiguar, entre otras cosas, si los pilares llegan en `pillars_raw` o en `new_pillars` y cómo se llama el dataset que espera el nodo siguiente. Además, una instrucción tomada de un ejemplo escrito para otra versión de Kedro podría utilizar una interfaz distinta de la instalada en nuestro ambiente.
 
-El **MCP** (del inglés *Model Context Protocol*) ataca ambos límites. Es un estándar abierto, publicado por Anthropic a fines de 2024, que define cómo un asistente se conecta con fuentes externas de información y de acciones. Funciona con una arquitectura de cliente y servidor:
+Una forma de poner esta información a disposición del asistente es mediante el **MCP** (del inglés *Model Context Protocol*), un estándar abierto publicado por Anthropic a fines de 2024. En este esquema intervienen un cliente y un servidor.
 
 - **El cliente** vive dentro del editor (por ejemplo, <strong><font color='dodgerblue'>Visual Studio Code</font></strong> con <strong><font color='dodgerblue'>GitHub Copilot</font></strong>, o <strong><font color='dodgerblue'>Cursor</font></strong>) y es el que conversa con el modelo de lenguaje.
 - **El servidor MCP** es un programa aparte que ofrece al asistente tres tipos de recursos: **Herramientas** (acciones que el asistente puede ejecutar), **prompts** (instrucciones preparadas para tareas frecuentes) y **recursos** (documentos o datos que el asistente puede leer).
@@ -863,9 +901,11 @@ La clave `command` indica que el servidor se lanza con `uvx`, una herramienta de
 Existe también una alternativa sin servidor, <strong><font color='darkmagenta'>kedro-skills</font></strong>, que se instala con `pip install kedro-skills` y escribe dentro del proyecto archivos de orientación que el asistente lee automáticamente cuando editamos, por ejemplo, el catálogo. La documentación lo resume así: Las *skills* le dicen algo al asistente; el MCP le permite hacer algo. Y recomienda usar ambos.
 
 ::: {.callout-warning}
-## El asistente propone, el equipo decide
+## ¿Qué revisaríamos al incorporar un nodo de inferencia?
 
-Un asistente acelera mucho el trabajo, pero no cambia quién es responsable del resultado. Tres prácticas hacen la diferencia. Primero, **revisar cada plan antes de aprobarlo**: Los prompts de <strong><font color='darkmagenta'>kedro-mcp</font></strong> se detienen a propósito para esa revisión, y saltársela es renunciar a ella. Segundo, **dejar que las herramientas de esta sección hagan su trabajo**: Las pruebas, el linter y el formateador revisan el código que escribe un asistente con el mismo rigor que el que escribe una persona, y son la mejor defensa contra un cambio que parece correcto y no lo es. Tercero, **nunca entregar secretos**: El asistente no necesita ver `conf/local/credentials.yml` para trabajar, y un proyecto bien organizado, con las credenciales fuera del repositorio, hace fácil que no las vea. En mi experiencia, el asistente rinde mejor en un proyecto ordenado: Con cada cosa en su lugar, sus propuestas son más precisas y mucho más fáciles de revisar.
+En mi experiencia, mientras mejor organizado esté el proyecto, más fácil resulta revisar las modificaciones que propone un asistente. Volvamos al cambio de `"high"` por `"alta"`. Ambas expresiones son cadenas de caracteres perfectamente válidas en Python y podríamos formatear el módulo completo sin advertir el problema. Lo detectamos porque sabíamos qué etiqueta esperaba recibir quien lee el mapa y escribimos una prueba para verificarlo.
+
+Antes de aprobar el plan que propone `kedro-mcp` revisemos qué archivos se modificarán y qué datos requiere cada operación. Para estudiar las entradas y salidas del nodo podemos utilizar las tablas de prueba sin exponer el contenido de `conf/local/credentials.yml`. Una vez revisados los cambios ejecutemos las pruebas, el linter y el formateador que acabamos de conocer.
 :::
 
 ## Herramientas avanzadas
@@ -1152,14 +1192,16 @@ runs_summary
 La tabla tiene cinco corridas en orden cronológico: Las dos de la primera corrida completa, una por modelo, y las tres del bosque aleatorio que acabamos de entrenar. La regresión logística no tiene el hiperparámetro `min_samples_leaf`, por eso aparece `NaN`. El bosque con hojas de un solo pilar obtuvo el mejor AUC (0.948), seguido del valor de la configuración (0.925), y el de hojas de 20 pilares quedó último (0.880): Exigir hojas tan grandes simplificó demasiado los árboles. La última fila repite exactamente las métricas de la segunda, porque es el mismo modelo con la misma semilla, una buena señal de que el proyecto es reproducible. Cada fila guarda, además, el identificador de la corrida de <strong><font color='darkmagenta'>Kedro</font></strong> y el ambiente en sus etiquetas, así que podemos volver al registro de logging de cualquiera de ellas.
 
 ::: {.callout-warning}
-## La bitácora registra, no decide
+## ¿Con qué datos elegimos el valor de `min_samples_leaf`?
 
-Sería tentador elegir `min_samples_leaf` mirando esta tabla, pero las métricas que registramos se calculan sobre el conjunto de prueba. Elegir un hiperparámetro por su desempeño en prueba es una forma de *data leakage*: El conjunto de prueba deja de ser una estimación honesta del desempeño en pilares nuevos, porque lo usamos para tomar una decisión. La forma correcta es comparar los hiperparámetros con validación cruzada sobre el conjunto de entrenamiento, y reservar la prueba para medir una sola vez el modelo elegido. <strong><font color='darkmagenta'>MLflow</font></strong> no cambia esa regla: Registra con fidelidad lo que hicimos, incluidos nuestros errores metodológicos.
+Si escogiésemos el valor de `min_samples_leaf` que entrega la mayor área bajo la curva ROC de esta tabla, ¿con qué pilares evaluaríamos después el modelo elegido? Recordemos que calculamos cada una de estas métricas sobre el mismo conjunto de prueba. Al utilizar sus resultados para elegir el hiperparámetro estaríamos incorporando información de la prueba en la selección del modelo (*data leakage*).
+
+Podríamos efectuar la comparación mediante validación cruzada sobre los pilares de entrenamiento, registrar en MLflow las métricas de cada partición y, una vez fijado el hiperparámetro, evaluar el modelo sobre los pilares que reservamos para prueba. Si nos interesa extrapolar a otro sector, conviene estudiar también cómo distribuimos espacialmente los pilares entre las particiones.
 :::
 
 ### El ciclo de vida de una corrida
 
-Hasta ahora hemos tratado `kedro run` como una caja negra: Entra un comando y salen datasets. Pero entre ambos ocurre una secuencia fija de pasos, en la que distintos objetos de <strong><font color='darkmagenta'>Kedro</font></strong> nacen, hacen su trabajo y desaparecen. A esa secuencia se le llama **ciclo de vida** de la corrida, y **administrarlo** significa decidir quién crea cada objeto, en qué orden, con qué configuración y cuándo se libera. Conocerlo no es una curiosidad: Es lo que permite saber en qué momento actúa cada hook, por qué un error aparece donde aparece y cómo ejecutar un pipeline desde otro programa, como un notebook o un servidor.
+En varias oportunidades hemos llamado a `kedro run` desde este notebook. ¿En qué momento se lee la configuración? ¿Cuándo se construye el catálogo que recibe el runner? Para ubicar los hooks que acabamos de escribir en la secuencia de operaciones de una corrida revisaremos su **ciclo de vida**, desde la preparación del proyecto hasta la liberación de los recursos de la sesión. Luego repetiremos parte de estas operaciones desde Python y desde un servidor.
 
 La @fig-ciclo-de-vida muestra los pasos principales, con los hooks que se llaman en cada uno:
 
@@ -1241,7 +1283,9 @@ La primera corrida funcionó: Vemos los mensajes de los nodos y del hook de tiem
 En versiones de desarrollo de <strong><font color='darkmagenta'>Kedro</font></strong>, esta idea circuló bajo otros nombres, como "sesión viva" (*live session*), justamente porque la sesión permanece activa entre corridas. El nombre definitivo en la versión 1.9 es `KedroServiceSession`, y <strong><font color='darkmagenta'>Kedro</font></strong> la marca todavía como **experimental**: Su interfaz puede cambiar en versiones futuras, y al usarla emite un aviso de tipo `KedroExperimentalWarning`.
 :::
 
-Usémosla para evaluar dos lotes de pilares nuevos con una misma sesión. En el primero entregamos los cuatro últimos pilares con el umbral de la configuración; en el segundo, los cuatro primeros con un umbral más exigente, de 0.3, como si el área de geomecánica quisiera revisar también los casos dudosos. La llamada a `run()` retorna un diccionario con los datasets de salida del pipeline, de modo que podemos leer el mapa de riesgo directamente desde él. Como la sesión es experimental, <strong><font color='darkmagenta'>Kedro</font></strong> emite al crearla el aviso `KedroExperimentalWarning`; ya sabemos lo que dice, así que lo ocultamos en este bloque:
+Utilicemos una misma sesión para evaluar dos lotes de cuatro pilares. Para los cuatro últimos conservaremos el umbral de 0.5 del archivo de parámetros y para los cuatro primeros disminuiremos el umbral a 0.3. Con este último criterio un pilar con probabilidad estimada de 0.4 quedaría entre los prioritarios. Ojo que aquí cambiamos simultáneamente el lote y el umbral. Para medir el efecto de cambiar sólo el umbral utilizaremos los mismos pilares en el ejemplo (3.1).
+
+El método `run()` nos devuelve un diccionario con los datasets de salida, del cual leeremos el mapa. Al crear la sesión de servicio Kedro emite el aviso `KedroExperimentalWarning` que ya revisamos. En esta celda omitiremos el aviso en la salida.
 
 ```{python}
 #| warning: false
@@ -1384,10 +1428,21 @@ run_body = {
     },
 }
 
-# Enviamos la solicitud y mostramos la respuesta.
+def read_run_result(response):
+    """Verifica la respuesta HTTP y devuelve el resultado de una corrida exitosa."""
+    response.raise_for_status()
+    result = response.json()
+    if result["status"] != "success":
+        detail = result["error"]
+        raise RuntimeError(f"{detail['type']}: {detail['message']}")
+    return result
+
+
+# Enviamos la solicitud y comprobamos el resultado antes de leer el mapa.
 run_response = httpx.post(f"{base_url}/run", json=run_body, timeout=120)
+run_result = read_run_result(run_response)
 print(f"POST /run -> {run_response.status_code}")
-print(json.dumps(run_response.json(), indent=2))
+print(json.dumps(run_result, indent=2))
 ```
 
 La respuesta dice que la corrida terminó con éxito, con su identificador y su duración en milisegundos. Notemos lo que **no** dice: No trae el mapa de riesgo. El servidor de <strong><font color='darkmagenta'>Kedro</font></strong> escribe los resultados donde dice el catálogo, en `data/07_model_output/risk_map.geojson`, y el cliente debe ir a buscarlos ahí. Es una decisión de diseño razonable para un pipeline, cuyas salidas pueden ser enormes, aunque obliga a que el cliente tenga acceso al almacenamiento del proyecto. Comprobemos que el archivo se actualizó con los ocho pilares:
@@ -1412,11 +1467,20 @@ incomplete_body = {
     },
 }
 incomplete_response = httpx.post(f"{base_url}/run", json=incomplete_body, timeout=120)
-print(f"POST /run -> {incomplete_response.status_code}")
-print(json.dumps(incomplete_response.json()["error"], indent=2, ensure_ascii=False))
+# Verificamos por separado la solicitud HTTP y el estado de la corrida.
+try:
+    read_run_result(incomplete_response)
+except RuntimeError as error:
+    if "ValueError" not in str(error) or "seismic_density" not in str(error):
+        raise
+    print(f"POST /run -> {incomplete_response.status_code}")
+    print(f"Estado de la corrida: {incomplete_response.json()['status']}")
+    print(error)
+else:
+    raise AssertionError("Esperábamos un error por la ausencia de seismic_density.")
 ```
 
-El código de estado es 200, aunque la corrida falló: Para el servidor, la solicitud se procesó correctamente, y el resultado de ese procesamiento fue un fracaso del pipeline. El detalle está en el cuerpo, con `status: failure` y el error que lanzó el nodo de inferencia, con su mensaje en español. Por eso un cliente nunca debe conformarse con revisar el código de estado: Debe leer también el campo `status`.
+Obtuvimos nuevamente un código HTTP 200. Observemos ahora el cuerpo de la respuesta. Encontramos `status: failure` y el error que lanzó el nodo de inferencia, con su mensaje en español. Por eso un cliente nunca debe conformarse con revisar el código de estado: Debe leer también el campo `status`.
 
 Distinto es el caso de una solicitud mal formada. Supongamos que el cliente escribe `pipeline` en lugar de `pipeline_names`:
 
@@ -1427,9 +1491,18 @@ malformed_response = httpx.post(
     json={"pipeline": "inference"},
     timeout=30,
 )
-malformed_detail = malformed_response.json()["detail"][0]
-print(f"POST /run -> {malformed_response.status_code}")
-print(f"{malformed_detail['type']}: {malformed_detail['loc']}")
+try:
+    read_run_result(malformed_response)
+except httpx.HTTPStatusError as error:
+    if error.response.status_code != 422:
+        raise
+    malformed_detail = error.response.json()["detail"][0]
+    if malformed_detail["type"] != "extra_forbidden" or "pipeline" not in malformed_detail["loc"]:
+        raise
+    print(f"POST /run -> {error.response.status_code}")
+    print(f"{malformed_detail['type']}: {malformed_detail['loc']}")
+else:
+    raise AssertionError("El servidor aceptó un argumento que no habíamos definido.")
 ```
 
 Ahora el código es 422, y la ejecución ni siquiera comenzó: <strong><font color='darkmagenta'>Pydantic</font></strong> rechazó el cuerpo porque contiene una clave que el modelo de la solicitud no permite (`extra_forbidden`). Esa validación estricta es una virtud: Un error de tipeo produce un rechazo inmediato, en lugar de una corrida que ignora la opción en silencio. Además, <strong><font color='darkmagenta'>FastAPI</font></strong> publica automáticamente la descripción completa de la API, con cada endpoint y cada campo, en el estándar **OpenAPI**, y la muestra como una página web interactiva en la ruta `/docs`, desde la que se puede probar cada endpoint con un navegador.
@@ -1621,7 +1694,19 @@ inference_validation = validate_deployment_grouping(
     project_catalog,
     group_by=None,
 )
-print(f"Estado: {inference_validation.status}")
+# Comprobamos que la separación en tareas identifique las salidas que sólo existen en memoria.
+try:
+    if inference_validation.status == "failed":
+        raise ValueError("Hay entradas que no están disponibles al cambiar de tarea.")
+except ValueError as error:
+    issues = inference_validation.to_dict()["issues"]
+    boundaries = [issue_i for issue_i in issues if issue_i["code"] == "ephemeral_boundary"]
+    if len(boundaries) != 2:
+        raise
+    print(f"Estado: {inference_validation.status}")
+    print(error)
+else:
+    raise AssertionError("Esperábamos detectar los dos datasets intermedios en memoria.")
 summarize_issues(inference_validation)
 ```
 
@@ -1645,7 +1730,7 @@ grouped_validation = validate_deployment_grouping(
 print(f"Estado: {grouped_validation.status}, problemas: {len(grouped_validation.issues)}")
 ```
 
-Ahora pasa sin problemas. La regla general que deja este ejercicio: Conviene agrupar los nodos que intercambian datos en memoria o que tardan poco, y separar los que tardan mucho o pueden ejecutarse en paralelo. La medición de los hooks y esta validación son las dos herramientas para tomar esa decisión con datos.
+¿Qué hicimos con `new_pillars_primary` y `new_pillars_features`? Siguen en memoria, pero ahora el nodo que produce cada tabla y el que la consume se ejecutan dentro de la misma tarea. Antes de separar dos nodos nos conviene comparar el tiempo que ahorramos al ejecutarlos en paralelo, cuando sus dependencias lo permitan, con el que nos tomará escribir y volver a leer sus entradas y salidas. Para los tiempos de ejecución podemos consultar las mediciones de los hooks.
 
 ### Despliegue en una máquina
 
@@ -1670,31 +1755,32 @@ La traducción sigue siempre la misma lógica, que ya practicamos: Cada grupo de
 En la sección de seguimiento vimos un problema que se agrava al desplegar: El pipeline de inferencia usa la versión más reciente del modelo, sea cual sea. En producción, la pregunta "¿qué modelo está en uso?" necesita una respuesta explícita y auditable. Esa es la tarea del registro de modelos de <strong><font color='darkmagenta'>MLflow</font></strong>: Cada modelo entrenado se registra con un número de versión, y el equipo marca cuál es el de producción; el pipeline de inferencia, en vez de leer "el último archivo", pide "la versión marcada como producción". Además, un servidor de seguimiento compartido reúne en un solo lugar las corridas de todas las máquinas y de todas las personas del equipo. Por eso, en este bloque, <strong><font color='darkmagenta'>MLflow</font></strong> será la herramienta de referencia para registrar, seguir y desplegar modelos, y le dedicaremos su propio módulo.
 :::
 
-## Un proyecto listo para operar
+## Evaluación de los pilares de un nivel de producción
 
-Reunamos todo lo anterior en un ejemplo que imite el uso real del proyecto.
+Apliquemos ahora el clasificador a los pilares que separamos al construir la tabla de entrenamiento.
 
-**Ejemplo 3.1 – Un mapa de riesgo para un sector del nivel:** El área de geomecánica pide evaluar un sector del nivel de producción antes de aprobar la secuencia de extracción del mes. Como no tenemos pilares de otro sector, usaremos de nuevo un sustituto honesto: Los pilares del conjunto de prueba, que el modelo no vio al entrenar y de los que sí conocemos su condición observada, lo que nos permitirá contrastar el mapa con la realidad. El flujo tiene tres pasos: Verificar la calidad del proyecto, evaluar el sector y entregar el mapa.
+**Ejemplo 3.1 – Un mapa de riesgo para un sector del nivel:** Supongamos que el área de geomecánica nos pide evaluar los pilares de un sector antes de revisar la secuencia de extracción del mes. Como disponemos de los antecedentes de un solo nivel, utilizaremos los pilares que separamos para prueba. Retiraremos la columna que indica si sufrieron daño y la reincorporaremos una vez obtenidas las predicciones. De esta forma podemos comprobar qué pilares marcaríamos para revisión y en cuáles de ellos se observó daño. Tengamos presente que los pilares de prueba están distribuidos por el nivel y que en este ejercicio no reservamos un sector geográfico completo.
 
-El primer paso es un **control de calidad**: Antes de producir un resultado que se usará para decidir, comprobamos que las pruebas pasan, que el linter no reporta problemas y que el código cumple el formato. Si algo falla, el flujo se detiene:
+Antes de ejecutar la inferencia repetiremos las pruebas y las dos revisiones de Ruff. ¿Cómo sabremos desde Python si se completaron satisfactoriamente? Recordemos que `run_module()` comprueba el código de retorno del proceso y levanta `subprocess.CalledProcessError` si es distinto de cero. Así, por ejemplo, si pytest no consigue recolectar las pruebas, detendremos el cálculo aunque en el resumen no aparezca la palabra `failed`.
 
 ```{python}
-# Ejecutamos las tres revisiones del control de calidad.
-gate_tests = run_module("pytest", ["-q", "-p", "no:anyio"], cwd=project_dir, last_lines=1)
-gate_lint = run_module("ruff", ["check", "."], cwd=project_dir)
-gate_format = run_module("ruff", ["format", "--check", "."], cwd=project_dir)
-print(f"Pruebas: {gate_tests}")
-print(f"Linter: {gate_lint}")
-print(f"Formato: {gate_format}")
+# Interrumpimos la evaluación si alguno de los tres procesos termina con error.
+checks = [
+    ("Pruebas", "pytest", ["-q", "-p", "no:anyio"]),
+    ("Linter", "ruff", ["check", "."]),
+    ("Formato", "ruff", ["format", "--check", "."]),
+]
+for label_i, module_i, arguments_i in checks:
+    try:
+        result_i = run_module(module_i, arguments_i, cwd=project_dir)
+    except subprocess.CalledProcessError as error:
+        print(error.output)
+        raise RuntimeError(
+            f"{label_i} terminó con código {error.returncode}. No evaluamos los pilares."
+        ) from error
 
-# Detenemos el flujo si alguna revisión falló.
-gate_passed = (
-    "failed" not in gate_tests
-    and gate_lint == "All checks passed!"
-    and "would be reformatted" not in gate_format
-)
-if not gate_passed:
-    raise RuntimeError("El control de calidad falló: No evaluamos el sector.")
+    # Mostramos el resumen una vez que verificamos el código de retorno.
+    print(f"{label_i}: {result_i.splitlines()[-1] if result_i else 'OK'}")
 ```
 
 Las tres revisiones pasan. En un despliegue real, este control lo ejecutaría la integración continua cada vez que alguien cambia el código, y sólo una versión aprobada llegaría a producción. El segundo paso es preparar los pilares del sector, con todos los del conjunto de prueba y sin su condición observada, y ejecutar el pipeline de inferencia:
@@ -1725,8 +1811,13 @@ sector_risk = (
         pillars[["id_pilar", "collapse_flag"]].rename(columns={"id_pilar": "pillar_id"}),
         on="pillar_id",
         how="left",
+        validate="one_to_one",
     )
 )
+
+# Verificamos que el mapa contenga exactamente los pilares del conjunto de prueba.
+assert set(sector_risk["pillar_id"]) == set(sector_ids)
+assert sector_risk["collapse_flag"].notna().all()
 
 # Separamos los pilares prioritarios para destacarlos en la figura.
 high_priority = sector_risk.query("priority == 'high'")
@@ -1800,7 +1891,28 @@ pd.crosstab(
 )
 ```
 
-De los 67 pilares marcados como prioritarios, 54 sufrieron daño (un 81%), y de los 69 pilares dañados del sector, el mapa marcó 54 (un 78%). Los 15 pilares dañados que quedaron con prioridad `normal` son el error que más debería preocupar a la operación, porque un pilar dañado que nadie revisa es más costoso que una revisión de más. Esa asimetría es exactamente la que decide el umbral de `parameters_inference.yml`: Bajarlo a 0.3, como hicimos con la sesión de servicio, capturaría más pilares dañados a cambio de más alertas. Y hay que leer estos porcentajes con cautela, por la razón que ya conocemos: La partición al azar dejó en entrenamiento a muchos vecinos de estos pilares, que comparten su geología y su historia de esfuerzos, así que el contraste probablemente es más optimista de lo que sería en un sector realmente nuevo. Una validación honesta separaría los pilares por bloques espaciales. ◼︎
+De los 67 pilares que marcamos como prioritarios, 54 presentaban daño. Por otra parte, de los 69 pilares dañados identificamos 54. Si volvemos a las definiciones de precisión y sensibilidad de las clases de clasificación, obtenemos $54/67 \simeq 0.806$ y $54/69 \simeq 0.783$, respectivamente. Nos quedaron 15 pilares dañados entre aquellos a los que asignamos prioridad normal.
+
+¿Qué cambiaría si disminuyéramos el umbral de 0.5 a 0.3? Como conservamos las probabilidades en el mapa, podemos contestar esta pregunta sin volver a ajustar el bosque ni ejecutar el pipeline de inferencia. Nos basta con identificar los pilares cuya probabilidad estimada se encuentra en el intervalo $[0.3, 0.5)$.
+
+```{python}
+# Comprobamos que el umbral del ejemplo reproduce la clasificación del mapa.
+probability = sector_risk["collapse_proba"]
+assert probability.between(0, 1).all()
+assert probability.ge(0.5).eq(sector_risk["priority"].eq("high")).all()
+
+# Contamos los pilares que cambiarían de prioridad y separamos los dos grupos.
+additional = probability.ge(0.3) & probability.lt(0.5)
+damaged = sector_risk["collapse_flag"].eq(1)
+print(f"Pilares adicionales para revisión: {additional.sum()}")
+print(f"Con daño observado: {(additional & damaged).sum()}")
+print(f"Sin daño observado: {(additional & ~damaged).sum()}")
+print(f"Pilares dañados con prioridad normal: {(damaged & probability.lt(0.3)).sum()}")
+```
+
+Observemos que los dos primeros grupos de pilares adicionales tienen implicancias distintas para la programación de las inspecciones. En uno de ellos encontramos pilares dañados que habíamos dejado fuera de la revisión y en el otro aumentamos el número de inspecciones de pilares sin daño registrado. Para escoger el umbral necesitaríamos, entre otros antecedentes, conocer el costo de esas inspecciones y las consecuencias de omitir un pilar dañado.
+
+En este ejercicio utilizamos las observaciones de prueba para ilustrar la diferencia entre dos criterios. Si utilizáramos estos conteos para elegir el umbral tendríamos el inconveniente que discutimos a propósito de `min_samples_leaf`. Para estimar el desempeño en otro sector reservaríamos bloques espaciales completos y haríamos la selección del umbral con los datos de entrenamiento. ◼︎
 
 Con el ejemplo terminado, borramos la carpeta temporal de trabajo. Algunos archivos, como las bases de datos que siguen abiertas en este notebook, pueden quedar bloqueados en Windows, así que le pedimos a `shutil.rmtree()` que ignore los que no pueda borrar; el sistema operativo limpia la carpeta temporal por su cuenta:
 
@@ -1811,10 +1923,12 @@ shutil.rmtree(WORK_DIR, ignore_errors=True)
 
 ## Comentarios finales
 
-En esta clase tratamos el proyecto como lo que termina siendo cuando funciona: Software que otros usan y que alguien debe mantener. Vimos cómo declarar sus dependencias para que cada instalación sea igual, cómo instrumentarlo con logging para saber qué pasó en una corrida que nadie miró, cómo protegerlo con pruebas automáticas y con un linter y un formateador que vuelven automática la disciplina, y cómo depurarlo reproduciendo un nodo con sus entradas reales. Vimos también que un asistente de inteligencia artificial, conectado al proyecto con MCP, acelera ese trabajo siempre que las mismas herramientas revisen lo que escribe.
+Al comienzo de la clase nos preguntamos qué ocurriría si faltase la densidad de energía sísmica en los antecedentes de los ocho pilares. Enviamos la tabla incompleta al servidor y recibimos el mismo código HTTP que en la solicitud anterior. Si nos hubiésemos limitado a leer el archivo GeoJSON que ya estaba en el disco, podríamos haber atribuido a esta última solicitud un mapa generado en una corrida anterior. De ahí el interés de revisar el estado de la corrida y comprobar a qué pilares corresponde el resultado.
 
-Después extendimos <strong><font color='darkmagenta'>Kedro</font></strong> en tres direcciones. Un dataset personalizado le enseñó a escribir mapas en GeoJSON, el formato que lee el software de geomecánica, y deja abierto el camino para leer de un historizador o del sistema de despacho. Los hooks agregaron medición de tiempos, trazas del ciclo de vida y el registro de cada modelo en <strong><font color='darkmagenta'>MLflow</font></strong>, sin tocar un solo nodo. Y entender el ciclo de vida de una corrida nos permitió pasar de la sesión de una corrida a la sesión de servicio, y de ahí a un servidor HTTP que cualquier programa puede usar. Por último, empaquetamos el proyecto y revisamos cómo agrupar sus nodos antes de repartirlos entre varias máquinas.
+Volvamos al ejemplo (3.1). Para contar los pilares que habríamos incorporado a la inspección al modificar el umbral sólo utilizamos las probabilidades del mapa. Si en lugar del umbral hubiésemos cambiado `min_samples_leaf`, tendríamos que haber ajustado nuevamente el bosque. Y si modificásemos el cálculo de una característica tendríamos que revisar además que la calculemos de la misma forma al entrenar y al aplicar el modelo.
 
-Para la operación, el resultado es un proyecto que puede pasar de un notebook a una rutina: Un mapa de riesgo actualizado con cada lote de pilares, con un control de calidad previo y un registro de cada modelo que lo produjo. Sus límites siguen siendo los del modelo: Las métricas se calcularon con una partición al azar que reparte pilares vecinos entre entrenamiento y prueba, el umbral de prioridad es una decisión geomecánica que el modelo no puede tomar, y el servidor de <strong><font color='darkmagenta'>Kedro</font></strong> no está pensado para exponerse sin protección.
+Estas diferencias nos indican dónde conviene incorporar las pruebas y qué antecedentes nos interesa conservar de cada ejecución. Para examinar el efecto de un cambio en una función pudimos ensayarla en este notebook con los datos que recibía el nodo. Para comparar dos ajustes del bosque recurrimos a los parámetros y las métricas que registramos mediante los hooks de MLflow.
 
-Queda pendiente la pregunta de quién ejecuta el pipeline, cuándo y qué pasa si falla. Esa es la tarea de un orquestador, el tema del siguiente módulo de este bloque, dedicado a <strong><font color='darkmagenta'>Dagster</font></strong>. Más adelante, <strong><font color='darkmagenta'>MLflow</font></strong> tendrá su propio módulo, y el bloque cerrará con el despliegue de un modelo en un servicio gratuito.
+Queda un detalle bastante importante para quien reciba el plano. En el proyecto utilizamos la versión más reciente del clasificador disponible en el catálogo. Si volviéramos a evaluar los mismos pilares después de entrenar otro bosque, podríamos obtener un mapa distinto. Antes de programar este procedimiento en una faena tendríamos que identificar qué versión se aprobó para inferencia y asociar a cada entrega los datos de entrada, el modelo, el umbral y el identificador de la ejecución.
+
+En la [introducción a Dagster](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/introduccion-a-dagster/) estudiaremos cómo orquestar la ejecución de estas tareas. Nos interesará, por ejemplo, determinar qué operaciones corresponde repetir cuando se actualiza una tabla y cómo enterarnos de que una ejecución falló. Más adelante retomaremos MLflow en su propio módulo y cerraremos el bloque con el despliegue de un modelo en un servicio gratuito.

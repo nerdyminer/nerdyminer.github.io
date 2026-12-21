@@ -1,0 +1,1816 @@
+---
+title: "Evaluación, registro, despliegue y monitoreo con MLflow"
+subtitle: "Evaluar contra una línea base con umbrales explícitos, registrar versiones con alias, servir el modelo como un servicio REST y en un contenedor, y vigilar la deriva de los datos y del error del sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 3
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que el pesómetro de la correa de alimentación al molino SAG comienza a informar un tonelaje un 8% inferior al que efectivamente estamos procesando. ¿Cuánto cambiaría nuestra estimación del P80 del rebose de los hidrociclones? ¿Nos daríamos cuenta del problema al comparar los tonelajes registrados con los que utilizamos para ajustar el modelo? Para estudiar este caso evaluaremos dos redes elásticas, registraremos una versión del sensor virtual en <strong><font color='darkmagenta'>MLflow</font></strong> y compararemos sus estimaciones con los ensayos del laboratorio.
+:::
+
+::: {.class-keywords}
+[Evaluación de modelos]{.class-keyword}
+[Umbrales de validación]{.class-keyword}
+[Registro de modelos]{.class-keyword}
+[Alias]{.class-keyword}
+[Servicio REST]{.class-keyword}
+[Contenedores]{.class-keyword}
+[Despliegue gratuito]{.class-keyword}
+[Deriva de datos]{.class-keyword}
+[Monitoreo del error]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/trazabilidad-modelos-y-datasets-en-mlflow/) obtuvimos el menor RMSE de validación del camino de regularización para $\alpha \approx 1.3$. En la primera clase habíamos fijado $\alpha = 0.4$ un poco al voleo y, de hecho, ya conocemos el error de prueba de esa red elástica. ¿Cuánto tendríamos que mejorar respecto de la persistencia para que valiese la pena implementar el sensor?
+
+Partiremos por traducir esa exigencia a una regla de aprobación. Luego veremos cómo identificar la versión que utilizamos para estimar el P80, cómo efectuar las estimaciones por lotes desde un job de <strong><font color='darkmagenta'>Dagster</font></strong> y cómo consultar el mismo modelo mediante un servicio REST. Finalmente utilizaremos los registros de agosto en adelante para estudiar qué ocurre con las estimaciones al intervenir una de las mediciones del circuito.
+
+::: {.callout-note}
+## Una guía de lectura
+
+Esta clase sigue tres páginas de la [documentación oficial de <strong><font color='darkmagenta'>MLflow</font></strong>](https://mlflow.org/docs/latest/ml/) en su versión 3.18: [Evaluación de modelos](https://mlflow.org/docs/latest/ml/evaluation/), [registro de modelos](https://mlflow.org/docs/latest/ml/model-registry/) y [despliegue](https://mlflow.org/docs/latest/ml/deployment/). La sección de monitoreo no sigue una página de <strong><font color='darkmagenta'>MLflow</font></strong>, porque la librería no trae detectores de deriva: Los construimos con <strong><font color='darkmagenta'>Scipy</font></strong> y usamos <strong><font color='darkmagenta'>MLflow</font></strong> para registrar sus resultados. Suponemos conocidas las dos clases anteriores del módulo.
+:::
+
+## Preparación
+
+Partimos con la misma configuración de las clases anteriores. Silenciamos los avisos y la telemetría de <strong><font color='darkmagenta'>MLflow</font></strong> antes de importarlo, y fijamos el nombre de usuario que la librería anota en cada corrida:
+
+```{python}
+#| include: false
+# Silenciamos los avisos y la telemetría de MLflow antes de importarlo.
+import os
+import warnings
+
+os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
+os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "false"
+os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["LOGNAME"] = "nerdyminer"
+warnings.filterwarnings("ignore")
+```
+
+Importemos las librerías de la clase. Además de <strong><font color='darkmagenta'>MLflow</font></strong> y <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, usaremos los módulos `subprocess`, `sys` y `urllib.request` de la librería estándar para levantar un servidor y conversar con él, y el módulo `stats` de <strong><font color='darkmagenta'>Scipy</font></strong> para las pruebas de deriva:
+
+```{python}
+import json
+import logging
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import mlflow
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from mlflow import MlflowClient
+from mlflow.models import MetricThreshold, make_metric
+from mlflow.models.evaluation.validation import ModelValidationFailedException
+from scipy import stats
+from sklearn.linear_model import ElasticNet
+from sklearn.metrics import root_mean_squared_error
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+```
+
+Algunas funciones de <strong><font color='darkmagenta'>MLflow</font></strong> reactivan sus propios avisos al importarse, así que repetimos el filtro y subimos el nivel de sus loggers:
+
+```{python}
+# Volvemos a silenciar los avisos y mostramos sólo los errores de MLflow y de Alembic.
+warnings.filterwarnings("ignore")
+logging.getLogger("mlflow").setLevel(logging.ERROR)
+logging.getLogger("alembic").setLevel(logging.ERROR)
+```
+
+Fijemos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Como siempre, trabajamos en una carpeta temporal, para que la base de datos y los artefactos no ensucien la carpeta del sitio. Esta vez creamos además un experimento propio para la clase:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y apuntamos MLflow a una base de datos dentro de ella.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="mlflow-clase-3-")).resolve()
+DB_PATH = WORK_DIR / "mlflow.db"
+TRACKING_URI = f"sqlite:///{DB_PATH.as_posix()}"
+mlflow.set_tracking_uri(TRACKING_URI)
+client = MlflowClient()
+
+# Creamos el experimento de la clase, con sus artefactos dentro de la carpeta temporal.
+experiment_id = mlflow.create_experiment(
+    "sensor-p80-despliegue",
+    artifact_location=(WORK_DIR / "artifacts").as_uri(),
+    tags={"area": "molienda"},
+)
+mlflow.set_experiment(experiment_id=experiment_id)
+print(mlflow.get_experiment(experiment_id).name)
+```
+
+Guardamos la dirección de la base de datos en `TRACKING_URI`, porque más adelante se la pasaremos a un servidor que corre en otro proceso.
+
+## El caso de estudio
+
+Seguimos con el sensor virtual de P80, que estima cada día el tamaño de finos del rebose de los hidrociclones a partir de las señales del circuito de molienda. La @fig-circuito-molienda-p80 recuerda dónde se mide cada variable:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales que alimentan el sensor virtual. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"water_m3_t"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_kwh_t<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_ratio"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_kwh_t")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+Usamos la misma tabla diaria de las clases anteriores, <strong><font color="forestgreen">`p80_training_days.csv`</font></strong>, con una fila por día de producción entre junio de 2016 y octubre de 2018. Cada fila tiene las nueve variables del circuito promediadas sobre los bloques de dos horas de operación normal del día, el número de esos bloques (`n_blocks`) y el ensayo de P80 válido del día (`p80_um`, en µm). La descripción completa de las columnas está en la [primera clase del módulo](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/introduccion-a-mlflow/):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="../introduccion-a-mlflow/datasets/p80_training_days.csv" download="p80_training_days.csv">Descargar p80_training_days.csv</a>
+</div>
+
+Carguemos la tabla:
+
+```{python}
+# Leemos la tabla diaria, indexada por día de producción.
+DATA_PATH = Path("../introduccion-a-mlflow/datasets/p80_training_days.csv")
+days = pd.read_csv(
+    DATA_PATH,
+    parse_dates=["day"],
+    index_col="day",
+)
+print(days.shape)
+```
+
+Repetimos la partición cronológica de las clases anteriores, y esta vez usamos también los días posteriores a julio de 2018, que dejamos reservados desde la primera clase. Ese cuarto periodo hará el papel de la operación: Los días en que el sensor ya está desplegado y nadie lo ha vuelto a entrenar.
+
+```{python}
+# Definimos las variables del modelo y la etiqueta.
+FEATURES = [
+    "feed_tph",
+    "sag_kwh_t",
+    "ball_mill_kwh_t",
+    "sag_solids_pct",
+    "cyclone_pressure_bar",
+    "pebbles_ratio",
+    "water_m3_t",
+    "ore_bwi_kwh_t",
+    "ore_axb",
+]
+TARGET = "p80_um"
+
+# Separamos los cuatro periodos en orden cronológico.
+train = days.loc[:"2017-09-30"]
+valid = days.loc["2017-10-01":"2018-03-31"]
+test = days.loc["2018-04-01":"2018-07-31"]
+operation = days.loc["2018-08-01":]
+
+X_train, y_train = train[FEATURES], train[TARGET]
+X_valid, y_valid = valid[FEATURES], valid[TARGET]
+X_test, y_test = test[FEATURES], test[TARGET]
+
+# Calculamos la persistencia: El último ensayo válido anterior a cada día.
+persistence = days[TARGET].shift(1)
+print(
+    f"Días: entrenamiento {len(train)}, validación {len(valid)}, "
+    f"prueba {len(test)}, operación {len(operation)}"
+)
+```
+
+El periodo de operación va del 1 de agosto al 5 de octubre de 2018 y tiene 54 días con ensayo válido. No es mucho, y veremos que esa brevedad pesa cuando intentemos detectar cambios.
+
+### El ciclo de vida de un modelo
+
+Antes de escribir código conviene ordenar las etapas que recorreremos. La @fig-ciclo-de-vida muestra el ciclo de vida del sensor después del entrenamiento. Cada etapa produce algo que la siguiente necesita, y el monitoreo cierra el círculo, porque decide cuándo volver a entrenar:
+
+```{mermaid}
+%%| label: fig-ciclo-de-vida
+%%| fig-cap: "Etapas del ciclo de vida del sensor virtual que recorre esta clase. La evaluación decide si un candidato supera a la línea base, el registro guarda la versión aprobada y le asigna un alias, el despliegue la entrega por lotes o como servicio, y el monitoreo compara los datos y el error en operación con los de referencia. Los colores indican la función de cada elemento: datos en azul, etapas en gris y el modelo en uso en verde."
+flowchart LR
+    D[("Datos de<br/>entrenamiento<br/>y validación")] --> E
+    E["Evaluación<br/>contra la<br/>línea base"]
+    E -->|"aprobado"| R["Registro y<br/>alias campeon"]
+    R --> S("Despliegue<br/>por lotes o<br/>como servicio")
+    S --> M["Monitoreo<br/>de datos<br/>y error"]
+    O[("Datos de<br/>operación")] --> M
+    M -.->|"reentrenar o<br/>revisar"| D
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class D,O data
+    class E,R,M step
+    class S result
+```
+
+La figura omite a propósito el entrenamiento, que ya cubrimos, y el paso por <strong><font color='darkmagenta'>Kedro</font></strong> y <strong><font color='darkmagenta'>Dagster</font></strong> del módulo anterior: En un proyecto real, cada caja sería un nodo o un asset, y la evaluación sería un chequeo bloqueante.
+
+## Evaluación de modelos
+
+Hasta ahora evaluamos modelos a mano: Calculamos el RMSE de validación con `root_mean_squared_error()` y lo registramos con `log_metric()`. Eso funciona, pero cada persona elige sus métricas, sus nombres y su forma de compararlas. La **evaluación de <strong><font color='darkmagenta'>MLflow</font></strong>** estandariza ese paso. La función `mlflow.models.evaluate()` recibe un modelo y un conjunto de datos con la etiqueta, calcula un paquete de métricas según el tipo de problema y las registra en la corrida activa y en el modelo. Si le damos además una línea base y unos umbrales, decide si el candidato está aprobado.
+
+### Evaluar un modelo
+
+Entrenemos los dos candidatos, la red elástica con $\alpha = 0.4$ de la primera clase y la de $\alpha = 1.325$ que encontramos en la segunda, y registremos cada uno en su propia corrida. Primero definimos una función que entrena el pipeline:
+
+```{python}
+# Definimos una función que entrena el pipeline de la red elástica.
+def fit_elastic_net(alpha, X, y):
+    """
+    Entrena una red elástica con estandarización previa y penalización L1.
+
+    Parámetros
+    ----------
+    alpha : Intensidad de la regularización.
+    X : Tabla de variables de entrenamiento.
+    y : Etiqueta de entrenamiento.
+
+    Retorna
+    -------
+    El pipeline ajustado.
+    """
+    pipeline = make_pipeline(
+        StandardScaler(),
+        ElasticNet(alpha=alpha, l1_ratio=1.0),
+    )
+    return pipeline.fit(X, y)
+```
+
+La evaluación necesita un `DataFrame` con las variables y la etiqueta juntas, e indicarle cuál columna es la etiqueta con el argumento `targets`. El argumento `model_type="regressor"` elige el paquete de métricas de regresión. Al modelo lo referimos por su URI `models:/<model_id>`, como en la clase anterior. Si la librería <strong><font color='darkmagenta'>SHAP</font></strong> está instalada, la evaluación calcula además gráficos de importancia de variables, que toman su tiempo, así que los desactivamos con el argumento `evaluator_config` para mantener el foco en las métricas:
+
+```{python}
+# Preparamos la tabla de validación con las variables y la etiqueta.
+valid_data = valid[FEATURES + [TARGET]].reset_index(drop=True)
+
+# Desactivamos los gráficos de explicabilidad de la evaluación.
+EVAL_CONFIG = {"log_model_explainability": False}
+
+# Entrenamos, registramos y evaluamos cada candidato en su propia corrida.
+candidates = {}
+for alpha_i in [0.4, 1.325]:
+    model_i = fit_elastic_net(alpha_i, X_train, y_train)
+    with mlflow.start_run(run_name=f"red-elastica-alpha-{alpha_i}") as run_i:
+        info_i = mlflow.sklearn.log_model(
+            model_i,
+            name="sensor-p80",
+            input_example=X_train.head(3),
+            params={"alpha": alpha_i, "l1_ratio": 1.0},
+            pip_requirements=["scikit-learn", "pandas", "numpy"],
+        )
+        result_i = mlflow.models.evaluate(
+            f"models:/{info_i.model_id}",
+            data=valid_data,
+            targets=TARGET,
+            model_type="regressor",
+            evaluator_config=EVAL_CONFIG,
+        )
+    candidates[alpha_i] = {"run": run_i, "info": info_i, "result": result_i}
+
+print(type(result_i).__name__)
+```
+
+Fijamos `pip_requirements` a mano para que la lista de dependencias no herede todo el entorno, como vimos en la clase anterior. Cada evaluación devuelve un objeto `EvaluationResult`, cuyo atributo `metrics` es un diccionario con las métricas calculadas. Miremos las del segundo candidato:
+
+```{python}
+# Mostramos las métricas que calculó la evaluación para alpha = 1.325.
+metrics_1325 = candidates[1.325]["result"].metrics
+for name_i, value_i in metrics_1325.items():
+    print(f"{name_i:<32} {float(value_i):>10.3f}")
+```
+
+La @tbl-metricas-regresion resume qué significa cada una. Todas comparan las predicciones $\hat{y}_{i}$ con los ensayos $y_{i}$ de los $m$ días de validación:
+
+| Métrica | Qué mide | Unidad en el caso |
+|---|---|---|
+| `example_count` | Número de filas evaluadas, $m$ | Días |
+| `mean_absolute_error` | Promedio de $\lvert \hat{y}_{i} - y_{i} \rvert$ | µm |
+| `mean_squared_error` | Promedio de $(\hat{y}_{i} - y_{i})^{2}$ | µm² |
+| `root_mean_squared_error` | Raíz del anterior, que castiga más los errores grandes | µm |
+| `max_error` | El peor error absoluto del periodo | µm |
+| `mean_absolute_percentage_error` | Promedio de $\lvert \hat{y}_{i} - y_{i} \rvert / \lvert y_{i} \rvert$, como fracción | Adimensional |
+| `r2_score` | Fracción de la varianza de $y$ que explica el modelo | Adimensional |
+| `score` | El método `score()` del estimador, que en regresión de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> coincide con el $R^{2}$ | Adimensional |
+| `sum_on_target`, `mean_on_target` | Suma y promedio de la etiqueta, para dar contexto | µm |
+
+: Métricas que calcula la evaluación de <strong><font color='darkmagenta'>MLflow</font></strong> para un modelo de regresión. {#tbl-metricas-regresion}
+
+El RMSE de 15.457 µm coincide con el que calculamos a mano en la clase anterior, lo cual es una buena señal: La evaluación no inventa nada, sólo empaqueta. El `max_error` merece una mirada aparte, porque un sensor virtual que se equivoca por 63 µm un día cualquiera puede llevar a una mala decisión en flotación aunque su promedio sea bueno.
+
+### Evaluar la línea base
+
+Para decidir necesitamos comparar contra la persistencia. La persistencia no es un modelo de <strong><font color='darkmagenta'>MLflow</font></strong>, pero la evaluación también acepta **predicciones estáticas**: Una columna del `DataFrame` que ya contiene la predicción, indicada con el argumento `predictions`. Así podemos evaluar cualquier línea base, o un modelo que vive fuera de <strong><font color='darkmagenta'>MLflow</font></strong>, con exactamente las mismas métricas:
+
+```{python}
+# Armamos la tabla de validación con la predicción de la persistencia.
+baseline_data = (
+    valid[[TARGET]]
+    .assign(prediction=persistence.loc[valid.index])
+    .reset_index(drop=True)
+)
+
+# Evaluamos la persistencia como predicciones estáticas.
+with mlflow.start_run(run_name="persistencia"):
+    baseline_result = mlflow.models.evaluate(
+        data=baseline_data,
+        targets=TARGET,
+        predictions="prediction",
+        model_type="regressor",
+    )
+
+for name_i in ["root_mean_squared_error", "mean_absolute_error", "max_error"]:
+    print(f"{name_i:<26} {baseline_result.metrics[name_i]:>8.3f}")
+```
+
+La persistencia tiene un RMSE de 17.535 µm, así que el candidato de $\alpha = 1.325$ la supera por más de 2 µm. Pero notemos algo curioso: Su error absoluto medio, 11.084 µm, queda a sólo 0.6 µm del error absoluto medio del modelo (10.478 µm), y su peor error del periodo es casi idéntico (64.1 µm contra 63.3 µm). La persistencia acierta muy bien en los días tranquilos, cuando el P80 de hoy se parece al de ayer, y se equivoca por mucho en los días de cambio. Como el RMSE eleva cada error al cuadrado, esos pocos días pesan mucho en él y poco en el error absoluto medio. Cuál de las dos métricas conviene depende de qué errores le duelen más a la operación, y eso hay que decidirlo antes de mirar los resultados.
+
+### Métricas a la medida
+
+Supongamos que el área de flotación nos dice que un desvío de hasta 25 µm en el P80 no cambia sus decisiones, pero uno mayor sí. Entonces la métrica que de verdad importa es la fracción de días en que el error absoluto supera esa tolerancia:
+
+::: {.eq-scroll}
+$$
+f_{25} = \frac{1}{m}\sum_{i=1}^{m} \mathbf{1}\{\lvert \hat{y}_{i} - y_{i} \rvert > 25\} \tag{3.1}
+$$
+:::
+
+donde $\mathbf{1}\{\cdot\}$ vale 1 si la condición se cumple y 0 si no. Agreguemos también el sesgo, el promedio de $\hat{y}_{i} - y_{i}$, que dice si el sensor tiende a sobrestimar o a subestimar. Ninguna de las dos viene en el paquete estándar, así que las construimos con `make_metric()`. Esta función recibe una función de evaluación con tres argumentos, las predicciones, la etiqueta y las métricas ya calculadas, y la convierte en una métrica que la evaluación sabe calcular y registrar:
+
+```{python}
+# Definimos las funciones de evaluación de las dos métricas a la medida.
+def fraction_over_25(predictions, targets, metrics):
+    """
+    Calcula la fracción de días con error absoluto mayor que 25 µm.
+
+    Parámetros
+    ----------
+    predictions : Predicciones del modelo.
+    targets : Ensayos de laboratorio.
+    metrics : Métricas ya calculadas por la evaluación (no se usan).
+
+    Retorna
+    -------
+    La fracción de días fuera de la tolerancia.
+    """
+    return float(np.mean(np.abs(predictions - targets) > 25.0))
+
+
+def bias(predictions, targets, metrics):
+    """
+    Calcula el sesgo, el promedio de la predicción menos el ensayo.
+
+    Parámetros
+    ----------
+    predictions : Predicciones del modelo.
+    targets : Ensayos de laboratorio.
+    metrics : Métricas ya calculadas por la evaluación (no se usan).
+
+    Retorna
+    -------
+    El sesgo en µm.
+    """
+    return float(np.mean(predictions - targets))
+```
+
+Ahora las envolvemos con `make_metric()`. El argumento `greater_is_better` le dice a la evaluación en qué dirección mejora cada métrica, algo que necesitará al comparar contra la línea base:
+
+```{python}
+# Convertimos las funciones en métricas de MLflow.
+fraction_metric = make_metric(
+    eval_fn=fraction_over_25,
+    greater_is_better=False,
+    name="fraccion_error_sobre_25um",
+)
+bias_metric = make_metric(
+    eval_fn=bias,
+    greater_is_better=False,
+    name="sesgo_um",
+)
+extra_metrics = [fraction_metric, bias_metric]
+```
+
+El sesgo no mejora necesariamente al bajar (lo ideal es que sea cero, no muy negativo), así que sólo lo usaremos para mirar, no para decidir. Repitamos las tres evaluaciones con las métricas nuevas:
+
+```{python}
+# Volvemos a evaluar los candidatos, ahora con las métricas a la medida.
+for alpha_i, candidate_i in candidates.items():
+    with mlflow.start_run(run_id=candidate_i["run"].info.run_id):
+        candidate_i["result"] = mlflow.models.evaluate(
+            f"models:/{candidate_i['info'].model_id}",
+            data=valid_data,
+            targets=TARGET,
+            model_type="regressor",
+            extra_metrics=extra_metrics,
+            evaluator_config=EVAL_CONFIG,
+        )
+
+# Volvemos a evaluar la persistencia con las mismas métricas.
+with mlflow.start_run(run_name="persistencia-completa"):
+    baseline_result = mlflow.models.evaluate(
+        data=baseline_data,
+        targets=TARGET,
+        predictions="prediction",
+        model_type="regressor",
+        extra_metrics=extra_metrics,
+    )
+```
+
+Reunamos las métricas que nos interesan en una tabla:
+
+```{python}
+# Reunimos las métricas de los tres modelos en una tabla.
+selected_metrics = [
+    "root_mean_squared_error",
+    "mean_absolute_error",
+    "fraccion_error_sobre_25um",
+    "sesgo_um",
+]
+results = {
+    "persistencia": baseline_result,
+    "alpha 0.4": candidates[0.4]["result"],
+    "alpha 1.325": candidates[1.325]["result"],
+}
+comparison = (
+    pd.DataFrame(
+        {
+            name_i: {metric_j: result_i.metrics[metric_j] for metric_j in selected_metrics}
+            for name_i, result_i in results.items()
+        }
+    )
+    .T
+    .round(3)
+)
+comparison
+```
+
+La tabla confirma la ventaja en RMSE de los modelos, pero muestra que la persistencia sale de la tolerancia de 25 µm en 18 de los 160 días de validación (11.2%), contra 22 días (13.8%) del candidato de $\alpha = 0.4$ y 21 días (13.1%) del de $\alpha = 1.325$. El candidato de $\alpha = 0.4$ tiene además un sesgo de +1.5 µm: Tiende a sobrestimar el P80. Si la tolerancia fuera el único criterio, la persistencia ganaría. Los dos criterios cuentan historias distintas, y ninguno es "el correcto": La decisión necesita una regla escrita.
+
+### Validar contra umbrales
+
+La evaluación de <strong><font color='darkmagenta'>MLflow</font></strong> permite escribir esa regla con objetos `MetricThreshold`. Cada uno se asocia a una métrica y puede exigir tres cosas, todas opcionales:
+
+- **Un umbral absoluto (`threshold`):** El valor que la métrica del candidato no debe cruzar. Con `greater_is_better=False`, el candidato debe quedar por debajo de él.
+- **Una mejora absoluta (`min_absolute_change`):** Cuánto debe mejorar el candidato respecto de la línea base, en las unidades de la métrica.
+- **Una mejora relativa (`min_relative_change`):** La misma exigencia, como fracción del valor de la línea base.
+
+Para el RMSE, la mejora relativa del candidato respecto de la línea base es:
+
+::: {.eq-scroll}
+$$
+r = \frac{\mathrm{RMSE}_{\text{base}} - \mathrm{RMSE}_{\text{cand}}}{\mathrm{RMSE}_{\text{base}}} \tag{3.2}
+$$
+:::
+
+y la función `mlflow.validate_evaluation_results()` compara los resultados del candidato y de la línea base contra los umbrales. Si alguno falla, lanza una excepción `ModelValidationFailedException` con el detalle, y si todos pasan, no devuelve nada.
+
+**Ejemplo 3.1 – Una regla de aprobación para el sensor:** Supongamos que para implementar el sensor exigimos un RMSE de validación inferior a 16 µm y una disminución de al menos un 10% respecto del RMSE de la persistencia. Agreguemos una condición sobre los errores individuales. Admitiremos que en hasta un 15% de los días el error absoluto supere los 25 µm. Esta última exigencia nos permite distinguir entre dos modelos con un mismo RMSE y distinta frecuencia de errores grandes. Asociemos a cada métrica un objeto `MetricThreshold`.
+
+```{python}
+# Escribimos la regla de aprobación como umbrales de MLflow.
+thresholds = {
+    "root_mean_squared_error": MetricThreshold(
+        threshold=16.0,
+        min_relative_change=0.10,
+        greater_is_better=False,
+    ),
+    "fraccion_error_sobre_25um": MetricThreshold(
+        threshold=0.15,
+        greater_is_better=False,
+    ),
+}
+```
+
+Validemos cada candidato. El fallo es esperable para alguno, así que capturamos sólo la excepción de validación:
+
+```{python}
+# Validamos cada candidato contra la persistencia.
+approved = {}
+for alpha_i, candidate_i in candidates.items():
+    try:
+        mlflow.validate_evaluation_results(
+            validation_thresholds=thresholds,
+            candidate_result=candidate_i["result"],
+            baseline_result=baseline_result,
+        )
+        approved[alpha_i] = True
+        print(f"alpha = {alpha_i}: Aprobado")
+    except ModelValidationFailedException as error:
+        approved[alpha_i] = False
+        print(f"alpha = {alpha_i}: {type(error).__name__}")
+        print(str(error))
+
+# Verificamos cuál de las dos redes cumple simultáneamente las exigencias.
+accepted = [alpha for alpha, passed in approved.items() if passed]
+if len(accepted) != 1:
+    raise ValueError(f"Revisemos la selección de candidatos. Aprobados: {accepted}")
+selected_alpha = accepted[0]
+print(f"Valor de alpha seleccionado: {selected_alpha}")
+```
+
+El candidato con $\alpha = 1.325$ pasa: Su RMSE es menor que 16 µm, su mejora relativa es
+
+$$
+r = \frac{17.535 - 15.457}{17.535} \approx 0.119
+$$
+
+y en un 13.1% de los días el error absoluto supera los 25 µm. La red con $\alpha = 0.4$ también tiene un RMSE inferior a 16 µm. Sin embargo, al calcular la disminución relativa obtenemos un 9.6%. Fíjense en el mensaje de la excepción y en los dos valores que utilizó <strong><font color='darkmagenta'>MLflow</font></strong> para efectuar esta comparación.
+
+Recordemos que utilizamos los mismos días para escoger $\alpha$ y para ilustrar cómo fijar los umbrales. Además, en la primera clase ya evaluamos la red con $\alpha = 0.4$ entre abril y julio de 2018. Mantengamos fijas las condiciones anteriores y calculemos el error del candidato aprobado durante esos cuatro meses. Si utilizásemos este resultado para modificar la regla, necesitaríamos otro período para evaluar la nueva selección.
+
+```{python}
+# Evaluamos al candidato aprobado y a la persistencia en el periodo de prueba, una sola vez.
+test_data = test[FEATURES + [TARGET]].reset_index(drop=True)
+test_baseline = (
+    test[[TARGET]]
+    .assign(prediction=persistence.loc[test.index])
+    .reset_index(drop=True)
+)
+with mlflow.start_run(run_name="prueba-final"):
+    test_result = mlflow.models.evaluate(
+        f"models:/{candidates[selected_alpha]['info'].model_id}",
+        data=test_data,
+        targets=TARGET,
+        model_type="regressor",
+        extra_metrics=extra_metrics,
+        evaluator_config=EVAL_CONFIG,
+    )
+    test_baseline_result = mlflow.models.evaluate(
+        data=test_baseline,
+        targets=TARGET,
+        predictions="prediction",
+        model_type="regressor",
+        extra_metrics=extra_metrics,
+    )
+
+test_rmse = test_result.metrics["root_mean_squared_error"]
+test_baseline_rmse = test_baseline_result.metrics["root_mean_squared_error"]
+print(f"RMSE de prueba del modelo:         {test_rmse:.2f} µm")
+print(f"RMSE de prueba de la persistencia: {test_baseline_rmse:.2f} µm")
+```
+
+Entre abril y julio de 2018 obtuvimos un RMSE de 11.27 µm para la red elástica y de 16.90 µm para la persistencia. La diferencia entre ambos errores es de 5.63 µm. ¿Se mantendrá esta ventaja durante el resto del año? Volveremos sobre el particular cuando revisemos los residuos diarios del sensor. ◼︎
+
+::: {.callout-tip}
+## La evaluación dentro de un pipeline
+
+La validación contra umbrales es exactamente lo que en el módulo de orquestación llamamos un chequeo bloqueante: Si el candidato no pasa, el pipeline no debe registrarlo ni desplegarlo. En un proyecto de <strong><font color='darkmagenta'>Dagster</font></strong>, la llamada a `validate_evaluation_results()` iría dentro de un chequeo de asset, y la excepción detendría la materialización de los assets posteriores.
+:::
+
+## El registro de modelos
+
+Ya tenemos un candidato aprobado, pero todavía vive como un modelo más dentro de un experimento, junto al rechazado y a la persistencia. Si mañana un job de inferencia necesita "el modelo del sensor de P80", ¿cuál de los modelos del experimento debe cargar? Podríamos anotar su identificador en un archivo de configuración, pero cada cambio de modelo obligaría a editar y redesplegar ese archivo, y nadie sabría con certeza qué identificador estaba en uso el martes pasado.
+
+El **registro de modelos** de <strong><font color='darkmagenta'>MLflow</font></strong> resuelve ese problema con cuatro conceptos:
+
+- **Modelo registrado:** Un nombre estable, como `sensor-p80`, que representa un producto: El sensor virtual, no un entrenamiento particular. Tiene descripción y etiquetas propias.
+- **Versión:** Cada modelo que se registra bajo ese nombre recibe un número correlativo, 1, 2, 3... Una versión apunta a un modelo de un experimento y, a través de él, a la corrida y a los datos que lo produjeron. Las versiones no se sobrescriben.
+- **Alias:** Una etiqueta con nombre, como `campeon`, que apunta a una sola versión y que se puede mover. Los consumidores cargan `sensor-p80@campeon` y nunca escriben un número de versión.
+- **Etiquetas y descripciones de versión:** Metadatos libres para anotar, por ejemplo, el resultado de la validación o el motivo de una promoción.
+
+La @fig-registro-modelos muestra cómo se conectan con lo que ya conocemos:
+
+```{mermaid}
+%%| label: fig-registro-modelos
+%%| fig-cap: "Relación entre el seguimiento y el registro de modelos. Cada corrida del experimento produce un modelo; al registrarlo, se crea una versión numerada del modelo registrado sensor-p80. El alias campeon apunta a la versión en uso y los consumidores lo cargan por su nombre, sin conocer el número de versión. Los colores indican la función de cada elemento: las corridas y modelos del experimento en azul, las versiones del registro en gris, el alias en rojo y los consumidores en verde."
+flowchart LR
+    R1["Corrida<br/>alpha 0.4"] --> M1[("Modelo<br/>m-...")]
+    R2["Corrida<br/>alpha 1.325"] --> M2[("Modelo<br/>m-...")]
+    M1 -- "registrar" --> V1["sensor-p80<br/>versión 1"]
+    M2 -- "registrar" --> V2["sensor-p80<br/>versión 2"]
+    V2 --- A{{"Alias<br/>campeon"}}
+    A --> C1("Job de<br/>inferencia<br/>por lotes")
+    A --> C2("Servicio<br/>REST")
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class R1,R2,M1,M2 data
+    class V1,V2 step
+    class A central
+    class C1,C2 result
+```
+
+::: {.callout-note}
+## Etapas versus alias
+
+Las versiones anteriores de <strong><font color='darkmagenta'>MLflow</font></strong> organizaban el registro con **etapas** fijas: `Staging`, `Production` y `Archived`. Desde la versión 2.9 las etapas están en desuso y la documentación recomienda los alias, que son más flexibles: Podemos tener a la vez un `campeon`, un `retador` y un `respaldo`, con los nombres que tengan sentido para el equipo. La interfaz web todavía muestra el campo `Stage (deprecated)`, pero no lo usaremos.
+:::
+
+### Registrar las versiones
+
+Creamos primero el modelo registrado, con una descripción y etiquetas que describen el producto:
+
+```{python}
+# Creamos el modelo registrado del sensor.
+MODEL_NAME = "sensor-p80"
+client.create_registered_model(
+    MODEL_NAME,
+    description=(
+        "Sensor virtual del P80 de la alimentación a flotación, "
+        "a partir de variables diarias de molienda."
+    ),
+    tags={"area": "molienda", "unidad": "um"},
+)
+print(client.get_registered_model(MODEL_NAME).name)
+```
+
+Ahora registramos los dos candidatos con `mlflow.register_model()`, que recibe la URI del modelo y el nombre del modelo registrado. Registramos también al rechazado: El registro no es una vitrina de ganadores, sino la historia de lo que se consideró. La etiqueta `validacion` deja anotado el resultado del ejemplo (3.1):
+
+```{python}
+# Registramos cada candidato como una versión, con el resultado de su validación.
+versions = {}
+for alpha_i, candidate_i in candidates.items():
+    version_i = mlflow.register_model(
+        f"models:/{candidate_i['info'].model_id}",
+        MODEL_NAME,
+        tags={
+            "alpha": str(alpha_i),
+            "validacion": "aprobada" if approved[alpha_i] else "rechazada",
+        },
+    )
+    versions[alpha_i] = version_i.version
+
+print(versions)
+```
+
+<strong><font color='darkmagenta'>MLflow</font></strong> anuncia cada registro con un mensaje, y cada candidato quedó como una versión: El de $\alpha = 0.4$ es la versión 1 y el de $\alpha = 1.325$, la versión 2. Agreguemos a la versión aprobada una descripción que explique por qué se aprobó, con las cifras de la evaluación:
+
+```{python}
+# Describimos la versión aprobada con el resultado de su evaluación.
+champion_version = versions[selected_alpha]
+improvement = (
+    1
+    - candidates[selected_alpha]["result"].metrics["root_mean_squared_error"]
+    / baseline_result.metrics["root_mean_squared_error"]
+)
+client.update_model_version(
+    MODEL_NAME,
+    champion_version,
+    description=(
+        f"Red elástica con alpha {selected_alpha}: Mejora {improvement:.1%} "
+        "el RMSE de la persistencia en validación."
+    ),
+)
+print(client.get_model_version(MODEL_NAME, champion_version).description)
+```
+
+### Alias: El modelo en uso
+
+Asignemos el alias `campeon` a la versión aprobada:
+
+```{python}
+# Asignamos el alias campeon a la versión aprobada.
+client.set_registered_model_alias(MODEL_NAME, "campeon", champion_version)
+print(client.get_registered_model(MODEL_NAME).aliases)
+```
+
+Desde ahora, cualquier consumidor carga el modelo con la URI `models:/sensor-p80@campeon`. El símbolo `@` separa el nombre del modelo registrado del alias. Carguemos el campeón como un modelo genérico de <strong><font color='darkmagenta'>MLflow</font></strong> y estimemos el P80 de los tres primeros días de operación:
+
+```{python}
+# Cargamos el modelo por su alias y estimamos los primeros días de operación.
+champion = mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}@campeon")
+X_operation = operation[FEATURES]
+print(champion.predict(X_operation.head(3)).round(1))
+```
+
+El código no menciona ningún número de versión. Esa es toda la gracia: Cambiar el modelo en uso consiste en mover el alias, sin tocar el código de quien lo consume. La @fig-mlflow-ui-registro-versiones muestra cómo se ve el registro en la interfaz web de <strong><font color='darkmagenta'>MLflow</font></strong>, con las dos versiones, sus etiquetas y el alias de la versión 2:
+
+![Página del modelo registrado `sensor-p80` en la interfaz web de <strong><font color='darkmagenta'>MLflow</font></strong> 3.18. Arriba aparecen la descripción y las etiquetas del modelo registrado, y abajo, la tabla de versiones, donde cada fila muestra sus etiquetas (`alpha` y `validacion`) y sus alias. Sólo la versión 2 lleva el alias `campeon`. La interfaz se levantó con `mlflow ui` sobre una base de datos construida con el mismo código de esta clase.](images/mlflow-ui-registro-versiones.png){#fig-mlflow-ui-registro-versiones}
+
+Al hacer clic en una versión se abre su página, en la @fig-mlflow-ui-version-campeon. Ahí está la trazabilidad completa: La corrida que produjo el modelo (`Source Run`), el modelo del experimento (`Source Model`), el alias, la descripción y la firma, desplegable en `Schema`:
+
+![Página de la versión 2 de `sensor-p80` en la interfaz web de <strong><font color='darkmagenta'>MLflow</font></strong>. Los enlaces `Source Run` y `Source Model` llevan a la corrida y al modelo del experimento que dieron origen a la versión, y desde ellos a sus parámetros, métricas y datasets. El campo `Stage (deprecated)` queda en `None`, porque usamos alias en vez de etapas.](images/mlflow-ui-version-campeon.png){#fig-mlflow-ui-version-campeon}
+
+### Del alias a los datos
+
+La trazabilidad que muestra la interfaz también está disponible desde el código. Una versión guarda en su atributo `source` la URI del modelo del experimento y en `run_id` la corrida que lo produjo. Recorramos la cadena completa, desde el alias hasta los parámetros:
+
+```{python}
+# Recorremos la cadena que va del alias a la corrida de origen.
+champion_info = client.get_model_version_by_alias(MODEL_NAME, "campeon")
+source_model_id = champion_info.source.split("/")[-1]
+source_model = mlflow.get_logged_model(source_model_id)
+source_run = client.get_run(champion_info.run_id)
+
+print(f"Versión:       {champion_info.version}")
+print(f"Etiquetas:     {champion_info.tags}")
+print(f"Corrida:       {source_run.info.run_name}")
+print(f"Parámetros:    {source_model.params}")
+```
+
+Con esa cadena podemos responder, meses después, con qué parámetros y con qué corrida se entrenó el modelo que estimó el P80 de un día cualquiera. Si la corrida registró sus datasets, como aprendimos en la clase anterior, la cadena llega hasta la huella de los datos de entrenamiento.
+
+Las versiones también se pueden buscar. La función `search_model_versions()` acepta un filtro con una sintaxis parecida a la de las corridas, incluidas las etiquetas:
+
+```{python}
+# Buscamos las versiones aprobadas del sensor.
+approved_versions = client.search_model_versions(
+    f"name = '{MODEL_NAME}' and tag.validacion = 'aprobada'"
+)
+for version_i in approved_versions:
+    print(version_i.version, version_i.tags)
+```
+
+::: {.callout-warning}
+## Los alias no vienen en las búsquedas
+
+Los resultados de `search_model_versions()` traen el atributo `aliases` vacío, aunque la versión tenga alias. Es una decisión de diseño de <strong><font color='darkmagenta'>MLflow</font></strong> para que la búsqueda sea rápida. Para saber qué alias tiene una versión, usemos `get_model_version()` o `get_registered_model()`, como hicimos arriba.
+:::
+
+### Promover un retador y volver atrás
+
+Supongamos que el equipo reentrena el sensor con el mismo $\alpha$, pero con los datos de entrenamiento y de validación juntos, para aprovechar seis meses más de operación. El nuevo modelo es un **retador**: Un candidato a reemplazar al campeón. Registrémoslo como versión 3, con su propio alias:
+
+```{python}
+# Reentrenamos el sensor con entrenamiento y validación juntos.
+X_train_valid = pd.concat([X_train, X_valid])
+y_train_valid = pd.concat([y_train, y_valid])
+challenger_model = fit_elastic_net(1.325, X_train_valid, y_train_valid)
+
+# Registramos el retador en su propia corrida y le asignamos el alias retador.
+with mlflow.start_run(run_name="red-elastica-reentrenada"):
+    challenger_info = mlflow.sklearn.log_model(
+        challenger_model,
+        name="sensor-p80",
+        input_example=X_train_valid.head(3),
+        params={"alpha": 1.325, "l1_ratio": 1.0},
+        pip_requirements=["scikit-learn", "pandas", "numpy"],
+    )
+challenger_version = mlflow.register_model(
+    f"models:/{challenger_info.model_id}",
+    MODEL_NAME,
+    tags={"alpha": "1.325", "datos": "entrenamiento y validación"},
+).version
+client.set_registered_model_alias(MODEL_NAME, "retador", challenger_version)
+print(client.get_registered_model(MODEL_NAME).aliases)
+```
+
+Ahora el registro tiene dos alias, cada uno en su versión. En una operación real, el retador correría un tiempo en paralelo con el campeón, sin que sus estimaciones se usen para decidir, y sólo sería promovido si supera la misma regla del ejemplo (3.1) en datos que ninguno de los dos vio. Aquí nos interesa la mecánica de la promoción, que consiste en mover el alias `campeon`:
+
+```{python}
+# Promovemos el retador: El alias campeon pasa a la versión 3.
+client.set_registered_model_alias(MODEL_NAME, "campeon", challenger_version)
+client.delete_registered_model_alias(MODEL_NAME, "retador")
+promoted = mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}@campeon")
+print(client.get_registered_model(MODEL_NAME).aliases)
+print(promoted.predict(X_operation.head(3)).round(1))
+```
+
+El consumidor ejecutó exactamente la misma línea de carga y recibió el modelo nuevo, que estima casi lo mismo que el anterior para esos tres días. Si al día siguiente descubrimos un problema con la versión 3, volver atrás es otra línea:
+
+```{python}
+# Volvemos atrás: El alias campeon regresa a la versión 2.
+client.set_registered_model_alias(MODEL_NAME, "campeon", champion_version)
+client.set_model_version_tag(
+    MODEL_NAME,
+    challenger_version,
+    "nota",
+    "Promoción revertida; se mantiene la versión 2.",
+)
+print(client.get_registered_model(MODEL_NAME).aliases)
+```
+
+La versión 3 sigue disponible en el registro junto con la nota que acabamos de escribir. Notemos que la reasignación del alias afecta a la próxima consulta al registro. Si ya cargamos un modelo en memoria, tendremos que volver a cargarlo para que el cambio se refleje en las estimaciones.
+
+::: {.callout-tip}
+## El registro en <strong><font color='dodgerblue'>Databricks</font></strong>: Unity Catalog
+
+En <strong><font color='dodgerblue'>Databricks</font></strong>, incluida su edición gratuita (*Free Edition*), el registro de modelos vive en **Unity Catalog**, el catálogo de gobierno de datos de la plataforma. Los conceptos son los mismos, con dos diferencias visibles. Primero, el nombre del modelo tiene tres niveles, `catalogo.esquema.modelo`, como una tabla. Segundo, todo modelo registrado debe tener firma. El código cambia en una línea, que apunta el registro a Unity Catalog:
+
+```python
+# Apuntamos el registro a Unity Catalog (sólo dentro de Databricks).
+mlflow.set_registry_uri("databricks-uc")
+mlflow.register_model(
+    f"models:/{model_id}",
+    "operacion.molienda.sensor_p80",
+)
+client.set_registered_model_alias("operacion.molienda.sensor_p80", "campeon", 2)
+```
+
+A cambio, Unity Catalog agrega permisos por usuario y grupo, y un linaje que conecta el modelo con las tablas de las que salieron sus datos. Las cuotas y capacidades de la edición gratuita cambian con el tiempo, así que conviene revisarlas en la documentación de <strong><font color='dodgerblue'>Databricks</font></strong> antes de planificar un proyecto sobre ella.
+:::
+
+## Despliegue
+
+**Desplegar** un modelo es ponerlo a trabajar donde se necesitan sus predicciones. Para el sensor de P80 hay dos formas naturales de hacerlo, y conviene distinguirlas desde el principio:
+
+- **Inferencia por lotes (*batch inference*):** Un proceso programado carga el modelo, estima un grupo de filas de una sola vez y guarda el resultado en una tabla. Es lo que haría un job de <strong><font color='darkmagenta'>Dagster</font></strong> cada mañana, con los promedios del día anterior.
+- **Inferencia en línea (*online inference*):** El modelo queda escuchando en un servicio y responde cada vez que otro programa le pide una predicción. Es lo que necesita, por ejemplo, una pantalla de la sala de control que muestra el P80 estimado de la última hora.
+
+La segunda forma se conoce como **servir** el modelo (del inglés *model serving*). Repasemos el vocabulario que necesitamos, que ya apareció en la clase de [despliegue con <strong><font color='darkmagenta'>Kedro</font></strong>](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/empaquetado-de-proyectos-con-kedro/desarrollo-herramientas-avanzadas-y-despliegue/):
+
+- **API REST:** Una forma estándar de exponer un programa en la red, en la que cada operación se pide con un mensaje HTTP a una dirección.
+- **Endpoint:** Cada una de esas direcciones, por ejemplo `http://127.0.0.1:5088/invocations`. Un mismo servicio puede tener varios endpoints, cada uno con su función.
+- **JSON:** El formato de texto con que viajan los datos en la petición y en la respuesta.
+- **Latencia:** El tiempo que pasa entre que se envía la petición y llega la respuesta. Para un sensor diario da lo mismo si son 5 o 500 milisegundos, pero para un controlador que corre cada segundo, no.
+
+### Inferencia por lotes
+
+La inferencia por lotes es la forma más simple y, para un sensor diario, casi siempre la más adecuada. Ya la hicimos sin darle ese nombre al cargar el campeón. Estimemos todos los días del periodo de operación y guardemos el resultado:
+
+```{python}
+# Estimamos el P80 de todos los días de operación con el modelo campeón.
+batch_predictions = (
+    operation[[TARGET]]
+    .assign(p80_estimated_um=champion.predict(X_operation))
+    .rename(columns={TARGET: "p80_lab_um"})
+    .round(1)
+)
+
+# Guardamos la tabla de estimaciones en la carpeta de trabajo.
+batch_path = WORK_DIR / "estimaciones_operacion.csv"
+batch_predictions.to_csv(batch_path)
+batch_predictions.head()
+```
+
+La columna `p80_lab_um` merece un comentario: En una operación real no estaría disponible al momento de estimar, porque el ensayo de laboratorio llega horas o días después. La incluimos porque la necesitaremos para el monitoreo del error, y porque una tabla de estimaciones que después se completa con el valor real es exactamente lo que permite vigilar un sensor virtual.
+
+### Un servicio REST en nuestro computador
+
+<strong><font color='darkmagenta'>MLflow</font></strong> sabe servir cualquier modelo de su formato con un solo comando. En una terminal, con el servidor de seguimiento apuntando a nuestra base de datos, bastaría con:
+
+```bash
+# Servimos el modelo campeón en el puerto 5088, con el entorno de Python actual.
+mlflow models serve -m "models:/sensor-p80@campeon" -p 5088 --env-manager local
+```
+
+El comando levanta una aplicación de <strong><font color='darkmagenta'>FastAPI</font></strong>, la misma librería que vimos en el módulo de empaquetado, con cuatro endpoints:
+
+| Endpoint | Método | Para qué sirve |
+|---|---|---|
+| `/ping` | `GET` | Responde 200 si el servicio está vivo. Lo usan los orquestadores de contenedores para saber si deben reiniciarlo |
+| `/health` | `GET` | Lo mismo que `/ping` |
+| `/version` | `GET` | Devuelve la versión de <strong><font color='darkmagenta'>MLflow</font></strong> del servidor |
+| `/invocations` | `POST` | Recibe datos en JSON y devuelve las predicciones |
+
+: Endpoints del servidor de predicción de <strong><font color='darkmagenta'>MLflow</font></strong>. {#tbl-endpoints-servicio}
+
+El argumento `--env-manager` decide en qué entorno de Python corre el modelo. Con `local` usa el entorno actual, que es lo más rápido para probar. Con `virtualenv`, `uv` o `conda`, <strong><font color='darkmagenta'>MLflow</font></strong> crea un entorno nuevo a partir de las dependencias que guardó junto al modelo, lo que garantiza que el servicio corra con las mismas versiones con que se entrenó, a costa de unos minutos de instalación.
+
+Para hacerlo desde el notebook, lanzamos el mismo comando como un proceso aparte con `subprocess.Popen()`, que inicia un programa y devuelve el control de inmediato, sin esperar a que termine. Antes necesitamos dos ajustes en las variables de entorno del proceso: Decirle dónde está la base de datos del registro, con `MLFLOW_TRACKING_URI`, y agregar al `PATH` la carpeta de ejecutables de nuestro entorno, porque el servidor de predicción se lanza con el programa `uvicorn`, que el kernel del notebook no siempre encuentra por sí solo:
+
+```{python}
+# Preparamos las variables de entorno del servidor.
+SERVER_PORT = 5088
+SERVER_URL = f"http://127.0.0.1:{SERVER_PORT}"
+scripts_dir = str(Path(sys.executable).parent)
+server_env = {
+    **os.environ,
+    "MLFLOW_TRACKING_URI": TRACKING_URI,
+    "PATH": scripts_dir + os.pathsep + os.environ["PATH"],
+}
+```
+
+Necesitamos además tres funciones pequeñas: Una que espere a que el servidor responda, otra que envíe un JSON a un endpoint y otra que detenga el servidor. Las definimos juntas:
+
+```{python}
+# Definimos una función que espera a que el servidor responda.
+def wait_for_server(url, timeout_s=90):
+    """
+    Consulta el endpoint /ping hasta que el servidor responda o se agote el plazo.
+
+    Parámetros
+    ----------
+    url : Dirección base del servidor.
+    timeout_s : Segundos máximos de espera.
+
+    Retorna
+    -------
+    True si el servidor respondió y False si se agotó el plazo.
+    """
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/ping", timeout=2) as response:
+                return response.status == 200
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            time.sleep(1)
+    return False
+
+
+# Definimos una función que envía un JSON a un endpoint y devuelve el código y la respuesta.
+def post_json(url, payload):
+    """
+    Envía una petición POST con un cuerpo JSON.
+
+    Parámetros
+    ----------
+    url : Dirección completa del endpoint.
+    payload : Diccionario que se enviará como JSON.
+
+    Retorna
+    -------
+    Una tupla con el código HTTP y el cuerpo de la respuesta como texto.
+    """
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode("utf-8")
+
+
+# Definimos una función que detiene el servidor y los procesos que haya lanzado.
+def stop_server(process):
+    """
+    Detiene el proceso del servidor junto con sus procesos hijos.
+
+    Parámetros
+    ----------
+    process : Proceso devuelto por subprocess.Popen().
+
+    Retorna
+    -------
+    None.
+    """
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            capture_output=True,
+        )
+    else:
+        process.terminate()
+    process.wait(timeout=30)
+```
+
+La función `stop_server()` distingue el sistema operativo porque el servidor de <strong><font color='darkmagenta'>MLflow</font></strong> lanza a su vez otro proceso, el de `uvicorn`. En Windows, terminar sólo el proceso padre deja al hijo vivo y ocupando el puerto, así que usamos `taskkill` con la opción `/T`, que termina el árbol completo.
+
+Ahora sí, levantemos el servidor y esperemos a que responda:
+
+```{python}
+# Lanzamos el servidor del modelo campeón como un proceso aparte.
+server = subprocess.Popen(
+    [
+        sys.executable,
+        "-m",
+        "mlflow",
+        "models",
+        "serve",
+        "-m",
+        f"models:/{MODEL_NAME}@campeon",
+        "-p",
+        str(SERVER_PORT),
+        "--host",
+        "127.0.0.1",
+        "--env-manager",
+        "local",
+    ],
+    env=server_env,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+
+# Esperamos a que el servidor responda y consultamos su versión.
+ready = wait_for_server(SERVER_URL)
+print(f"Servidor listo: {ready}")
+if not ready or server.poll() is not None:
+    stop_server(server)
+    raise RuntimeError("No pudimos iniciar el servicio local del sensor.")
+with urllib.request.urlopen(f"{SERVER_URL}/version", timeout=30) as response:
+    print(f"Versión de MLflow del servidor: {response.read().decode('utf-8')}")
+```
+
+La opción `--host 127.0.0.1` hace que el servidor sólo acepte conexiones desde nuestro propio computador. En un servidor compartido usaríamos `0.0.0.0`, que acepta conexiones desde la red, y entonces habría que pensar en quién puede llegar a él.
+
+### Conversar con el servicio
+
+El endpoint `/invocations` acepta varios formatos de entrada. Los dos más útiles para datos tabulares son `dataframe_split`, que separa los nombres de las columnas de los valores, y `dataframe_records`, que envía una lista de filas, cada una como un diccionario. Construyamos ambos con el método `to_json()` de <strong><font color='darkmagenta'>Pandas</font></strong> para los tres primeros días de operación:
+
+```{python}
+# Construimos la petición en formato dataframe_split.
+X_request = X_operation.head(3)
+split_payload = {
+    "dataframe_split": json.loads(X_request.to_json(orient="split", index=False)),
+}
+
+# Construimos la petición en formato dataframe_records.
+records_payload = {
+    "dataframe_records": json.loads(X_request.to_json(orient="records")),
+}
+print(json.dumps(records_payload["dataframe_records"][0], indent=2))
+```
+
+Cada fila lleva las nueve variables del circuito con sus nombres. Enviemos las dos peticiones:
+
+```{python}
+# Enviamos las dos peticiones al endpoint de predicción.
+expected = champion.predict(X_request)
+for name_i, payload_i in [("split", split_payload), ("records", records_payload)]:
+    status_i, body_i = post_json(f"{SERVER_URL}/invocations", payload_i)
+    print(f"{name_i:<8} {status_i} {body_i}")
+    if status_i != 200:
+        raise RuntimeError(f"Falló la consulta en formato {name_i}.")
+    estimates_i = json.loads(body_i)["predictions"]
+    np.testing.assert_allclose(estimates_i, expected, rtol=1e-7, atol=1e-6)
+```
+
+En ambos casos obtuvimos un código 200. Además, con `assert_allclose()` comparamos las tres estimaciones con las que obtuvimos en el notebook. ¿Para qué tomarnos esta molestia? Si hubiésemos dejado el alias apuntando a la versión 3, el servicio también podría haber respondido satisfactoriamente a ambas consultas.
+
+¿Qué pasa si alguien envía datos incompletos? Supongamos que una pantalla de la sala de control sólo manda la alimentación, porque las demás señales se cayeron del historizador:
+
+```{python}
+# Enviamos una petición incompleta, con una sola variable.
+incomplete_payload = {
+    "dataframe_split": {"columns": ["feed_tph"], "data": [[2400.0]]},
+}
+status, body = post_json(f"{SERVER_URL}/invocations", incomplete_payload)
+error_body = json.loads(body)
+if status != 400 or not all(col in error_body["message"] for col in FEATURES if col != "feed_tph"):
+    raise RuntimeError(f"Respuesta inesperada del servicio: {status}, {body}")
+print(status, error_body["error_code"])
+# Mostramos sólo la última frase del mensaje, que explica qué falta.
+print(error_body["message"].split("Error: ")[-1])
+```
+
+Esta vez recibimos el código 400. Al final del mensaje podemos identificar las ocho características que faltan. Si en la sala de control sólo disponemos de la alimentación, tendremos que recuperar las demás señales antes de consultar esta versión del sensor.
+
+Por último, midamos la latencia con cincuenta peticiones seguidas:
+
+```{python}
+# Medimos la latencia de cincuenta peticiones de un día.
+single_payload = {
+    "dataframe_records": json.loads(X_operation.head(1).to_json(orient="records")),
+}
+latencies_ms = []
+for _ in range(50):
+    start = time.perf_counter()
+    status_i, _ = post_json(f"{SERVER_URL}/invocations", single_payload)
+    if status_i != 200:
+        raise RuntimeError(f"Falló una petición de la prueba de latencia: {status_i}")
+    latencies_ms.append(1000 * (time.perf_counter() - start))
+print(f"Latencia mediana: {np.median(latencies_ms):.1f} ms")
+```
+
+Obtuvimos la mediana del tiempo que transcurre entre el envío de una petición y la recepción de la respuesta en nuestro propio computador. Si quisiésemos dimensionar el servicio para varias consultas simultáneas tendríamos que repetir el ejercicio bajo esa carga y revisar también los tiempos de respuesta más altos. Detengamos el servidor.
+
+```{python}
+# Detenemos el servidor y sus procesos hijos.
+stop_server(server)
+print(f"Servidor detenido: {server.poll() is not None}")
+```
+
+### Contenedores
+
+El servicio que acabamos de levantar corre con el Python de nuestro computador, con nuestras versiones de cada librería y en nuestro sistema operativo. Si lo llevamos a otro servidor, cualquiera de esas tres cosas puede cambiar y romperlo. Un **contenedor** resuelve ese problema empaquetando el programa junto con todo lo que necesita para correr. Conviene distinguir tres conceptos:
+
+- **Imagen:** Un archivo inmutable que contiene un sistema operativo mínimo, el intérprete de Python, las librerías y el modelo. Es la receta ya cocinada.
+- **Contenedor:** Una imagen en ejecución. De una misma imagen pueden correr muchos contenedores a la vez, aislados entre sí y del computador que los aloja.
+- **Dockerfile:** El archivo de texto con las instrucciones para construir una imagen: De qué imagen base parte, qué instala, qué copia y qué comando ejecuta al arrancar.
+
+<strong><font color='dodgerblue'>Docker</font></strong> es la herramienta más difundida para construir imágenes y correr contenedores. A diferencia de una máquina virtual, un contenedor comparte el núcleo del sistema operativo del computador que lo aloja, así que arranca en segundos y pesa cientos de megabytes en vez de gigabytes.
+
+<strong><font color='darkmagenta'>MLflow</font></strong> puede construir la imagen de un modelo directamente, con `mlflow models build-docker`, pero ese comando necesita <strong><font color='dodgerblue'>Docker</font></strong> instalado. Su hermano `mlflow models generate-dockerfile` sólo escribe el `Dockerfile` y copia el modelo a una carpeta, sin construir nada, y es el que nos sirve para preparar un despliegue desde cualquier computador. Generemos la carpeta del campeón:
+
+```{python}
+# Generamos el Dockerfile del modelo campeón en una carpeta de despliegue.
+deploy_dir = WORK_DIR / "despliegue"
+generation = subprocess.run(
+    [
+        sys.executable,
+        "-m",
+        "mlflow",
+        "models",
+        "generate-dockerfile",
+        "-m",
+        f"models:/{MODEL_NAME}@campeon",
+        "-d",
+        str(deploy_dir),
+    ],
+    env=server_env,
+    capture_output=True,
+    text=True,
+)
+print(f"Código de salida: {generation.returncode}")
+
+# Listamos los archivos generados, con rutas relativas a la carpeta de despliegue.
+for path_i in sorted(deploy_dir.rglob("*")):
+    if path_i.is_file():
+        print(path_i.relative_to(deploy_dir).as_posix())
+```
+
+La carpeta contiene el `Dockerfile` y, dentro de `model_dir`, una copia completa del modelo con su archivo `MLmodel`, su firma, sus ejemplos de entrada y sus dependencias. Leamos el `Dockerfile`, omitiendo las líneas vacías:
+
+```{python}
+# Mostramos el Dockerfile generado, sin las líneas vacías.
+dockerfile_path = deploy_dir / "Dockerfile"
+dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+for line_i in dockerfile_text.splitlines():
+    if line_i.strip():
+        print(line_i)
+```
+
+Recorramos las instrucciones principales:
+
+- **`FROM python:3.12...-slim`:** La imagen base, una distribución mínima de Linux con la misma versión de Python con que se guardó el modelo. <strong><font color='darkmagenta'>MLflow</font></strong> la eligió leyendo el archivo `python_env.yaml` del modelo.
+- **`RUN pip install mlflow==...`:** Instala la misma versión de <strong><font color='darkmagenta'>MLflow</font></strong> que generó el archivo.
+- **`COPY model_dir /opt/ml/model`:** Copia el modelo dentro de la imagen.
+- **`RUN python -c "... _install_pyfunc_deps(...)"`:** Instala las dependencias del modelo, las de su archivo `requirements.txt`.
+- **`ENTRYPOINT`:** El comando que corre al arrancar el contenedor, que sirve el modelo en el puerto 8080 con los mismos endpoints de la @tbl-endpoints-servicio.
+
+Con <strong><font color='dodgerblue'>Docker</font></strong> instalado, construir y probar la imagen son dos comandos, ejecutados dentro de la carpeta de despliegue:
+
+```bash
+# Construimos la imagen y la etiquetamos con el nombre del sensor.
+docker build -t sensor-p80:2 .
+
+# Corremos un contenedor que expone el puerto 8080 del contenedor en el 8080 del computador.
+docker run --rm -p 8080:8080 sensor-p80:2
+```
+
+La etiqueta `:2` repite el número de versión del registro, para saber siempre qué modelo lleva cada imagen. Desde ese momento, el contenedor responde en `http://127.0.0.1:8080/invocations` exactamente igual que el servidor local de la sección anterior, pero ya no depende de nuestro entorno de Python.
+
+::: {.callout-note}
+## Dos sentidos de la palabra telemetría
+
+Al comienzo de cada clase desactivamos la **telemetría** de <strong><font color='darkmagenta'>MLflow</font></strong> con la variable `MLFLOW_DISABLE_TELEMETRY`. En software, telemetría es el envío automático de datos de uso desde un programa hacia sus desarrolladores: Qué funciones se llaman, con qué frecuencia y con qué errores, normalmente de forma anónima. Sirve para mejorar la herramienta, pero en un servidor corporativo conviene decidir explícitamente si se permite, porque es tráfico de red hacia afuera. En minería, la misma palabra designa algo distinto y mucho más antiguo: Las mediciones que un equipo envía a distancia, como la posición, la carga y las presiones de un camión de extracción hacia el sistema de despacho. Ninguna de las dos es monitoreo del modelo, que veremos en la próxima sección.
+:::
+
+### Una receta de despliegue gratuita
+
+Un contenedor todavía tiene que correr en algún lugar accesible. Para este curso fijamos una regla: Sólo herramientas gratuitas, con nubes privadas sólo como contexto. Con esa regla, la @fig-stack-despliegue muestra una receta completa para llevar el sensor desde el registro hasta un endpoint público:
+
+```{mermaid}
+%%| label: fig-stack-despliegue
+%%| fig-cap: "Receta de despliegue gratuita del sensor virtual. El servidor de MLflow con SQLite vive en el computador del equipo; desde él se exporta la versión campeona a un repositorio de GitHub, donde GitHub Actions corre las pruebas y valida el ejemplo de entrada contra la firma. Si todo pasa, la carpeta se publica en un Space de Hugging Face, que construye la imagen y expone el endpoint. Databricks Free Edition aparece como alternativa gestionada para el seguimiento y el registro. Los colores indican la función de cada elemento: almacenamiento en azul, pasos en gris, el servicio en verde y la alternativa gestionada en mostaza."
+flowchart TB
+    MLF[("Servidor de<br/>MLflow con<br/>SQLite")] -->|"exportar<br/>@campeon"| GH
+    GH[("Repositorio<br/>en GitHub")]
+    GH --> CI["GitHub Actions:<br/>pruebas y<br/>validación"]
+    CI -->|"si todo<br/>pasa"| HF["Space Docker<br/>en Hugging Face"]
+    HF --> EP("Endpoint<br/>/invocations")
+    DB["Databricks<br/>Free Edition"] -.->|"alternativa<br/>gestionada"| MLF
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    class MLF,GH data
+    class CI,HF step
+    class EP result
+    class DB ore
+```
+
+La @tbl-stack-despliegue resume el papel de cada pieza:
+
+| Pieza | Papel en la receta | Costo |
+|---|---|---|
+| Servidor de <strong><font color='darkmagenta'>MLflow</font></strong> con <strong><font color='dodgerblue'>SQLite</font></strong> | Seguimiento y registro de modelos del equipo | Gratuito, en un computador propio |
+| Repositorio en <strong><font color='dodgerblue'>GitHub</font></strong> | Versiona el código, el `Dockerfile` y la carpeta del modelo exportado | Gratuito |
+| <strong><font color='dodgerblue'>GitHub Actions</font></strong> | Integración continua: Corre las pruebas y valida el ejemplo de entrada en cada cambio | Gratuito para repositorios públicos, con cuota mensual para privados |
+| Space Docker en <strong><font color='dodgerblue'>Hugging Face</font></strong> | Construye la imagen y sirve el endpoint público | Gratuito con CPU básica, y se suspende tras un tiempo sin tráfico |
+| <strong><font color='dodgerblue'>Databricks</font></strong> Free Edition | Alternativa gestionada para el seguimiento y el registro en Unity Catalog | Gratuito, con cuotas de uso |
+| <strong><font color='dodgerblue'>Azure Machine Learning</font></strong> | Contexto: Endpoints gestionados compatibles con <strong><font color='darkmagenta'>MLflow</font></strong> en una nube corporativa | De pago, fuera de la receta |
+
+: Piezas de la receta de despliegue gratuita y su costo. Las cuotas de los servicios gratuitos cambian con el tiempo, así que conviene revisarlas antes de comprometer un proyecto. {#tbl-stack-despliegue}
+
+El paso que conecta el registro con el repositorio es la exportación. Un servidor de <strong><font color='darkmagenta'>MLflow</font></strong> en un computador del equipo no es accesible desde los servidores de <strong><font color='dodgerblue'>GitHub</font></strong>, así que no podemos pedirle a la integración continua que lea `models:/sensor-p80@campeon`. En su lugar, descargamos la versión campeona a una carpeta con `mlflow.artifacts.download_artifacts()`, y esa carpeta es la que se versiona. Hagámoslo en una carpeta que imita la estructura del repositorio:
+
+```{python}
+# Exportamos la versión campeona a la carpeta del repositorio de despliegue.
+repo_dir = WORK_DIR / "repositorio-sensor-p80"
+mlflow.artifacts.download_artifacts(
+    artifact_uri=f"models:/{MODEL_NAME}@campeon",
+    dst_path=str(repo_dir / "model"),
+)
+for path_i in sorted((repo_dir / "model").iterdir()):
+    print(path_i.name)
+```
+
+Un Space de <strong><font color='dodgerblue'>Hugging Face</font></strong> es un repositorio que la plataforma construye y ejecuta. Si su `README.md` declara `sdk: docker`, la plataforma construye la imagen con el `Dockerfile` del repositorio y expone el puerto que indique `app_port`. Como el `Dockerfile` de <strong><font color='darkmagenta'>MLflow</font></strong> sirve en el puerto 8080, el encabezado del `README.md` del Space sería:
+
+```yaml
+---
+title: Sensor virtual de P80
+sdk: docker
+app_port: 8080
+---
+```
+
+El `Dockerfile` del Space puede ser el que generamos, cambiando en la línea `COPY` la carpeta `model_dir` por `model`. Con eso, el endpoint quedaría en una dirección de la forma `https://<usuario>-<space>.hf.space/invocations`.
+
+La integración continua se describe en un archivo YAML dentro de la carpeta `.github/workflows` del repositorio. El siguiente es un esquema mínimo: En cada cambio a la rama principal instala las dependencias, corre las pruebas, valida que el ejemplo de entrada guardado con el modelo todavía calce con su firma y, sólo si todo pasa, publica la carpeta en el Space:
+
+```yaml
+name: Desplegar sensor de P80
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  probar-y-publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install mlflow -r model/requirements.txt pytest
+      - name: Correr las pruebas
+        run: pytest tests
+      - name: Validar el ejemplo de entrada contra la firma
+        run: |
+          python -c "
+          from mlflow.models import validate_serving_input
+          payload = open('model/serving_input_example.json').read()
+          print(validate_serving_input('model', payload))
+          "
+      - name: Publicar en el Space de Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install huggingface_hub
+          hf upload <usuario>/sensor-p80 . . --repo-type space
+```
+
+Tres detalles del archivo merecen atención. Primero, la validación usa `validate_serving_input()`, la función de la clase anterior, que ejecuta el modelo sobre su propio ejemplo de entrada: Si alguien cambió las dependencias o la firma, la integración falla antes de publicar. Segundo, el token de <strong><font color='dodgerblue'>Hugging Face</font></strong> nunca se escribe en el archivo: Vive como un **secreto** del repositorio y llega al paso como variable de entorno. Tercero, el paso de publicación usa la herramienta de línea de comandos de <strong><font color='dodgerblue'>Hugging Face</font></strong>, que sube la carpeta al repositorio del Space.
+
+::: {.callout-warning}
+## Un endpoint público es público
+
+Un Space gratuito es, por defecto, visible para cualquiera que conozca su dirección, y lo mismo vale para su endpoint. Para un ejercicio de aprendizaje con datos sintéticos o públicos no hay problema. Para un sensor que recibe señales reales de una planta, conviene usar un Space privado con autenticación por token, o servir el modelo dentro de la red de la empresa. Los datos de proceso y los modelos que los resumen son información sensible de la operación.
+:::
+
+## Monitoreo de modelos
+
+El sensor ya está desplegado. Desde el 1 de agosto de 2018 estima el P80 cada día con un modelo que aprendió de datos que terminan en septiembre de 2017. ¿Cómo sabemos si sigue funcionando? La pregunta es menos obvia de lo que parece, porque la respuesta correcta, el ensayo de laboratorio, llega con atraso: Cuando el laboratorio entrega el P80 de hoy, el sensor ya estimó el de mañana. Y en otros problemas la etiqueta llega mucho más tarde, o nunca, como en un modelo que predice la recuperación de una campaña que dura meses.
+
+Por eso el monitoreo de un modelo vigila dos cosas a la vez:
+
+- **Las entradas:** Si las variables que recibe el modelo se parecen a las que vio al entrenar. Se pueden revisar de inmediato, sin esperar etiquetas.
+- **El error:** Si las estimaciones siguen acertando, a medida que llegan los ensayos. Es la medida que de verdad importa, pero llega tarde.
+
+### Tres tipos de deriva
+
+Llamamos **deriva** (del inglés *drift*) a cualquier cambio en la distribución conjunta de las variables $\mathbf{x}$ y la etiqueta $y$ entre el periodo de entrenamiento y el de operación. Esa distribución se puede escribir como el producto de dos factores:
+
+::: {.eq-scroll}
+$$
+P_{t}(\mathbf{x}, y) = P_{t}(y \mid \mathbf{x})\, P_{t}(\mathbf{x}) \tag{3.3}
+$$
+:::
+
+donde el subíndice $t$ indica que ambas pueden cambiar en el tiempo. La descomposición distingue tres tipos de deriva, según qué factor cambia:
+
+- **Deriva de covariables (*covariate shift* o *data drift*):** Cambia $P_{t}(\mathbf{x})$, pero no la relación $P_{t}(y \mid \mathbf{x})$. Por ejemplo, la planta empieza a procesar mineral de un sector más blando: Cambian la dureza y la alimentación, pero un mismo estado del circuito sigue produciendo el mismo P80. El modelo puede seguir funcionando si los valores nuevos caen dentro del rango que conoce.
+- **Deriva de la etiqueta (*label drift*):** Cambia la distribución de $y$, por ejemplo porque la operación decide trabajar con un P80 objetivo más grueso para ganar tratamiento.
+- **Deriva de concepto (*concept drift*):** Cambia la relación $P_{t}(y \mid \mathbf{x})$. Es la más peligrosa, porque las entradas pueden verse normales mientras el modelo se equivoca. En molienda aparece, por ejemplo, cuando se desgastan los ápices de los hidrociclones o cambia la carga de bolas: Con la misma alimentación y la misma presión, el P80 resultante es otro.
+
+Una falla de instrumento es un caso especial que conviene tener presente: El proceso no cambia, pero una variable empieza a medir mal. Para el modelo se ve como una deriva de covariables, aunque la planta esté exactamente igual.
+
+### Medir la deriva de una variable
+
+Para cada variable comparamos dos muestras: La de **referencia**, que representa lo que el modelo conoce, y la **actual**, una ventana reciente de operación. Usaremos como referencia el periodo de entrenamiento y como ventana actual los 54 días de operación. Hay muchas formas de comparar dos distribuciones. Veremos tres, que responden preguntas distintas.
+
+La **distancia de Kolmogorov–Smirnov** compara las funciones de distribución acumulada empíricas. Para una muestra $x_{1}, \dots, x_{m}$, la función $\hat{F}(x) = \frac{1}{m}\sum_{i=1}^{m}\mathbf{1}\{x_{i} \leq x\}$ es la fracción de datos menores o iguales que $x$. La distancia es la mayor separación vertical entre las dos curvas:
+
+::: {.eq-scroll}
+$$
+D = \sup_{x}\, \lvert \hat{F}_{\text{ref}}(x) - \hat{F}_{\text{act}}(x) \rvert \tag{3.4}
+$$
+:::
+
+$D$ vale 0 si las dos muestras son idénticas y 1 si no se traslapan. La prueba de Kolmogorov–Smirnov acompaña a $D$ con un valor $p$, la probabilidad de observar una distancia así de grande si ambas muestras vinieran de la misma distribución. La función `ks_2samp()` de <strong><font color='darkmagenta'>Scipy</font></strong> calcula ambos.
+
+El **índice de estabilidad poblacional** (PSI, del inglés *population stability index*) nació en el riesgo de crédito, para vigilar si la población de clientes de un modelo de puntaje cambiaba (Siddiqi, 2006). Divide el rango de la variable en $K$ intervalos usando los cuantiles de la referencia, de modo que cada intervalo contenga la misma fracción de datos de referencia, y compara las fracciones $p_{k}$ de la referencia con las fracciones $q_{k}$ de la ventana actual:
+
+::: {.eq-scroll}
+$$
+\mathrm{PSI} = \sum_{k=1}^{K} (q_{k} - p_{k}) \ln\frac{q_{k}}{p_{k}} \tag{3.5}
+$$
+:::
+
+Cada término es positivo, porque $q_{k} - p_{k}$ y $\ln(q_{k}/p_{k})$ siempre tienen el mismo signo. La regla práctica de la industria del crédito dice que un PSI menor que 0.1 indica estabilidad, entre 0.1 y 0.25 un cambio moderado y sobre 0.25 un cambio importante. Ojo con esa regla: Se calibró con carteras de miles de clientes, y veremos que no se traslada a ventanas de unas pocas decenas de días.
+
+La **distancia de Wasserstein** de orden 1 mide el área entre las dos funciones de distribución:
+
+::: {.eq-scroll}
+$$
+W = \int_{-\infty}^{\infty} \lvert \hat{F}_{\text{ref}}(x) - \hat{F}_{\text{act}}(x) \rvert \, dx \tag{3.6}
+$$
+:::
+
+A diferencia de las otras dos, $W$ tiene las unidades de la variable: Se puede leer como cuánto hay que "mover", en promedio, la masa de una distribución para convertirla en la otra. Si toda la distribución se desplaza 100 t/h, $W$ vale 100 t/h. Para comparar variables con unidades distintas, la dividiremos por la desviación estándar de la referencia.
+
+Definamos las funciones que calculan el PSI y la tabla de deriva de todas las variables:
+
+```{python}
+# Definimos una función que calcula el índice de estabilidad poblacional.
+def population_stability_index(reference, current, n_bins=10):
+    """
+    Calcula el PSI con intervalos definidos por los cuantiles de la referencia.
+
+    Parámetros
+    ----------
+    reference : Valores de la muestra de referencia.
+    current : Valores de la ventana actual.
+    n_bins : Número de intervalos.
+
+    Retorna
+    -------
+    El valor del PSI.
+    """
+    edges = np.quantile(reference, np.linspace(0, 1, n_bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf
+    p = np.histogram(reference, edges)[0] / len(reference)
+    q = np.histogram(current, edges)[0] / len(current)
+    p, q = np.clip(p, 1e-4, None), np.clip(q, 1e-4, None)
+    return float(np.sum((q - p) * np.log(q / p)))
+
+
+# Definimos una función que resume la deriva de cada variable.
+def drift_table(reference, current, features):
+    """
+    Calcula las métricas de deriva de cada variable entre dos periodos.
+
+    Parámetros
+    ----------
+    reference : Tabla de referencia.
+    current : Tabla de la ventana actual.
+    features : Nombres de las variables que se comparan.
+
+    Retorna
+    -------
+    Una tabla con una fila por variable.
+    """
+    rows = []
+    for feature_i in features:
+        ref_i, cur_i = reference[feature_i], current[feature_i]
+        ks_i = stats.ks_2samp(ref_i, cur_i)
+        rows.append(
+            {
+                "variable": feature_i,
+                "media_ref": ref_i.mean(),
+                "media_act": cur_i.mean(),
+                "ks": ks_i.statistic,
+                "valor_p": ks_i.pvalue,
+                "psi": population_stability_index(ref_i, cur_i),
+                "wasserstein_sd": stats.wasserstein_distance(ref_i, cur_i) / ref_i.std(),
+            }
+        )
+    return pd.DataFrame(rows).set_index("variable")
+```
+
+El recorte con `np.clip()` evita dividir por cero cuando un intervalo queda vacío en alguna de las muestras. Calculemos la tabla para el periodo de operación:
+
+```{python}
+# Comparamos el periodo de operación con el de entrenamiento.
+drift = drift_table(train, operation, FEATURES)
+drift.style.format(
+    {
+        "media_ref": "{:.3f}",
+        "media_act": "{:.3f}",
+        "ks": "{:.2f}",
+        "valor_p": "{:.1e}",
+        "psi": "{:.2f}",
+        "wasserstein_sd": "{:.2f}",
+    }
+)
+```
+
+Si aplicáramos las reglas de los libros, la conclusión sería alarmante: Las nueve variables tienen un valor $p$ menor que 0.05 y un PSI mayor que 0.25. Todo derivó. Algunas diferencias son evidentes en las medias: La alimentación subió unas 200 t/h respecto del entrenamiento, el índice $A \times b$ del mineral pasó de 55 a 65, lo que indica un mineral bastante más blando, y la razón de pebbles subió de 0.16 a 0.20. Pero el error del modelo en el periodo de prueba fue de 11.27 µm, mejor que en validación. ¿Cómo puede un modelo funcionar bien con todas sus entradas "derivadas"?
+
+### Por qué todo parece derivar
+
+Revisemos dos aspectos de esta comparación. Al calcular el valor p de la prueba de Kolmogorov–Smirnov suponemos independencia entre las observaciones de cada muestra. En una planta bien podríamos estar procesando durante varios días mineral proveniente de un mismo frente. Veamos qué tan correlacionado está el valor de cada característica en un día cualquiera con el del día anterior.
+
+```{python}
+# Calculamos la autocorrelación con un día de rezago en el periodo de entrenamiento.
+lag1_autocorrelation = pd.Series(
+    {feature_i: train[feature_i].autocorr(lag=1) for feature_i in FEATURES}
+).round(2)
+print(lag1_autocorrelation.to_string())
+```
+
+Todas las variables tienen una autocorrelación entre 0.33 y 0.74: Saber el valor de ayer dice bastante del de hoy, sobre todo en el porcentaje de sólidos del SAG, el agua y las dos variables del mineral. Una ventana de 54 días autocorrelacionados contiene bastante menos información que 54 días independientes, y la prueba, que no lo sabe, entrega valores $p$ demasiado pequeños.
+
+La segunda razón es que la operación normal ya es variada. El periodo de entrenamiento abarca 15 meses con distintos frentes de extracción, mantenciones y metas de tratamiento. Una ventana cualquiera de 54 días *dentro del mismo entrenamiento* también se vería "derivada" respecto del entrenamiento completo. Esa observación nos da una forma honesta de calibrar los umbrales: Recorrer todas las ventanas contiguas de 54 días de la referencia, calcular la distancia de cada una contra la referencia completa y usar como umbral el percentil 95 de esas distancias. Una ventana de operación que supera ese umbral se aleja de la referencia más que el 95% de los periodos normales del propio entrenamiento.
+
+```{python}
+# Definimos una función que calibra el umbral de la distancia KS con ventanas de la referencia.
+def calibrated_ks_threshold(reference, window, quantile=0.95):
+    """
+    Calcula el percentil de la distancia KS entre ventanas contiguas y la referencia completa.
+
+    Parámetros
+    ----------
+    reference : Valores de la muestra de referencia, en orden cronológico.
+    window : Largo de las ventanas, en número de filas.
+    quantile : Percentil que se usa como umbral.
+
+    Retorna
+    -------
+    El umbral calibrado de la distancia KS.
+    """
+    values = np.asarray(reference)
+    distances = [
+        stats.ks_2samp(values, values[start_i:start_i + window]).statistic
+        for start_i in range(len(values) - window + 1)
+    ]
+    return float(np.quantile(distances, quantile))
+```
+
+Las ventanas se traslapan, así que no son muestras independientes entre sí, y el percentil es una aproximación. Aun así, captura lo que nos importa: Cuánto varía la operación normal en ventanas del mismo largo que la de operación. Calibremos los umbrales y marquemos las variables que los superan:
+
+```{python}
+# Calibramos el umbral de cada variable y marcamos las que lo superan.
+window = len(operation)
+drift_calibrated = (
+    drift[["ks"]]
+    .assign(
+        umbral_ks=[
+            calibrated_ks_threshold(train[feature_i], window)
+            for feature_i in FEATURES
+        ],
+        deriva=lambda df: df["ks"] > df["umbral_ks"],
+    )
+    .round(2)
+)
+drift_calibrated
+```
+
+Con umbrales calibrados, la alarma se concentra en cuatro de las nueve variables: La energía del molino de bolas y la razón de pebbles, claramente sobre sus umbrales, y la alimentación y el índice $A \times b$, justo en el límite. Las otras cinco "derivas" de la tabla anterior son la variabilidad propia de la operación: Sus distancias son menores que las de muchas ventanas normales del entrenamiento.
+
+Todavía falta una pregunta: ¿Usa el modelo esas variables? La red elástica con penalización L1 lleva coeficientes exactamente a cero, así que revisemos los coeficientes del campeón, que están en unidades de µm por desviación estándar de cada variable, porque el pipeline estandariza antes de ajustar:
+
+```{python}
+# Revisamos los coeficientes del modelo campeón.
+champion_pipeline = candidates[1.325]["info"].model_uri
+champion_sklearn = mlflow.sklearn.load_model(champion_pipeline)
+coefficients = pd.Series(
+    champion_sklearn[-1].coef_,
+    index=FEATURES,
+    name="coeficiente_um_por_sd",
+).round(2)
+print(coefficients.to_string())
+```
+
+El campeón usa sólo cuatro de las nueve variables: La alimentación, la energía específica del molino de bolas, la razón de pebbles y el agua. Los demás coeficientes son cero. Esto cambia la lectura de la tabla de deriva: Un cambio en el índice $A \times b$ no mueve las estimaciones, porque el modelo no lo mira. En cambio, un cambio en las variables que sí usa se traslada directamente a la estimación. La @fig-deriva-ecdf compara las distribuciones de dos variables, una que el modelo ignora y otra que usa:
+
+```{python}
+#| label: fig-deriva-ecdf
+#| fig-cap: "Funciones de distribución acumulada empíricas del índice $A \\times b$ del mineral y de la energía específica del molino de bolas, en el periodo de entrenamiento y en los 54 días de operación. La distancia de Kolmogorov–Smirnov es la mayor separación vertical entre las dos curvas de cada panel. El mineral de operación es más blando (curva desplazada a la derecha), pero el modelo no usa esa variable. La energía del molino de bolas, que sí usa, bajó."
+# Graficamos las distribuciones acumuladas de referencia y de operación.
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
+panels = [
+    ("ore_axb", r"Índice $A \times b$ del mineral", r"$A \times b$"),
+    ("ball_mill_kwh_t", "Energía del molino de bolas", "Energía específica [kWh/t]"),
+]
+for ax_i, (feature_i, title_i, xlabel_i) in zip(axes, panels):
+    for data_i, label_i in [(train, "Entrenamiento"), (operation, "Operación")]:
+        values_i = np.sort(data_i[feature_i].to_numpy())
+        ecdf_i = np.arange(1, len(values_i) + 1) / len(values_i)
+        ax_i.step(values_i, ecdf_i, where="post", label=label_i, linewidth=2)
+    ax_i.set_title(title_i, loc="left", fontweight="bold")
+    ax_i.set_xlabel(xlabel_i)
+axes[0].set_ylabel("Fracción acumulada")
+axes[0].legend(loc="lower right")
+plt.show()
+```
+
+### Monitorear el error
+
+La deriva de las entradas es una razón para mirar, pero la medida que decide es el error. Cada vez que llega un ensayo calculamos el residuo del día, $e_{t} = \hat{y}_{t} - y_{t}$, con el mismo signo del sesgo de la evaluación: Un residuo positivo indica que el sensor sobrestimó. Un residuo aislado dice poco, porque el error diario del sensor ronda los 15 µm. Lo que buscamos es un cambio sostenido, y para eso sirve una **carta de control EWMA** (del inglés *exponentially weighted moving average*), una herramienta clásica del control estadístico de procesos. La carta sigue un promedio móvil con pesos que decaen exponencialmente:
+
+::: {.eq-scroll}
+$$
+z_{t} = \lambda\, e_{t} + (1 - \lambda)\, z_{t-1} \quad ;\quad z_{0} = 0 \tag{3.7}
+$$
+:::
+
+donde $\lambda \in (0, 1]$ controla la memoria: Con $\lambda = 0.2$, el residuo de hoy pesa 20% y la historia, 80%. Si los residuos fueran independientes, con media cero y desviación estándar $\sigma$, el promedio $z_{t}$ se estabilizaría con una desviación estándar $\sigma\sqrt{\lambda/(2-\lambda)}$, así que los límites de control son:
+
+::: {.eq-scroll}
+$$
+\pm\, L\, \sigma \sqrt{\frac{\lambda}{2 - \lambda}} \tag{3.8}
+$$
+:::
+
+con $L = 3$ como valor habitual. Estimamos $\sigma$ con los residuos de validación, que el modelo no vio al entrenar. Como los residuos también están algo autocorrelacionados, los límites quedan un poco estrechos y la carta dará más alarmas de las que daría con datos independientes. Para un sistema que avisa "revisemos", ese sesgo es aceptable.
+
+Monitoreamos desde el 1 de abril de 2018, el día en que congelamos el modelo: El periodo de prueba hace de primeros meses de operación, y el periodo reservado, de los siguientes. Definamos la función de la carta:
+
+```{python}
+# Definimos una función que calcula la carta EWMA de los residuos.
+def ewma_chart(residuals, sigma, lam=0.2, n_sigmas=3.0):
+    """
+    Calcula el estadístico EWMA de los residuos y marca los días fuera de los límites.
+
+    Parámetros
+    ----------
+    residuals : Serie de residuos diarios, indexada por día.
+    sigma : Desviación estándar de los residuos de referencia.
+    lam : Peso del residuo más reciente.
+    n_sigmas : Número de desviaciones estándar de los límites.
+
+    Retorna
+    -------
+    Una tabla con el residuo, el estadístico EWMA, el límite y la alarma de cada día.
+    """
+    limit = n_sigmas * sigma * np.sqrt(lam / (2 - lam))
+    return (
+        residuals.to_frame("residuo_um")
+        .assign(
+            ewma_um=lambda df: df["residuo_um"].ewm(alpha=lam, adjust=False).mean(),
+            limite_um=limit,
+            alarma=lambda df: df["ewma_um"].abs() > limit,
+        )
+    )
+```
+
+El método `ewm()` de <strong><font color='darkmagenta'>Pandas</font></strong> con `adjust=False` implementa exactamente la recursión de la ecuación (3.7). Calculemos la desviación estándar de referencia y la carta del periodo monitoreado:
+
+```{python}
+# Estimamos la desviación estándar de los residuos de validación.
+valid_residuals = pd.Series(champion.predict(X_valid), index=valid.index) - y_valid
+sigma_valid = valid_residuals.std()
+
+# Calculamos los residuos de los días monitoreados y su carta EWMA.
+monitored = days.loc["2018-04-01":]
+monitored_residuals = (
+    pd.Series(champion.predict(monitored[FEATURES]), index=monitored.index)
+    - monitored[TARGET]
+)
+chart = ewma_chart(monitored_residuals, sigma_valid)
+print(f"Desviación estándar de referencia: {sigma_valid:.1f} µm")
+print(f"Límite de control: ±{chart['limite_um'].iloc[0]:.1f} µm")
+print(f"Días en alarma: {chart.index[chart['alarma']].strftime('%Y-%m-%d').tolist()}")
+```
+
+La carta sale de sus límites algunos días a fines de julio. Fíjense en el signo de los residuos. Durante varios días consecutivos subestimamos el P80 del rebose. Para estudiar ese episodio podríamos revisar la granulometría de la alimentación y las fechas de muestreo. También conviene distinguir los períodos que estamos comparando. La carta comienza en abril y la comparación de las distribuciones de entrada considera los días de operación a partir de agosto.
+
+**Ejemplo 3.2 – Un pesómetro descalibrado:** Volvamos al pesómetro de la correa. Supongamos que a contar del 1 de septiembre de 2018 informa un 8% menos de la alimentación efectiva. Así, para una alimentación de 2400 t/h registraríamos 2208 t/h. Simulemos la descalibración modificando únicamente la lectura del pesómetro. Conservaremos los ensayos de P80 y las demás mediciones de la planta para poder comparar, día a día, las estimaciones que obtenemos en ambos casos.
+
+```{python}
+# Simulamos un pesómetro que mide 8% menos desde el 1 de septiembre de 2018.
+FAULT_START = "2018-09-01"
+faulty = monitored.copy()
+faulty.loc[FAULT_START:, "feed_tph"] = faulty.loc[FAULT_START:, "feed_tph"] * 0.92
+
+# Comparamos la alimentación media de septiembre con y sin la falla.
+september = slice("2018-09-01", "2018-09-30")
+feed_real = monitored.loc[september, "feed_tph"].mean()
+feed_faulty = faulty.loc[september, "feed_tph"].mean()
+print(f"Alimentación real en septiembre:   {feed_real:.0f} t/h")
+print(f"Alimentación medida con la falla: {feed_faulty:.0f} t/h")
+```
+
+La falla resta unas 190 t/h a la alimentación medida. Primero preguntemos a las métricas de deriva si la notan. Repitamos la distancia KS de la alimentación en la ventana de operación, con y sin la falla, junto al umbral calibrado:
+
+```{python}
+# Calculamos la distancia KS de la alimentación en operación, con y sin la falla.
+faulty_operation = faulty.loc["2018-08-01":]
+ks_real = stats.ks_2samp(train["feed_tph"], operation["feed_tph"]).statistic
+ks_faulty = stats.ks_2samp(train["feed_tph"], faulty_operation["feed_tph"]).statistic
+ks_threshold = drift_calibrated.loc["feed_tph", "umbral_ks"]
+print(f"KS sin falla: {ks_real:.2f}")
+print(f"KS con falla: {ks_faulty:.2f}")
+print(f"Umbral calibrado: {ks_threshold:.2f}")
+```
+
+La distancia KS disminuyó de 0.37 a 0.23. ¿Por qué? En el período de operación estábamos procesando, en promedio, unas 200 t/h más que durante el entrenamiento. Al descontar cerca de 190 t/h en septiembre acercamos parte de las lecturas a los valores con que ajustamos el modelo. En estas circunstancias la distribución de la alimentación medida se parece más a la de referencia después de descalibrar el pesómetro. Veamos qué ocurrió con los residuos.
+
+```{python}
+# Calculamos la carta EWMA con la alimentación defectuosa.
+faulty_residuals = (
+    pd.Series(champion.predict(faulty[FEATURES]), index=faulty.index)
+    - faulty[TARGET]
+)
+faulty_chart = ewma_chart(faulty_residuals, sigma_valid)
+first_alarm = faulty_chart.loc[FAULT_START:].query("alarma").index.min()
+bias_real = chart.loc[september, "residuo_um"].mean()
+bias_faulty = faulty_chart.loc[september, "residuo_um"].mean()
+print(f"Sesgo de septiembre sin falla: {bias_real:+.1f} µm")
+print(f"Sesgo de septiembre con falla: {bias_faulty:+.1f} µm")
+print(f"Primera alarma después de la falla: {first_alarm:%Y-%m-%d}")
+```
+
+En septiembre subestimamos el P80 en 18.4 µm en promedio. Ahora bien, aun con el pesómetro bien calibrado ya lo subestimábamos en unas 6.5 µm. Para cuantificar el efecto que introdujimos, restemos los residuos de un mismo día. Como mantenemos fijo el ensayo de laboratorio, éste se cancela en la resta.
+
+```{python}
+# Comparamos las estimaciones de los mismos días de septiembre.
+delta = faulty_chart.loc[september, "residuo_um"] - chart.loc[september, "residuo_um"]
+print(f"Cambio medio en el P80 estimado: {delta.mean():+.2f} µm")
+np.testing.assert_allclose(delta.mean(), bias_faulty - bias_real)
+```
+
+La primera alarma posterior a la intervención se produce el 13 de septiembre, doce días después de introducir la falla. Comparemos las dos cartas en la @fig-ewma-pesometro.
+
+```{python}
+#| label: fig-ewma-pesometro
+#| fig-cap: "Carta de control EWMA de los residuos del sensor virtual entre abril y octubre de 2018, con los datos reales (arriba) y con la falla sintética del pesómetro desde el 1 de septiembre (abajo). Las líneas grises segmentadas son los límites de control, los puntos rojos marcan los días en alarma y la línea vertical, el inicio de la falla. Con los datos reales sólo hay una breve excursión a fines de julio. Con la falla, el estadístico cruza el límite inferior doce días después y permanece fuera de él casi todo el resto de septiembre."
+# Graficamos las dos cartas EWMA, con los límites y las alarmas.
+fig, axes = plt.subplots(2, 1, figsize=(9, 5.6), sharex=True, sharey=True)
+panels = [(chart, "Datos reales"), (faulty_chart, "Con el pesómetro descalibrado")]
+for ax_i, (chart_i, title_i) in zip(axes, panels):
+    limit_i = chart_i["limite_um"].iloc[0]
+    alarms_i = chart_i.query("alarma")
+    ax_i.plot(chart_i.index, chart_i["ewma_um"], linewidth=2, label="EWMA del residuo")
+    ax_i.axhline(limit_i, color="gray", linestyle="--", linewidth=1.5)
+    ax_i.axhline(-limit_i, color="gray", linestyle="--", linewidth=1.5, label="Límites")
+    ax_i.scatter(
+        alarms_i.index,
+        alarms_i["ewma_um"],
+        color="firebrick",
+        s=30,
+        zorder=3,
+        label="Alarma",
+    )
+    ax_i.axvline(pd.Timestamp(FAULT_START), color="black", linewidth=1, alpha=0.4)
+    ax_i.set_title(title_i, loc="left", fontweight="bold")
+    ax_i.set_ylabel("EWMA [µm]")
+axes[1].legend(loc="lower left", ncol=3)
+plt.show()
+```
+
+En este ejercicio conocemos el origen de la diferencia porque nosotros mismos modificamos la alimentación. Si sólo dispusiésemos de la segunda carta, ¿cómo distinguiríamos una descalibración del pesómetro de un cambio en la granulometría del mineral? Podríamos contrastar el tonelaje acumulado con un balance de masa independiente y revisar los ensayos granulométricos del mismo período. Reajustar la red con las lecturas intervenidas dificultaría esta comparación. ◼︎
+
+### Registrar el monitoreo en MLflow
+
+<strong><font color='darkmagenta'>MLflow</font></strong> no trae detectores de deriva, pero es un buen lugar para guardar sus resultados: Cada revisión del monitoreo puede ser una corrida, vinculada al modelo que se vigila y al dataset de la ventana revisada, con sus métricas y un reporte. Así, la historia del monitoreo queda junto a la historia del entrenamiento. Existen librerías especializadas, como <strong><font color='darkmagenta'>Evidently</font></strong>, que generan estos reportes automáticamente. Aquí los construimos a mano para entender qué calculan.
+
+Preparemos primero el reporte, una tabla con las métricas de deriva calibradas, en la que destacamos las variables en alarma. Usamos el atributo `style` de <strong><font color='darkmagenta'>Pandas</font></strong>, que convierte la tabla en HTML con formato:
+
+```{python}
+# Definimos una función que destaca las filas con deriva.
+def highlight_drift(row):
+    """
+    Devuelve el estilo CSS de una fila según si la variable está en alarma.
+
+    Parámetros
+    ----------
+    row : Fila de la tabla de deriva.
+
+    Retorna
+    -------
+    Una lista con el estilo de cada celda de la fila.
+    """
+    style = "background-color: #F4C7C3; font-weight: bold" if row["deriva"] else ""
+    return [style] * len(row)
+```
+
+Unimos la tabla de deriva con la calibración y con los coeficientes del modelo, para que el reporte diga también si cada variable influye en la estimación:
+
+```{python}
+# Construimos la tabla del reporte de deriva.
+report = (
+    drift[["media_ref", "media_act", "ks", "psi", "wasserstein_sd"]]
+    .join(drift_calibrated[["umbral_ks", "deriva"]])
+    .assign(usada_por_el_modelo=coefficients.ne(0))
+)
+report_style = (
+    report.style
+    .apply(highlight_drift, axis=1)
+    .format(precision=2)
+    .set_caption("Deriva del periodo de operación respecto del entrenamiento")
+)
+report_style
+```
+
+Ahora registramos la revisión en una corrida. El dataset de la ventana se vincula con `log_input()`, como aprendimos en la clase anterior, ahora con el contexto `monitoring`. Las métricas se vinculan al modelo vigilado con el argumento `model_id`, y el reporte se guarda como un archivo HTML con `log_text()`:
+
+```{python}
+# Registramos la revisión del monitoreo en una corrida.
+operation_dataset = mlflow.data.from_pandas(
+    operation[FEATURES + [TARGET]].reset_index(),
+    name="p80-operacion-2018-08-a-2018-10",
+    targets=TARGET,
+)
+champion_model_id = candidates[1.325]["info"].model_id
+operation_residuals = chart.loc["2018-08-01":, "residuo_um"]
+with mlflow.start_run(run_name="monitoreo-2018-08-a-2018-10") as monitoring_run:
+    mlflow.set_tags(
+        {
+            "tipo": "monitoreo",
+            "modelo": f"{MODEL_NAME}@campeon",
+            "version": str(champion_version),
+        }
+    )
+    mlflow.log_input(operation_dataset, context="monitoring")
+    for feature_i in FEATURES:
+        mlflow.log_metric(
+            f"ks_{feature_i}",
+            drift.loc[feature_i, "ks"],
+            model_id=champion_model_id,
+        )
+    mlflow.log_metrics(
+        {
+            "rmse_operacion": float(np.sqrt((operation_residuals ** 2).mean())),
+            "sesgo_operacion": float(operation_residuals.mean()),
+            "variables_en_alarma": int(drift_calibrated["deriva"].sum()),
+            "dias_en_alarma_ewma": int(chart.loc["2018-08-01":, "alarma"].sum()),
+        }
+    )
+    mlflow.log_text(report_style.to_html(), "monitoreo/reporte_deriva.html")
+
+print(client.list_artifacts(monitoring_run.info.run_id, "monitoreo")[0].path)
+```
+
+Como cada revisión es una corrida, las revisiones se buscan con la sintaxis de la clase anterior. Por ejemplo, las revisiones de monitoreo con alguna variable en alarma:
+
+```{python}
+# Buscamos las revisiones de monitoreo con variables en alarma.
+alarm_runs = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string="tags.tipo = 'monitoreo' and metrics.variables_en_alarma > 0",
+)
+alarm_runs[
+    [
+        "tags.mlflow.runName",
+        "metrics.variables_en_alarma",
+        "metrics.rmse_operacion",
+        "metrics.dias_en_alarma_ewma",
+    ]
+]
+```
+
+La revisión registra variables en alarma, pero un RMSE de operación de unos 12 µm y ningún día con la carta EWMA fuera de sus límites. Ésa es la combinación que, según el diagnóstico de esta sección, no justifica reentrenar.
+
+### De la alarma a la decisión
+
+En la @tbl-decision-monitoreo resumimos algunas de las verificaciones que podríamos efectuar al revisar conjuntamente la distribución de las entradas y el error del sensor.
+
+| Deriva de entradas | Error del modelo | Posible explicación | Qué revisar |
+|---|---|---|---|
+| No | Estable | Operación similar a la de referencia | Mantener el seguimiento y verificar la disponibilidad de ensayos |
+| Sí | Estable | Cambio en el mineral tratado, como en agosto | Revisar qué características cambiaron y cómo se distribuyen los residuos por tipo de mineral |
+| No | Se degrada | Deriva de concepto o falla de instrumento dentro del rango normal, como el pesómetro del ejemplo (3.2) | Revisar instrumentos, muestreo y equipos antes de reentrenar |
+| Sí | Se degrada | Cambio de régimen o problemas de medición | Verificar instrumentos y ensayos. Si el cambio persiste, evaluar otro candidato según el ejemplo (3.1) |
+
+: Regla de decisión del monitoreo del sensor virtual. {#tbl-decision-monitoreo}
+
+Si decidimos volver a entrenar el sensor, tendremos que comparar al candidato con la persistencia y con la versión que estamos utilizando, sobre los mismos días. En la @fig-ciclo-de-vida volveríamos a la etapa de evaluación. La promoción del candidato quedaría sujeta al resultado de esa comparación.
+
+## Comentarios finales
+
+Volvamos a la pregunta que nos planteamos al comenzar. Al disminuir en un 8% la alimentación registrada por el pesómetro, la estimación del P80 disminuyó, en promedio, 11.95 µm en septiembre. Para calcular esta diferencia nos bastó consultar dos veces la misma versión del modelo, modificando una columna de la matriz de diseño.
+
+¿Qué información adicional nos entregó el laboratorio? Con los ensayos pudimos determinar que ya estábamos subestimando el P80 antes de intervenir los datos. Si dejásemos de muestrear el rebose una vez instalado el sensor virtual, perderíamos justamente la referencia que utilizamos para construir la carta de control.
+
+Con este ejemplo terminamos el módulo de <strong><font color='darkmagenta'>MLflow</font></strong> y el bloque de orquestación, despliegue y monitoreo. Si retomamos el proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>, podemos incorporar la validación de las lecturas con <strong><font color='darkmagenta'>Pydantic</font></strong> y programar las estimaciones con <strong><font color='darkmagenta'>Dagster</font></strong>. Al guardar cada estimación conviene incluir la fecha y la versión que efectivamente cargamos. El alias puede haber cambiado varias veces cuando recibamos el ensayo correspondiente.
+
+Antes de terminar, cerramos las conexiones con la base de datos, una del seguimiento y otra del registro, y borramos la carpeta de trabajo:
+
+```{python}
+# Cerramos las conexiones del seguimiento y del registro, y borramos la carpeta de trabajo.
+mlflow.tracking._tracking_service.utils._get_store().engine.dispose()
+mlflow.tracking._model_registry.utils._get_store().engine.dispose()
+shutil.rmtree(WORK_DIR, ignore_errors=True)
+print(f"Carpeta de trabajo borrada: {not WORK_DIR.exists()}")
+```

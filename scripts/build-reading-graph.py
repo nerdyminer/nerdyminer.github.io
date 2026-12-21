@@ -179,6 +179,10 @@ def write_graphml(nodes: list[dict], edges: list[dict]) -> None:
 
 
 def main() -> None:
+    # Quarto exige UTF-8 en la salida de los scripts de pre-render; en una consola de
+    # Windows, Python escribiría por defecto en cp1252 y los acentos romperían el render.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     catalog_items = json.loads((ROOT / "learning-content.json").read_text(encoding="utf-8"))["items"]
     catalog = {item["source"]: item for item in catalog_items}
     nodes, documents = build_nodes(catalog)

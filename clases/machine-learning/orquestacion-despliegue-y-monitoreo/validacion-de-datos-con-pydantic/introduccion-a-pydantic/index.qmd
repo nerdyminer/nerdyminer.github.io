@@ -1,0 +1,991 @@
+---
+title: "Una introducción a Pydantic"
+subtitle: "Validación de datos con anotaciones de tipo: Modelos, campos, errores legibles y un primer contrato para los datos del sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+resources:
+  - datasets/grinding_hourly.csv
+  - datasets/p80_lab_daily.csv
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que desde el laboratorio nos envían un ensayo de P80 de 0.265 mm y que en la tabla con que ajustamos el sensor virtual los tamaños están expresados en micrones. ¿Qué ocurriría si incorporásemos el valor 0.265 a esa tabla? Tanto 0.265 como 265 son números positivos. Para distinguirlos tendremos que indicar qué representa cada campo y qué valores esperamos recibir. En esta clase utilizaremos las anotaciones de tipo de Python para construir dos modelos de <strong><font color='darkmagenta'>Pydantic</font></strong>. Validaremos los ensayos del laboratorio y las lecturas horarias del circuito de molienda y estudiaremos qué información podemos recuperar cuando un registro incumple más de una de nuestras condiciones.
+:::
+
+::: {.class-keywords}
+[Validación de datos]{.class-keyword}
+[Anotaciones de tipo]{.class-keyword}
+[BaseModel]{.class-keyword}
+[Field]{.class-keyword}
+[ValidationError]{.class-keyword}
+[Coerción]{.class-keyword}
+[Modo estricto]{.class-keyword}
+[TypeAdapter]{.class-keyword}
+[JSON Schema]{.class-keyword}
+:::
+
+Recordemos lo que ocurrió en la [última clase de Dagster](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/orquestacion-de-flujos-con-dagster/registro-depuracion-y-pruebas-con-dagster/). Al concatenar los archivos del laboratorio nos quedamos con dos columnas para el P80. En una teníamos los ensayos informados en micrones y en la otra los que recibimos en milímetros. Para identificar el cambio comparamos los nombres y los tipos de las columnas con los que habíamos declarado en un archivo YAML.
+
+Modifiquemos un poco el ejercicio. ¿Y si nos hubiesen entregado el ensayo en milímetros conservando el encabezado `p80_um`? Podríamos haber recibido una tabla con exactamente las columnas que esperábamos y con todos sus valores numéricos. Nos convendría revisar, además, el contenido de cada registro.
+
+Para ello utilizaremos Pydantic. Ya tuvimos ocasión de trabajar con esta librería al definir la configuración de los assets de Dagster. También la encontramos en herramientas como <strong><font color='darkmagenta'>FastAPI</font></strong> y <strong><font color='darkmagenta'>MLflow</font></strong>, por ejemplo, al describir los datos que intercambiamos con un servicio.
+
+Comencemos por un ensayo de laboratorio. Luego utilizaremos el mismo procedimiento para revisar las señales horarias del historizador. En la segunda clase escribiremos validadores y estudiaremos las *dataclasses*. En la tercera incorporaremos estos modelos al proyecto del sensor virtual de P80 con Kedro y Dagster.
+
+::: {.callout-note}
+## Una guía de lectura
+
+Esta clase sigue de cerca la sección de primeros pasos y las páginas de conceptos de la [documentación oficial de <strong><font color='darkmagenta'>Pydantic</font></strong>](https://pydantic.dev/docs/validation/latest/get-started/), en la versión 2.14. Los ejemplos de la documentación son genéricos (usuarios, mascotas, productos); aquí los reemplazamos por los datos del circuito de molienda que ya conocemos.
+:::
+
+## El caso de estudio en una página
+
+Usaremos los mismos datos de todo el módulo de orquestación. El P80 es el tamaño bajo el cual pasa el 80% de la masa de un material particulado, y en el rebose de los hidrociclones indica cuán fino llega el mineral a la flotación. El laboratorio lo mide una vez al día, a las 18:00. Las señales del circuito llegan cada hora al historizador. La @fig-circuito-molienda-p80 muestra dónde se mide cada señal:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales del conjunto de datos. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"sag_water_m3h"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_tph"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_power_kw")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+El archivo <strong><font color="forestgreen">`grinding_hourly.csv`</font></strong> tiene las señales horarias del circuito entre enero de 2016 y octubre de 2018:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/grinding_hourly.csv" download="grinding_hourly.csv">Descargar grinding_hourly.csv</a>
+</div>
+
+El archivo <strong><font color="forestgreen">`p80_lab_daily.csv`</font></strong> tiene un ensayo de P80 por día, con su hora de registro:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/p80_lab_daily.csv" download="p80_lab_daily.csv">Descargar p80_lab_daily.csv</a>
+</div>
+
+Preparemos las herramientas de la clase. Además de nuestras librerías habituales, importamos de la librería estándar los módulos para medir tiempos, manejar fechas y anotar tipos, y de <strong><font color='darkmagenta'>Pydantic</font></strong> los objetos que iremos presentando:
+
+```{python}
+import json
+import time
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Annotated, Literal
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import pydantic
+import pydantic_core
+import seaborn as sns
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    TypeAdapter,
+    ValidationError,
+)
+```
+
+Fijamos el estilo de las figuras, como en el resto del sitio:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Y cargamos los dos archivos. Notemos que, a propósito, no le pedimos a <strong><font color='darkmagenta'>Pandas</font></strong> que interprete las fechas: Queremos ver qué hace <strong><font color='darkmagenta'>Pydantic</font></strong> con el texto tal como llega:
+
+```{python}
+# Leemos los ensayos y las señales horarias sin interpretar las fechas.
+lab = pd.read_csv("datasets/p80_lab_daily.csv")
+hourly = pd.read_csv("datasets/grinding_hourly.csv")
+
+print(f"Ensayos: {lab.shape[0]} filas y {lab.shape[1]} columnas")
+print(f"Lecturas horarias: {hourly.shape[0]} filas y {hourly.shape[1]} columnas")
+```
+
+## ¿Por qué validar datos?
+
+### Las anotaciones de tipo no se verifican
+
+Desde Python 3.5 podemos **anotar** el tipo de los argumentos de una función y de lo que retorna, y desde Python 3.6, también el de las variables. Una anotación es la parte `: float` de `p80_um: float`: Le dice a quien lee el código, y a herramientas como el editor o un verificador de tipos, qué clase de objeto se espera. Pero Python no la comprueba al ejecutar. Escribamos una función que convierte un P80 de micrones a milímetros, con sus anotaciones:
+
+```{python}
+def p80_to_mm(p80_um: float) -> float:
+    """
+    Convierte un P80 de micrones a milímetros.
+
+    Parámetros:
+        p80_um: P80 en micrones.
+
+    Retorna:
+        El P80 en milímetros.
+    """
+    return p80_um / 1000
+```
+
+Llamémosla con un número y con un texto:
+
+```{python}
+print(p80_to_mm(274.9))
+
+try:
+    print(p80_to_mm("274.9"))
+except TypeError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+El texto produjo un error, pero no porque Python haya revisado la anotación: Falló la división de un texto por un número. Si la función hubiera hecho algo que también funciona con textos, como concatenar o comparar, el valor equivocado habría seguido de largo. Lo mismo ocurre con las *dataclasses* de la librería estándar, que vimos en las clases de <strong><font color='darkmagenta'>Kedro</font></strong>. Definamos una para un ensayo:
+
+```{python}
+@dataclass
+class PlainAssay:
+    """Un ensayo de P80, sin validación."""
+
+    sample_time: datetime
+    p80_um: float
+```
+
+Y creemos un ensayo con valores que no respetan ninguna de las dos anotaciones:
+
+```{python}
+plain_assay = PlainAssay(sample_time="ayer en la tarde", p80_um="mucho")
+print(plain_assay)
+print(type(plain_assay.p80_um))
+```
+
+La *dataclass* aceptó todo. Sus anotaciones documentan, pero no protegen. Eso está bien dentro de un programa que controlamos de punta a punta. El problema aparece en el **borde**: El punto en que los datos entran desde algo que no controlamos, como un archivo del laboratorio, una consulta al historizador, un formulario o la petición a un servicio de predicción.
+
+### Validar en el borde
+
+Consideremos una de las funciones que construimos para calcular la energía específica de molienda. Si al leer la alimentación ya convertimos el texto que nos entregó el historizador a un número y comprobamos su unidad, podemos utilizar ese número en las funciones siguientes. A la instancia en que recibimos datos de otro sistema le llamaremos el **borde** de nuestro proyecto.
+
+Observemos que para efectuar la división nos queda por comprobar si el tonelaje es distinto de cero. Una alimentación nula durante una detención puede estar perfectamente bien registrada. En la @fig-borde-de-validacion identifiquemos qué antecedentes tenemos a la entrada de cada fuente y cuáles necesitaremos después para efectuar los cálculos.
+
+```{mermaid}
+%%| label: fig-borde-de-validacion
+%%| fig-cap: "Validación en el borde de un proyecto. Las fuentes externas entregan datos con una forma que no controlamos; los modelos de validación los revisan al entrar y separan los registros válidos, que siguen al proyecto con tipos garantizados, de los rechazados, que quedan con su error para revisarlos. Los colores indican la función de cada elemento: fuentes y rechazos en azul, el borde de validación en rojo, los pasos del proyecto en gris y el resultado en verde."
+flowchart TB
+    HIS[("Historizador")] --> VAL{{"Modelos de<br/>validación"}}
+    LAB[("Laboratorio")] --> VAL
+    CFG[("Configuración")] --> VAL
+    VAL -->|"válidos"| PRJ["Limpieza y<br/>variables"]
+    VAL -.->|"rechazados"| REJ[("Registros con<br/>su error")]
+    PRJ --> MOD["Modelo del<br/>sensor virtual"]
+    MOD --> OUT["Estimación<br/>del P80"]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class HIS,LAB,CFG,REJ data
+    class PRJ,MOD step
+    class VAL central
+    class OUT result
+```
+
+Validar en el borde tiene dos ventajas. La primera es que el error aparece donde se origina: “El ensayo del 12 de febrero de 2018 tiene un P80 de 25973 µm” es un mensaje accionable; “el RMSE del modelo subió” no lo es. La segunda es que el resto del código se simplifica, porque deja de defenderse de casos que ya no pueden ocurrir. Una función que recibe un ensayo validado no necesita preguntar si el P80 es un número.
+
+::: {.callout-note}
+## Validar versus interpretar
+
+En la comunidad de Python suele citarse un consejo de [King (2019)](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/): *parse, don't validate*. La idea es que la validación no debería limitarse a responder “sí” o “no”, sino **transformar** el dato crudo en un objeto con tipos garantizados. <strong><font color='darkmagenta'>Pydantic</font></strong> funciona exactamente así: Recibe un diccionario con textos y números, y entrega un objeto cuyos atributos ya son de los tipos anotados, o un error que explica por qué no pudo construirlo.
+:::
+
+## Instalación
+
+<strong><font color='darkmagenta'>Pydantic</font></strong> se instala como cualquier librería de Python:
+
+```bash
+pip install pydantic
+```
+
+O, con <strong><font color="dodgerblue">uv</font></strong>, el administrador de entornos que usamos en los proyectos de <strong><font color='darkmagenta'>Kedro</font></strong> y <strong><font color='darkmagenta'>Dagster</font></strong>:
+
+```bash
+uv add pydantic
+```
+
+Requiere Python 3.10 o superior. Si ya instalamos <strong><font color='darkmagenta'>Dagster</font></strong> o <strong><font color='darkmagenta'>Kedro</font></strong>, probablemente ya la tenemos, porque ambas la usan internamente. Revisemos qué versión tenemos:
+
+```{python}
+print(f"Pydantic: {pydantic.VERSION}")
+print(f"Núcleo de validación: {pydantic_core.__version__}")
+```
+
+La librería tiene dos partes. El paquete `pydantic` es lo que usamos: Las clases, los decoradores y los tipos. Por debajo, el trabajo pesado lo hace `pydantic-core`, un núcleo escrito en <strong><font color="firebrick">Rust</font></strong>, un lenguaje compilado mucho más rápido que Python. Por eso validar miles de registros toma milisegundos, como veremos al final de la clase.
+
+## Un primer modelo
+
+### Declarar un modelo
+
+La pieza central de <strong><font color='darkmagenta'>Pydantic</font></strong> es el **modelo**: Una clase que hereda de `BaseModel` y declara sus **campos** como atributos anotados. Cada campo tiene un nombre y un tipo; si además tiene un valor por defecto, es opcional, y si no lo tiene, es obligatorio. Declaremos el modelo de un ensayo de laboratorio:
+
+```{python}
+class LabAssay(BaseModel):
+    """Un ensayo diario de P80 del rebose de los hidrociclones."""
+
+    sample_time: datetime
+    p80_um: float
+```
+
+Se ve casi igual que la *dataclass* anterior, y es a propósito: La sintaxis es la de las anotaciones de tipo de siempre. La diferencia está en lo que ocurre al crear un objeto. Creemos un ensayo con los valores tal como vienen en el archivo, es decir, como textos:
+
+```{python}
+assay = LabAssay(sample_time="2016-01-01 18:00", p80_um="274.9")
+print(assay)
+print(type(assay.sample_time).__name__, type(assay.p80_um).__name__)
+```
+
+<strong><font color='darkmagenta'>Pydantic</font></strong> no se limitó a guardar los textos: Los **convirtió** a los tipos anotados. La fecha es ahora un objeto `datetime` y el P80 es un `float`. Esta conversión se llama **coerción**, y es el comportamiento por defecto: Si un valor puede interpretarse sin ambigüedad como el tipo pedido, se convierte. Ahora intentemos lo mismo que hicimos con la *dataclass*:
+
+```{python}
+try:
+    LabAssay(sample_time="ayer en la tarde", p80_um="mucho")
+except ValidationError as error:
+    print(f"{type(error).__name__}: {error}")
+```
+
+Esta vez el objeto no se creó. <strong><font color='darkmagenta'>Pydantic</font></strong> levantó un `ValidationError` que lista **todos** los problemas, no sólo el primero: La fecha no tiene formato de fecha y el P80 no es un número. Volveremos a la anatomía de este error en la sección siguiente.
+
+### Validar diccionarios y textos JSON
+
+En la práctica casi nunca escribimos los argumentos a mano. Los datos llegan como diccionarios (una fila de una tabla, la respuesta de una API) o como texto JSON (un archivo, el cuerpo de una petición web). Para cada caso hay un método de clase. `model_validate()` recibe un diccionario:
+
+```{python}
+# Tomamos la primera fila de los ensayos como diccionario.
+first_row = lab.iloc[0].to_dict()
+print(first_row)
+
+LabAssay.model_validate(first_row)
+```
+
+Y `model_validate_json()` recibe un texto JSON, sin necesidad de convertirlo antes con el módulo `json`:
+
+```{python}
+LabAssay.model_validate_json('{"sample_time": "2016-01-02T18:00:00", "p80_um": 270.2}')
+```
+
+La diferencia no es sólo de comodidad. `model_validate_json()` interpreta el texto directamente en el núcleo de <strong><font color="firebrick">Rust</font></strong>, sin pasar por un diccionario intermedio de Python, y por eso es más rápido cuando los datos ya vienen como JSON.
+
+### Del modelo de vuelta a los datos
+
+La operación inversa se llama **serialización**. `model_dump()` convierte el modelo en un diccionario de Python, con los objetos tal como son:
+
+```{python}
+assay.model_dump()
+```
+
+Con `mode="json"`, el diccionario contiene sólo tipos que JSON puede representar, así que la fecha pasa a texto en formato ISO 8601:
+
+```{python}
+assay.model_dump(mode="json")
+```
+
+Y `model_dump_json()` produce directamente el texto JSON, listo para escribirse en un archivo o enviarse por la red:
+
+```{python}
+assay.model_dump_json()
+```
+
+El ciclo completo, de los datos crudos al modelo y del modelo a JSON, es la base de todo lo que haremos. Un ensayo que entra como texto ambiguo sale como un objeto con tipos garantizados, y puede volver a escribirse en un formato estándar que cualquier otro sistema entiende.
+
+## Los errores de validación
+
+### Anatomía de un `ValidationError`
+
+Cuando un dato no cumple el modelo, <strong><font color='darkmagenta'>Pydantic</font></strong> levanta una excepción de tipo `ValidationError`. Hasta ahora la imprimimos como texto, que es lo que vería quien lee un registro de errores. Pero la excepción también trae la misma información de forma estructurada, para que el código pueda decidir qué hacer con cada problema. Provoquemos un error con dos campos malos y guardemos la excepción:
+
+```{python}
+try:
+    LabAssay(sample_time="12-02-2018 18:00", p80_um="273,4")
+except ValidationError as error:
+    assay_error = error
+
+print(f"Modelo: {assay_error.title}")
+print(f"Cantidad de errores: {assay_error.error_count()}")
+```
+
+El atributo `title` dice qué modelo falló y el método `error_count()` cuántos problemas encontró. El método `errors()` entrega la lista de problemas, uno por diccionario. Como todos tienen las mismas claves, lo más cómodo es mirarlos como una tabla:
+
+```{python}
+pd.DataFrame(assay_error.errors(include_url=False))
+```
+
+Cada error tiene cinco piezas:
+
+- **`type`:** Un código estable que identifica la clase de problema, como `datetime_from_date_parsing` o `float_parsing`. Es lo que conviene usar en el código para clasificar errores, porque no cambia entre versiones ni idiomas.
+- **`loc`:** La ubicación del problema, como una tupla. Para un modelo plano es sólo el nombre del campo, pero en datos anidados es la ruta completa, como `(733, "p80_um")` para el campo `p80_um` del ensayo 733 de una lista.
+- **`msg`:** Un mensaje legible, en inglés, pensado para personas.
+- **`input`:** El valor que se recibió. Es la pieza más útil al depurar, porque muestra exactamente qué llegó.
+- **`ctx`:** Un contexto opcional con detalles de la regla, como el límite que se violó. En este ejemplo, la fecha trae en `ctx` el motivo exacto por el que no pudo interpretarse, y el P80 no trae contexto, por eso su celda muestra `NaN`.
+
+Pedimos `include_url=False` sólo para que la tabla quepa en la página. Por defecto, cada error trae también un enlace a la página de la documentación que explica ese `type`.
+
+Los dos errores de este ejemplo son clásicos de los archivos que se editan a mano en una planilla. La fecha viene en formato día-mes-año, y <strong><font color='darkmagenta'>Pydantic</font></strong> sólo interpreta fechas en el formato ISO 8601 (año-mes-día), justamente porque `12-02-2018` puede ser el 12 de febrero o el 2 de diciembre según quién la escribió. El P80 usa coma decimal, y `"273,4"` no es un número para Python. En ambos casos, <strong><font color='darkmagenta'>Pydantic</font></strong> prefiere fallar antes que adivinar.
+
+### Todos los errores, no sólo el primero
+
+Revisemos las ubicaciones que obtuvimos al recorrer `error.errors()`. Para una misma fila podemos informar al laboratorio que tenemos dificultades tanto con la hora de muestreo como con el tamaño informado. Conviene distinguir el número de errores del número de registros rechazados. Tampoco debiéramos suponer que se alcanzaron a efectuar todas las comprobaciones posibles. Si no pudimos interpretar el tamaño como un número, por ejemplo, difícilmente podremos compararlo con un límite superior. Volveremos sobre este punto al revisar las señales de molienda.
+
+## Campos y restricciones
+
+### Restricciones con `Field()`
+
+Un tipo dice qué clase de valor se espera, pero no cuál es razonable. Un P80 de $-3$ µm o de 25973 µm es un `float` perfectamente válido. Para expresar rangos usamos la función `Field()`, que agrega **restricciones** al campo. Las más comunes para números son:
+
+- **`gt` y `ge`:** Mayor que (*greater than*) y mayor o igual que (*greater or equal*).
+- **`lt` y `le`:** Menor que (*less than*) y menor o igual que (*less or equal*).
+- **`multiple_of`:** Múltiplo de un valor.
+
+Para textos existen `min_length`, `max_length` y `pattern`, una expresión regular que el texto debe cumplir. Hay una forma recomendada de escribir estas restricciones: Con `Annotated`, del módulo `typing` de la librería estándar, que permite agregar información a un tipo sin cambiarlo. `Annotated[float, Field(gt=0, le=1000)]` se lee “un `float` que además cumple estas restricciones”. La gran ventaja es que el tipo anotado se puede guardar en una variable y reutilizar en varios modelos:
+
+```{python}
+# Un P80 físicamente razonable para el rebose de los hidrociclones, en micrones.
+P80Microns = Annotated[
+    float,
+    Field(
+        gt=0,
+        le=1000,
+        description="P80 del rebose de los hidrociclones, en micrones.",
+    ),
+]
+```
+
+¿Por qué 1000 µm? El rebose de los hidrociclones de este circuito trabaja entre 150 y 350 µm. Un límite superior de 1000 µm no pretende detectar un P80 alto, que puede ser real y es justamente lo que el sensor virtual debe estimar: Pretende detectar valores que **no pueden** venir del rebose, como un error de digitación o un cambio de unidad. Es un **límite físico**, no un límite de proceso. Volveremos a esta distinción en el ejemplo final.
+
+Usemos el tipo en una nueva versión del modelo:
+
+```{python}
+class LabAssay(BaseModel):
+    """Un ensayo diario de P80 del rebose de los hidrociclones."""
+
+    sample_time: datetime
+    p80_um: P80Microns
+```
+
+Y probemos con algunos valores conflictivos que aparecen en archivos reales:
+
+```{python}
+candidate_values = [274.9, "274.9", -3, 25973.4, "abc", None, True]
+
+for value_i in candidate_values:
+    try:
+        assay_i = LabAssay(sample_time="2016-01-01 18:00", p80_um=value_i)
+        print(f"{value_i!r:>10} -> válido: {assay_i.p80_um}")
+    except ValidationError as error:
+        error_i = error.errors()[0]
+        print(f"{value_i!r:>10} -> {error_i['type']}: {error_i['msg']}")
+```
+
+Los primeros cinco casos se comportan como esperaríamos. El último es una sorpresa: `True` se aceptó como un P80 de 1.0 µm, que es mayor que cero y menor que 1000. En Python, los Booleanos son un caso particular de los enteros (`True == 1`), y el modo por defecto de <strong><font color='darkmagenta'>Pydantic</font></strong> lo respeta. Es improbable que un archivo de laboratorio traiga un `True` en la columna del P80, pero el caso muestra que la coerción tiene reglas propias, y que conviene conocerlas. Veremos cómo apretarlas en la sección sobre el modo estricto.
+
+### El caso del `NaN`
+
+En un DataFrame de <strong><font color='darkmagenta'>Pandas</font></strong>, un dato ausente es un `NaN`, que técnicamente es un `float`. ¿Qué hace <strong><font color='darkmagenta'>Pydantic</font></strong> con él? Probemos con un modelo sin restricciones y con el nuestro:
+
+```{python}
+class UnconstrainedAssay(BaseModel):
+    """Un ensayo de P80 sin restricciones sobre el valor."""
+
+    sample_time: datetime
+    p80_um: float
+
+
+print(UnconstrainedAssay(sample_time="2016-01-01 18:00", p80_um=float("nan")))
+
+try:
+    LabAssay(sample_time="2016-01-01 18:00", p80_um=float("nan"))
+except ValidationError as error:
+    print(error.errors(include_url=False)[0])
+```
+
+Sin restricciones, el `NaN` pasa sin problemas, porque es un `float`. Con restricciones, falla, pero con un mensaje engañoso: “Input should be less than or equal to 1000”. La razón es que cualquier comparación con `NaN` es falsa, así que `NaN <= 1000` es falso y la regla `le` lo rechaza. El error es correcto, pero el diagnóstico no: No hay un P80 demasiado alto, hay un ensayo que no existe.
+
+La solución tiene dos partes. La primera es declarar explícitamente si el campo admite ausencias. Si un ensayo siempre debe tener P80, podemos rechazar los `NaN` con un mensaje claro usando `allow_inf_nan=False`. Si el campo puede faltar, lo anotamos como `float | None` y le damos `None` como valor por defecto. La segunda parte es convertir los `NaN` de <strong><font color='darkmagenta'>Pandas</font></strong> en `None` **antes** de validar, porque para <strong><font color='darkmagenta'>Pydantic</font></strong> sólo `None` significa “ausente”. Veamos la primera opción:
+
+```{python}
+StrictP80Microns = Annotated[
+    float,
+    Field(gt=0, le=1000, allow_inf_nan=False),
+]
+
+
+class CompleteAssay(BaseModel):
+    """Un ensayo que siempre debe tener P80."""
+
+    sample_time: datetime
+    p80_um: StrictP80Microns
+
+
+try:
+    CompleteAssay(sample_time="2016-01-01 18:00", p80_um=float("nan"))
+except ValidationError as error:
+    print(error.errors(include_url=False)[0])
+```
+
+Ahora el error dice lo que pasa: “Input should be a finite number”. Usaremos la segunda opción, con `None`, en el ejemplo final, donde varias señales del historizador tienen ausencias legítimas.
+
+### Campos opcionales y valores por defecto
+
+Un campo sin valor por defecto es **obligatorio**: Si no viene, el resultado es un error de tipo `missing`. Un campo con valor por defecto es **opcional**. Son dos cosas distintas que suelen confundirse con el tipo:
+
+- **`p80_um: float | None`:** El campo es obligatorio, pero puede valer `None`. Quien envía los datos debe mencionarlo, aunque sea para decir que no hay valor.
+- **`p80_um: float = 0.0`:** El campo es opcional, y si no viene vale cero. Para un P80 sería un mal defecto: Un ensayo ausente no es un P80 de cero.
+- **`p80_um: float | None = None`:** El campo es opcional, y si no viene vale `None`. Es la forma habitual de un dato que puede faltar.
+
+Para un valor por defecto que se construye al crear cada objeto, como una lista vacía o la hora actual, se usa `Field(default_factory=...)`. Lo usaremos en la clase siguiente.
+
+### Valores permitidos con `Literal`
+
+Cuando un campo sólo puede tomar algunos valores fijos, el tipo `Literal` de la librería estándar los enumera. Por ejemplo, el punto de muestreo del laboratorio:
+
+```{python}
+class SampledAssay(BaseModel):
+    """Un ensayo de P80 con su punto de muestreo."""
+
+    sample_time: datetime
+    p80_um: P80Microns
+    sample_point: Literal["cyclone_overflow", "flotation_feed"]
+
+
+try:
+    SampledAssay(
+        sample_time="2016-01-01 18:00",
+        p80_um=274.9,
+        sample_point="Cyclone overflow",
+    )
+except ValidationError as error:
+    print(error.errors(include_url=False)[0])
+```
+
+El error es de tipo `literal_error` e incluye en `ctx` la lista de valores esperados. Notemos que la comparación distingue mayúsculas y espacios: `"Cyclone overflow"` no es `"cyclone_overflow"`.
+
+### Alias para los nombres de columna
+
+Los archivos rara vez usan los nombres que queremos en el código. El laboratorio puede enviar una columna `"Fecha muestra"` y otra `"P80 [µm]"`, que no son identificadores válidos de Python. El parámetro `validation_alias` de `Field()` le dice a <strong><font color='darkmagenta'>Pydantic</font></strong> qué nombre buscar en los datos de entrada, mientras el atributo conserva su nombre de siempre:
+
+```{python}
+class LabSheetAssay(BaseModel):
+    """Un ensayo de P80, leído de la planilla del laboratorio."""
+
+    sample_time: datetime = Field(validation_alias="Fecha muestra")
+    p80_um: P80Microns = Field(validation_alias="P80 [µm]")
+
+
+lab_sheet_row = {"Fecha muestra": "2016-01-01 18:00", "P80 [µm]": "274.9"}
+lab_sheet_assay = LabSheetAssay.model_validate(lab_sheet_row)
+
+print(lab_sheet_assay)
+print(lab_sheet_assay.model_dump())
+```
+
+El alias sólo afecta la lectura: Al serializar, el diccionario usa los nombres del código. Así, el modelo hace también de traductor entre el vocabulario de quien envía los datos y el del proyecto. Si el laboratorio cambia el nombre de una columna, el cambio queda en un solo lugar.
+
+## Modo laxo y modo estricto
+
+Hasta ahora hemos dejado que <strong><font color='darkmagenta'>Pydantic</font></strong> convierta textos en números y fechas. Ese comportamiento se llama **modo laxo** (*lax mode*), y es el que conviene en el borde, donde los datos suelen venir como texto. Pero tiene reglas que vale la pena conocer. Probemos algunas conversiones a `int` y a `bool` con un modelo mínimo:
+
+```{python}
+class RunningFlag(BaseModel):
+    """Un indicador de operación y una cantidad de ciclones activos."""
+
+    running: bool = True
+    active_cyclones: int = 0
+
+
+coercion_cases = [
+    {"active_cyclones": "12"},
+    {"active_cyclones": 12.0},
+    {"active_cyclones": 12.5},
+    {"running": "yes"},
+    {"running": "on"},
+    {"running": "si"},
+    {"running": 2},
+]
+
+for case_i in coercion_cases:
+    try:
+        flag_i = RunningFlag(**case_i)
+        print(f"{case_i} -> {flag_i}")
+    except ValidationError as error:
+        print(f"{case_i} -> {error.errors()[0]['type']}")
+```
+
+Las reglas son conservadoras. Un texto que representa un entero se convierte, y un `float` sin decimales también, pero `12.5` no se trunca a 12: Perder información es un error (`int_from_float`). Para los Booleanos se aceptan algunas palabras en inglés (`"yes"`, `"on"`, `"true"`) y los números 0 y 1, pero no `"si"` ni `2`.
+
+En el **modo estricto** no hay conversiones: Cada valor debe llegar ya con el tipo anotado. Puede activarse en una llamada, con `strict=True`, en un campo o en el modelo completo. Validemos los mismos ensayos en ambos modos:
+
+```{python}
+strict_cases = [
+    {"sample_time": datetime(2016, 1, 1, 18), "p80_um": 274.9},
+    {"sample_time": datetime(2016, 1, 1, 18), "p80_um": 274},
+    {"sample_time": datetime(2016, 1, 1, 18), "p80_um": "274.9"},
+    {"sample_time": "2016-01-01 18:00", "p80_um": 274.9},
+]
+
+for case_i in strict_cases:
+    try:
+        LabAssay.model_validate(case_i, strict=True)
+        print(f"{case_i} -> válido")
+    except ValidationError as error:
+        types_i = [error_j["type"] for error_j in error.errors()]
+        print(f"{case_i} -> {types_i}")
+```
+
+En modo estricto, el texto `"274.9"` y la fecha escrita como texto se rechazan. El entero 274 sí se acepta como `float`, porque convertir un entero en decimal no pierde información. Hay una excepción más, que tiene sentido: Al validar JSON en modo estricto, las fechas escritas como texto se aceptan, porque JSON no tiene un tipo propio para fechas y no hay otra forma de enviarlas:
+
+```{python}
+LabAssay.model_validate_json(
+    '{"sample_time": "2016-01-01T18:00:00", "p80_um": 274.9}',
+    strict=True,
+)
+```
+
+¿Cuándo usar cada modo? Una regla práctica: **Laxo en el borde, estricto adentro**. Cuando leemos un CSV o una planilla, todo llega como texto y la coerción es justamente lo que queremos. Cuando un paso interno del proyecto le entrega datos a otro, ya deberían tener el tipo correcto, y si no lo tienen es un error de programación que conviene descubrir de inmediato.
+
+## La configuración del modelo
+
+Además de los campos, cada modelo tiene una **configuración** que controla su comportamiento general. Se declara con el atributo de clase `model_config` y un diccionario de tipo `ConfigDict`. Veamos las opciones que más usaremos.
+
+### Columnas inesperadas
+
+Por defecto, <strong><font color='darkmagenta'>Pydantic</font></strong> **ignora** los campos que no están declarados en el modelo. Es cómodo, pero peligroso: Recordemos el caso de la clase anterior, en que el laboratorio empezó a enviar una columna `p80_mm` en lugar de `p80_um`. Con la opción `extra="forbid"`, un campo inesperado es un error:
+
+```{python}
+class ContractAssay(BaseModel):
+    """Un ensayo de P80 que no admite columnas inesperadas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sample_time: datetime
+    p80_um: P80Microns
+
+
+try:
+    ContractAssay(sample_time="2018-07-01 18:00", p80_mm=0.27)
+except ValidationError as error:
+    print(pd.DataFrame(error.errors(include_url=False)))
+```
+
+El error dice exactamente lo que pasó: Falta `p80_um` y sobra `p80_mm`. Es el mismo diagnóstico que construimos a mano con el contrato YAML, ahora en tres líneas. La tercera opción, `extra="allow"`, guarda los campos inesperados en el objeto sin validarlos. Sirve para explorar, pero rara vez en un borde de producción.
+
+### Objetos inmutables y asignaciones validadas
+
+Un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong> valida al crearse, pero por defecto no revisa lo que asignamos después. Si escribimos `assay.p80_um = -5`, el objeto queda con un valor que nunca habría pasado la validación. Hay dos formas de evitarlo:
+
+- **`frozen=True`** impide reasignar los campos del modelo. Para el ensayo de este ejemplo nos interesa conservar los valores que recibimos. Ojo que, si uno de los campos fuese una lista, aún podríamos modificar sus elementos.
+- **`validate_assignment=True`:** Las asignaciones se permiten, pero pasan por la misma validación que la creación.
+
+Probemos ambas:
+
+```{python}
+class FrozenAssay(BaseModel):
+    """Un ensayo de P80 inmutable."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sample_time: datetime
+    p80_um: P80Microns
+
+
+class EditableAssay(BaseModel):
+    """Un ensayo de P80 cuyas correcciones se validan."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    sample_time: datetime
+    p80_um: P80Microns
+
+
+frozen_assay = FrozenAssay(sample_time="2016-01-01 18:00", p80_um=274.9)
+editable_assay = EditableAssay(sample_time="2016-01-01 18:00", p80_um=274.9)
+
+for assay_i in [frozen_assay, editable_assay]:
+    try:
+        assay_i.p80_um = -5
+    except ValidationError as error:
+        error_i = error.errors()[0]
+        print(f"{type(assay_i).__name__}: {error_i['type']}, {error_i['msg']}")
+```
+
+Para el primer ensayo obtuvimos un error de tipo `frozen_instance` y para el segundo uno de tipo `greater_than`. Supongamos que el laboratorio rectifica el P80 de 274.9 a 247.9 µm. ¿Cómo guardaríamos la corrección sin perder el valor original? El método `model_copy(update=...)` permite sustituir campos en una copia y supone que ya revisamos los valores que le entregamos. Comprobémoslo con un valor que sabemos que incumple la restricción.
+
+```{python}
+# Observamos qué ocurre al incorporar a la copia un valor que todavía no hemos validado.
+unchecked = frozen_assay.model_copy(update={"p80_um": -5})
+print(f"P80 de la copia sin validar: {unchecked.p80_um} µm")
+
+# Volvemos a validar los campos de la copia como datos de entrada.
+try:
+    FrozenAssay.model_validate(unchecked.model_dump())
+except ValidationError as error:
+    if [item["type"] for item in error.errors()] != ["greater_than"]:
+        raise
+    print(f"{type(error).__name__}: {error}")
+else:
+    raise AssertionError("Aceptamos un P80 negativo.")
+
+# Construimos un nuevo ensayo con el valor rectificado por el laboratorio.
+corrected = FrozenAssay.model_validate({**frozen_assay.model_dump(), "p80_um": 247.9})
+print(f"Original: {frozen_assay.p80_um} µm. Rectificado: {corrected.p80_um} µm.")
+```
+
+¿Por qué le entregamos a `model_validate()` el diccionario que retorna `model_dump()`? Al recibir una instancia de la misma clase, con la configuración por defecto, Pydantic puede devolverla sin volver a revisar sus campos. Al entregarle el diccionario repetimos la validación que hicimos al construir el primer ensayo.
+
+Otras opciones útiles de `ConfigDict` son `str_strip_whitespace=True`, que elimina los espacios al comienzo y al final de los textos, y `strict=True`, que activa el modo estricto para todo el modelo.
+
+## Modelos anidados y colecciones
+
+### Un modelo dentro de otro
+
+Un campo puede tener como tipo otro modelo. Así se describen datos con estructura, como el envío diario del laboratorio: Un encabezado con quién envía y cuándo, y una lista de ensayos. Declaremos el lote completo, reutilizando el modelo `ContractAssay`:
+
+```{python}
+class LabBatch(BaseModel):
+    """Un envío del laboratorio, con su encabezado y sus ensayos."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    laboratory: Literal["planta", "externo"]
+    sent_at: datetime
+    assays: list[ContractAssay] = Field(min_length=1)
+```
+
+El tipo `list[ContractAssay]` dice que el campo es una lista y que cada elemento debe cumplir el modelo del ensayo. La restricción `min_length=1` impide un envío vacío. Validemos un lote en JSON con un ensayo malo en la segunda posición:
+
+```{python}
+batch_json = """
+{
+    "laboratory": "planta",
+    "sent_at": "2018-02-14T08:00:00",
+    "assays": [
+        {"sample_time": "2018-02-11T18:00:00", "p80_um": 268.1},
+        {"sample_time": "2018-02-12T18:00:00", "p80_um": 25973.4},
+        {"sample_time": "2018-02-13T18:00:00", "p80_um": 259.7}
+    ]
+}
+"""
+
+try:
+    LabBatch.model_validate_json(batch_json)
+except ValidationError as error:
+    print(pd.DataFrame(error.errors(include_url=False)))
+```
+
+Aquí se aprecia el valor de `loc`: La ruta `('assays', 1, 'p80_um')` dice que el problema está en el campo `p80_um` del segundo ensayo de la lista (los índices parten de cero). En un envío con cientos de ensayos, esa ruta es la diferencia entre encontrar el error en segundos o revisar el archivo a mano. Es el error de digitación del 12 de febrero de 2018, el mismo que encontramos en las clases de <strong><font color='darkmagenta'>Dagster</font></strong>: Alguien escribió 25973.4 en lugar de, probablemente, 259.734.
+
+Notemos también lo que el modelo **no** revisa: Nada impide que un ensayo tenga una fecha posterior al envío, porque esa regla compara dos campos y cada restricción de `Field()` mira uno solo. Las reglas entre campos son tema de la próxima clase.
+
+### Validar una tabla completa con `TypeAdapter`
+
+Un modelo valida un objeto a la vez. Para validar una colección sin crear un modelo que la envuelva, como hicimos con `LabBatch`, existe `TypeAdapter`: Recibe **cualquier tipo**, no sólo un modelo, y le da los métodos de validación y serialización. Creemos un adaptador para una lista de ensayos y validemos todo el archivo del laboratorio de una vez:
+
+```{python}
+# Creamos el adaptador una sola vez y lo reutilizamos.
+assay_list_adapter = TypeAdapter(list[LabAssay])
+
+lab_records = lab.to_dict(orient="records")
+
+try:
+    assay_list_adapter.validate_python(lab_records)
+except ValidationError as error:
+    print(pd.DataFrame(error.errors(include_url=False)))
+```
+
+De los 954 ensayos, sólo uno no cumple el modelo, y `loc` vuelve a decirnos dónde: La fila 733. Construir un `TypeAdapter` tiene un costo, porque <strong><font color='darkmagenta'>Pydantic</font></strong> arma un validador compilado para el tipo. Por eso conviene crearlo una vez, fuera de cualquier bucle, y reutilizarlo.
+
+¿Cuánto cuesta validar? Comparemos el adaptador con un bucle que valida fila por fila, sobre los ensayos que sí cumplen el modelo:
+
+```{python}
+valid_lab_records = [
+    record_i for record_i in lab_records if record_i["p80_um"] <= 1000
+]
+
+start = time.perf_counter()
+loop_assays = [
+    LabAssay.model_validate(record_i) for record_i in valid_lab_records
+]
+loop_ms = 1000 * (time.perf_counter() - start)
+
+start = time.perf_counter()
+adapter_assays = assay_list_adapter.validate_python(valid_lab_records)
+adapter_ms = 1000 * (time.perf_counter() - start)
+
+print(f"Ensayos validados: {len(adapter_assays)}")
+print(f"Fila por fila: {loop_ms:.2f} ms")
+print(f"Con TypeAdapter: {adapter_ms:.2f} ms")
+```
+
+Ambas formas validan los 953 ensayos en menos de un milisegundo en este computador, y el adaptador lo hace más rápido porque recorre la lista dentro del núcleo de <strong><font color='darkmagenta'>Pydantic</font></strong>, sin volver a Python en cada fila. Los tiempos exactos dependen del computador, pero el orden de magnitud deja claro que validar no es el cuello de botella de un proyecto: Leer el archivo o entrenar el modelo cuesta mucho más.
+
+Hay una diferencia de comportamiento que importa más que la velocidad. El adaptador trata la lista como **un solo dato**: Si una fila falla, falla todo, y no obtenemos los ensayos válidos. El bucle, en cambio, permite separar las filas buenas de las malas, que es lo que haremos en el ejemplo final. En la clase siguiente veremos cómo pedirle al adaptador que omita los elementos inválidos en lugar de fallar.
+
+## El esquema JSON como contrato
+
+Un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong> no sólo valida: También se puede describir a sí mismo en **JSON Schema**, un estándar abierto para describir la forma de un documento JSON. Muchas herramientas lo entienden, desde editores de texto hasta generadores de formularios y de documentación de APIs. Pidámosle el esquema al modelo del lote:
+
+```{python}
+print(json.dumps(LabBatch.model_json_schema(), indent=2, ensure_ascii=False))
+```
+
+El esquema contiene todo lo que declaramos: Los campos obligatorios, los tipos, el formato de las fechas, los valores permitidos del laboratorio, los límites del P80 con su descripción y la prohibición de campos adicionales (`"additionalProperties": false`). El modelo del ensayo aparece una sola vez, en la sección `$defs`, y el lote lo referencia.
+
+Esto cierra el círculo con el contrato YAML de la clase anterior. Allá escribimos el contrato a mano y, aparte, el código que lo verificaba; podían desalinearse. Aquí el contrato **se deriva del código que valida**, así que no pueden contradecirse. El esquema se puede enviar al laboratorio como especificación de lo que esperamos recibir, y cuando construyamos un servicio de predicción con <strong><font color='darkmagenta'>FastAPI</font></strong>, éste lo publicará automáticamente como documentación.
+
+## Las lecturas horarias del historizador
+
+**Ejemplo 1.1 – Las lecturas horarias del historizador:** Consideremos las 24369 horas de operación y detención que tenemos registradas para el circuito de molienda. A diferencia del ensayo, en que nos interesaban la hora de muestreo y el P80, aquí tenemos nueve señales por hora. En algunas horas carecemos de antecedentes de dureza del mineral y en otras tenemos varias lecturas simultáneamente fuera de los intervalos que nos interesan. ¿Cuántas horas perderíamos si descartásemos la fila completa cada vez que una de las señales incumple su restricción?
+
+Partimos por declarar los rangos. Para cada señal fijamos un **límite físico**: Un rango fuera del cual el valor no puede ser real, aunque sea raro. La alimentación no puede ser negativa ni superar con holgura la capacidad de la correa; el porcentaje de sólidos está entre 0 y 100; la presión de los hidrociclones no supera unos pocos bares. Para la dureza del mineral, que viene del modelo de bloques, usamos rangos razonables del índice de trabajo de Bond (entre 5 y 30 kWh/t) y del parámetro $A \times b$ de la prueba de impacto (entre 10 y 200), y la declaramos opcional, porque el modelo de bloques no siempre tiene un valor para el mineral que se está procesando. Escribamos una función que construye el tipo de cada señal, para no repetir el patrón nueve veces:
+
+```{python}
+def bounded(lower, upper):
+    """
+    Construye el tipo de una señal con límites físicos.
+
+    Parámetros:
+        lower: Límite inferior, incluido.
+        upper: Límite superior, incluido.
+
+    Retorna:
+        Un tipo anotado de float con ambos límites.
+    """
+    return Annotated[float, Field(ge=lower, le=upper)]
+```
+
+Y declaremos el modelo de una lectura horaria:
+
+```{python}
+class HourlyReading(BaseModel):
+    """Una lectura horaria de las señales del circuito de molienda."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp: datetime
+    feed_tph: bounded(0, 3500)
+    sag_power_kw: bounded(0, 12000)
+    ball_mill_power_kw: bounded(0, 12000)
+    sag_solids_pct: bounded(0, 100)
+    cyclone_pressure_bar: bounded(0, 3)
+    pebbles_tph: bounded(0, 1500)
+    sag_water_m3h: bounded(0, 1500)
+    ore_bwi_kwh_t: Annotated[float | None, Field(ge=5, le=30)] = None
+    ore_axb: Annotated[float | None, Field(ge=10, le=200)] = None
+```
+
+El índice de trabajo de Bond puede tomar el valor `None` en nuestro modelo. Si en el archivo falta el índice de trabajo, al leerlo con Pandas podemos obtener un `NaN`, que sigue siendo un valor de punto flotante. Para representar las ausencias mediante `None` convertiremos primero las columnas a tipo `object` y luego formaremos una lista de diccionarios. Si hiciésemos el reemplazo directamente en una columna de tipo `float64` de NumPy, volveríamos a obtener un `NaN`.
+
+```{python}
+hourly_records = (
+    hourly
+    .astype(object)
+    .where(hourly.notna(), None)
+    .to_dict(orient="records")
+)
+
+hourly_records[0]
+```
+
+Ahora validamos fila por fila. Guardamos las lecturas válidas, las posiciones de las rechazadas y un conteo de los errores por campo y tipo:
+
+```{python}
+valid_readings = []
+rejected_rows = []
+error_counts = Counter()
+
+for row_i, record_i in enumerate(hourly_records):
+    try:
+        valid_readings.append(HourlyReading.model_validate(record_i))
+    except ValidationError as error:
+        rejected_rows.append(row_i)
+        for error_j in error.errors():
+            error_counts[(error_j["loc"][0], error_j["type"])] += 1
+
+print(f"Lecturas válidas: {len(valid_readings)}")
+print(f"Lecturas rechazadas: {len(rejected_rows)}")
+```
+
+Se rechazaron 2264 de las 24369 horas, un 9.3% de los datos. Antes de decidir qué hacer con ellas, veamos qué reglas fallaron. Ordenamos los conteos en una serie:
+
+```{python}
+error_summary = (
+    pd.Series(error_counts, name="errors")
+    .rename_axis(["field", "type"])
+    .sort_values()
+)
+
+error_summary
+```
+
+Y los mostramos en la @fig-errores-por-campo:
+
+```{python}
+#| label: fig-errores-por-campo
+#| fig-cap: "Errores de validación de las lecturas horarias, por campo y tipo de error. La mayoría son valores bajo el límite inferior (`greater_than_equal`) en las señales que dependen de la operación de los molinos. Los `NaN` de las señales obligatorias aparecen como `float_type`, y la dureza del modelo de bloques falla en ambos extremos de su rango."
+fig, ax = plt.subplots(figsize=(9, 6))
+
+error_labels = [
+    f"{field_i} ({type_i})" for field_i, type_i in error_summary.index
+]
+ax.barh(error_labels, error_summary.to_numpy(), color="#1E3A5F")
+ax.set_xlabel("Lecturas con el error")
+ax.set_title("Errores por campo y tipo", loc="left", fontweight="bold")
+
+plt.show()
+```
+
+La figura cuenta tres historias distintas, y cada una pide una decisión diferente:
+
+- **Valores negativos:** Son la gran mayoría. Pebbles, potencias, alimentación y agua tienen entre 1200 y 1800 horas bajo cero, todas con valores pequeños: El mínimo de la alimentación es $-1.3$ t/h y el de las potencias, $-5$ kW. No son errores de digitación, sino el **cero del instrumento**: Cuando el molino está detenido, el transmisor no marca exactamente cero, sino un pequeño desplazamiento. Rechazar esas horas como “datos malos” sería un error de interpretación: Son horas reales de un molino detenido.
+- **`NaN` en señales obligatorias:** Son 323 horas sin alimentación y 169 sin presión de los hidrociclones, más algunas decenas en las otras señales. Son ausencias del historizador, que el modelo rechaza porque declaramos esas señales como obligatorias.
+- **Dureza fuera de rango:** Unas 90 horas con un índice de Bond sobre 30 kWh/t y otras 90 bajo 5 kWh/t, con un mínimo de 0.05. Un índice de 0.05 kWh/t no existe en la naturaleza: Es un problema del modelo de bloques o de su cruce con la secuencia de extracción.
+
+Miremos el primer caso con más detalle. Tomemos la detención más larga de octubre de 2017 y preparemos los datos de la ventana, marcando las horas rechazadas:
+
+```{python}
+hourly_window = (
+    hourly
+    .assign(
+        timestamp=pd.to_datetime(hourly["timestamp"]),
+        rejected=hourly.index.isin(rejected_rows),
+    )
+    .query("'2017-10-05' <= timestamp < '2017-10-13'")
+)
+
+rejected_window = hourly_window.query("rejected")
+print(f"Horas de la ventana: {len(hourly_window)}")
+print(f"Horas rechazadas: {len(rejected_window)}")
+```
+
+De las 192 horas de la ventana, 135 fueron rechazadas. La @fig-detencion-octubre muestra la alimentación en esa ventana:
+
+```{python}
+#| label: fig-detencion-octubre
+#| fig-cap: "Alimentación al molino SAG durante la detención de octubre de 2017. Las horas rechazadas por el modelo (en rojo) coinciden con la detención: La alimentación marca valores levemente negativos, que corresponden al cero del instrumento y no a datos erróneos. Las dos horas rechazadas con alimentación positiva son del arranque: Otras señales, como el porcentaje de sólidos, todavía marcaban bajo cero."
+fig, ax = plt.subplots(figsize=(9, 4))
+
+ax.plot(
+    hourly_window["timestamp"],
+    hourly_window["feed_tph"],
+    color="#374151",
+    linewidth=1.5,
+    label="Alimentación",
+)
+ax.scatter(
+    rejected_window["timestamp"],
+    rejected_window["feed_tph"],
+    color="#B22222",
+    s=12,
+    zorder=3,
+    label="Hora rechazada",
+)
+ax.set_ylabel("Alimentación (t/h)")
+ax.set_title(
+    "Alimentación durante una detención",
+    loc="left",
+    fontweight="bold",
+)
+ax.legend(loc="center right")
+fig.autofmt_xdate()
+
+plt.show()
+```
+
+Durante casi cinco días la lectura de la alimentación se mantuvo ligeramente por debajo de cero. ¿Significa esto que durante la detención estuvimos retirando mineral del molino a través de la correa de alimentación? Al fijar el límite inferior en cero trasladamos a la lectura del instrumento una condición que establecimos para el flujo de mineral. Para revisar el cero de la correa nos interesaría justamente conservar las mediciones que acabamos de rechazar.
+
+Hay varias formas de corregirlo, y elegir una es una decisión de proceso, no de programación. Podríamos bajar el límite inferior para tolerar el desplazamiento del instrumento, por ejemplo a $-5$; podríamos llevar a cero cualquier valor negativo pequeño antes de validar, o podríamos marcar la hora como “molino detenido” y excluirla del entrenamiento del sensor virtual, que sólo tiene sentido con el molino en operación. Probemos la primera, que es la más simple, con un modelo que hereda del anterior y redefine sólo las señales con desplazamiento:
+
+```{python}
+class TolerantHourlyReading(HourlyReading):
+    """Una lectura horaria que tolera el cero de los instrumentos."""
+
+    feed_tph: bounded(-5, 3500)
+    sag_power_kw: bounded(-5, 12000)
+    ball_mill_power_kw: bounded(-5, 12000)
+    sag_solids_pct: bounded(-1, 100)
+    cyclone_pressure_bar: bounded(-0.1, 3)
+    pebbles_tph: bounded(-5, 1500)
+    sag_water_m3h: bounded(-5, 1500)
+```
+
+Volvamos a recorrer los mismos diccionarios, conservando esta vez también la posición de cada fila rechazada. Así podremos identificar las horas en que bastó con modificar los límites inferiores para aceptar el registro completo.
+
+```{python}
+tolerant_errors = Counter()
+tolerant_rows = set()
+
+for row_i, record_i in enumerate(hourly_records):
+    try:
+        TolerantHourlyReading.model_validate(record_i)
+    except ValidationError as error:
+        tolerant_rows.add(row_i)
+        for error_j in error.errors():
+            tolerant_errors[(error_j["loc"][0], error_j["type"])] += 1
+
+# Comparamos los rechazos por hora, independientemente de cuántas señales fallaron.
+initial_rows = set(rejected_rows)
+assert tolerant_rows.issubset(initial_rows)
+recovered_rows = initial_rows - tolerant_rows
+print(f"Errores individuales con los límites iniciales: {sum(error_counts.values())}")
+print(f"Horas recuperadas al modificar los límites: {len(recovered_rows)}")
+print(f"Lecturas rechazadas: {len(tolerant_rows)}")
+pd.Series(tolerant_errors, name="errors").sort_values(ascending=False)
+```
+
+Observemos que una hora en que la correa registró un valor ligeramente negativo puede seguir entre las rechazadas si, por ejemplo, falta la potencia del SAG. Por eso comparamos los conjuntos de posiciones. Si hubiésemos sumado las frecuencias de la figura, habríamos contado varias veces las horas en que falló más de una señal.
+
+Ahora bien, ¿utilizaríamos las horas que acabamos de recuperar para ajustar el sensor virtual de P80? Durante una detención podemos tener una muy buena medición del cero de la correa y carecer de producto de molienda que muestrear. Nos falta identificar el estado del molino y revisar la consistencia entre la alimentación y la potencia. ◼︎
+
+## Comentarios finales
+
+Volvamos al ensayo de 0.265 mm que comentamos al comienzo de la clase. Si en el archivo aparece el número 0.265 bajo el encabezado `p80_um`, una restricción de positividad lo dejará pasar. Podríamos agregarle un límite inferior compatible con la granulometría del rebose de los hidrociclones. Al recibir un error tendríamos un antecedente para revisar con el laboratorio la unidad y el punto de muestreo. El valor, por sí solo, difícilmente nos permitiría decidir si corresponde multiplicarlo por 1000.
+
+Con las señales del historizador nos ocurrió algo bastante curioso. Al revisar las horas que rechazamos en el ejemplo (1.1) encontramos una detención de casi cinco días. Una parte de esos registros nos sirvió para examinar el desplazamiento del cero de los instrumentos. De haberlos eliminado al leer el archivo, habríamos perdido justamente los antecedentes con que podíamos revisar nuestros límites.
+
+En la [clase siguiente](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/validadores-y-dataclasses-en-pydantic/) utilizaremos validadores para expresar condiciones en que intervienen varios campos de una lectura y, en algunos casos, varias horas consecutivas. Veremos también cómo reutilizar estas reglas con `Annotated` y cómo incorporar la validación a una *dataclass*.

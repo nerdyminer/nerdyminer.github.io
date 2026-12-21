@@ -1,0 +1,1711 @@
+---
+title: "Trazabilidad, modelos y datasets en MLflow"
+subtitle: "El almacén de seguimiento por dentro, el formato de los modelos de MLflow, sus firmas y dependencias, modelos a la medida con PythonModel y la trazabilidad de los datos de entrenamiento del sensor virtual de P80"
+section_href: "/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+execute:
+  freeze: auto
+---
+
+::: {.callout-important}
+## Idea central
+
+El laboratorio nos acaba de enviar una corrección al P80 de uno de los días que utilizamos para entrenar el sensor virtual. ¿En cuáles de los ajustes que efectuamos en la clase anterior incorporamos ese ensayo? Para responder a esta pregunta veremos cómo consultar las corridas de <strong><font color='darkmagenta'>MLflow</font></strong> y cómo vincularlas con los **datasets** que utilizamos al entrenar y validar cada modelo. También revisaremos la firma y las dependencias de los modelos guardados y construiremos nuestro propio sensor con `PythonModel`.
+:::
+
+::: {.class-keywords}
+[Almacén de seguimiento]{.class-keyword}
+[Ciclo de vida de una corrida]{.class-keyword}
+[Sintaxis de búsqueda]{.class-keyword}
+[Formato MLmodel]{.class-keyword}
+[Firma de un modelo]{.class-keyword}
+[Dependencias]{.class-keyword}
+[PythonModel]{.class-keyword}
+[Modelos a partir de código]{.class-keyword}
+[Trazabilidad de datasets]{.class-keyword}
+:::
+
+En la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/introduccion-a-mlflow/) comparamos seis alternativas para estimar el P80 y escogimos una red elástica. Fijamos el valor de $\alpha$ en 0.4. Si ahora quisiésemos estudiar el efecto de la regularización, ¿podríamos modificar el valor de `alpha` en la corrida que ya tenemos? ¿Cómo recuperaríamos luego los errores correspondientes a cada valor del parámetro?
+
+Aprovechemos este ejercicio para revisar qué guardamos cada vez que llamamos a `log_param()` y a `log_metric()`. Luego examinaremos la carpeta en que quedó almacenada la red elástica. Veremos, por ejemplo, por qué una consulta al sensor puede fallar al entregar la alimentación al molino SAG como un número entero, aun cuando el tonelaje esté perfectamente bien medido.
+
+::: {.callout-note}
+## Una guía de lectura
+
+Esta clase sigue tres páginas de la [documentación oficial de <strong><font color='darkmagenta'>MLflow</font></strong>](https://mlflow.org/docs/latest/ml/) en su versión 3.18: [Seguimiento](https://mlflow.org/docs/latest/ml/tracking/), [modelos](https://mlflow.org/docs/latest/ml/model/) y [datasets](https://mlflow.org/docs/latest/ml/dataset/). La documentación es una referencia de funciones; aquí nos interesa además qué decisión de diseño hay detrás de cada una y qué error de operación evita. La clase supone conocida la anterior, en particular el vocabulario de corridas, experimentos, parámetros, métricas, etiquetas y artefactos.
+:::
+
+## Preparación
+
+Partimos con la misma configuración de la clase anterior. Silenciamos los avisos y la telemetría de <strong><font color='darkmagenta'>MLflow</font></strong> antes de importarlo, y fijamos el nombre de usuario que la librería anota en cada corrida:
+
+```{python}
+#| include: false
+# Silenciamos los avisos y la telemetría de MLflow antes de importarlo.
+import os
+import warnings
+
+os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
+os.environ["MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR"] = "false"
+os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["LOGNAME"] = "nerdyminer"
+warnings.filterwarnings("ignore")
+```
+
+Importemos las librerías de la clase. Además de <strong><font color='darkmagenta'>MLflow</font></strong> y <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, usaremos `sqlite3`, el módulo de la librería estándar para leer bases de datos de <strong><font color='dodgerblue'>SQLite</font></strong>, y <strong><font color='darkmagenta'>Pydantic</font></strong>, que conocimos en el módulo anterior:
+
+```{python}
+import json
+import logging
+import shutil
+import sqlite3
+import tempfile
+import textwrap
+import time
+from pathlib import Path
+
+import joblib
+import matplotlib.pyplot as plt
+import mlflow
+import numpy as np
+import pandas as pd
+import pydantic
+import seaborn as sns
+import sklearn
+from mlflow import MlflowClient
+from mlflow.entities import Metric, Param, RunTag, ViewType
+from mlflow.models import (
+    ModelSignature,
+    convert_input_example_to_serving_input,
+    infer_signature,
+    validate_serving_input,
+)
+from mlflow.types import ColSpec, ParamSchema, ParamSpec, Schema
+from sklearn.linear_model import ElasticNet
+from sklearn.metrics import root_mean_squared_error
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+```
+
+Algunas funciones de <strong><font color='darkmagenta'>MLflow</font></strong> reactivan sus propios avisos al importarse, así que repetimos el filtro y subimos el nivel de sus loggers:
+
+```{python}
+# Volvemos a silenciar los avisos y mostramos sólo los errores de MLflow y de Alembic.
+warnings.filterwarnings("ignore")
+logging.getLogger("mlflow").setLevel(logging.ERROR)
+logging.getLogger("alembic").setLevel(logging.ERROR)
+```
+
+Fijemos el estilo de las figuras:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Como en la clase anterior, trabajamos en una carpeta temporal, para que la base de datos y los artefactos no ensucien la carpeta del sitio:
+
+```{python}
+# Creamos una carpeta temporal de trabajo y apuntamos MLflow a una base de datos dentro de ella.
+WORK_DIR = Path(tempfile.mkdtemp(prefix="mlflow-clase-2-")).resolve()
+DB_PATH = WORK_DIR / "mlflow.db"
+mlflow.set_tracking_uri(f"sqlite:///{DB_PATH.as_posix()}")
+client = MlflowClient()
+print(mlflow.get_tracking_uri().split(":")[0])
+```
+
+El objeto `client` es una instancia de `MlflowClient`, la interfaz de bajo nivel que conocimos en la clase anterior. La usaremos bastante en esta clase, porque expone operaciones que la interfaz de alto nivel no ofrece.
+
+## El caso de estudio
+
+Seguimos con el sensor virtual de P80, que estima cada día el tamaño de finos del rebose de los hidrociclones a partir de las señales del circuito de molienda. La @fig-circuito-molienda-p80 recuerda dónde se mide cada variable:
+
+```{mermaid}
+%%| label: fig-circuito-molienda-p80
+%%| fig-cap: "Circuito de molienda del caso de estudio y ubicación de las señales que alimentan el sensor virtual. La alimentación, la potencia de ambos molinos, el agua, el porcentaje de sólidos, los pebbles y la presión de los hidrociclones se registran cada hora en el historizador. La dureza del mineral proviene del modelo de bloques. El P80 se mide una vez al día, en el laboratorio, sobre el rebose de los hidrociclones que alimenta la flotación. Los colores indican la función de cada elemento: mineral en mostaza, fuentes de datos en azul, equipos en gris, el punto de muestreo del P80 en rojo y el destino en verde."
+flowchart TB
+    BM[("Modelo de<br/>bloques<br/><br/>ore_bwi_kwh_t<br/>ore_axb")] -.-> ST
+    ST[("Acopio de<br/>mineral")] --> CV["Correa de<br/>alimentación<br/><br/>feed_tph"]
+    AG[("Agua de<br/>proceso")] -->|"water_m3_t"| SAG
+    CV --> SAG("Molino SAG<br/><br/>sag_kwh_t<br/>sag_solids_pct")
+    SAG --> HD["Harnero"]
+    HD -->|"Pebbles<br/>pebbles_ratio"| PC["Chancador<br/>de pebbles"]
+    PC --> SAG
+    HD --> CJ["Cajón de<br/>bombeo"]
+    CJ --> CY("Hidrociclones<br/><br/>cyclone_pressure_bar")
+    CY -->|"Descarga<br/>gruesa"| MB("Molino de bolas<br/><br/>ball_mill_kwh_t")
+    MB --> CJ
+    CY -->|"Rebose fino"| LAB{{"Muestreo<br/>de P80<br/>18:00"}}
+    LAB --> FL["Flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class ST,CV ore
+    class BM,AG data
+    class SAG,HD,PC,CJ,CY,MB equipment
+    class LAB central
+    class FL result
+```
+
+Usamos la misma tabla diaria de la clase anterior, <strong><font color="forestgreen">`p80_training_days.csv`</font></strong>, con una fila por día de producción entre junio de 2016 y octubre de 2018. Cada fila tiene las nueve variables del circuito promediadas sobre los bloques de dos horas de operación normal del día, el número de esos bloques (`n_blocks`) y el ensayo de P80 válido del día (`p80_um`, en µm). La descripción completa de las columnas está en la [clase anterior](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/introduccion-a-mlflow/):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="../introduccion-a-mlflow/datasets/p80_training_days.csv" download="p80_training_days.csv">Descargar p80_training_days.csv</a>
+</div>
+
+Carguemos la tabla:
+
+```{python}
+# Leemos la tabla diaria, indexada por día de producción.
+DATA_PATH = Path("../introduccion-a-mlflow/datasets/p80_training_days.csv")
+days = pd.read_csv(
+    DATA_PATH,
+    parse_dates=["day"],
+    index_col="day",
+)
+print(days.shape)
+```
+
+Repetimos la partición cronológica de la clase anterior: Entrenamiento hasta septiembre de 2017, validación entre octubre de 2017 y marzo de 2018, y prueba entre abril y julio de 2018. Los días posteriores quedan reservados para la tercera clase. Calculamos también la persistencia, la línea base de todo el módulo, que estima el P80 de hoy con el último ensayo válido:
+
+```{python}
+# Definimos las variables del modelo y la etiqueta.
+FEATURES = [
+    "feed_tph",
+    "sag_kwh_t",
+    "ball_mill_kwh_t",
+    "sag_solids_pct",
+    "cyclone_pressure_bar",
+    "pebbles_ratio",
+    "water_m3_t",
+    "ore_bwi_kwh_t",
+    "ore_axb",
+]
+TARGET = "p80_um"
+
+# Separamos los tres periodos en orden cronológico.
+train = days.loc[:"2017-09-30"]
+valid = days.loc["2017-10-01":"2018-03-31"]
+test = days.loc["2018-04-01":"2018-07-31"]
+
+X_train, y_train = train[FEATURES], train[TARGET]
+X_valid, y_valid = valid[FEATURES], valid[TARGET]
+X_test, y_test = test[FEATURES], test[TARGET]
+
+# Calculamos la persistencia: El último ensayo válido anterior a cada día.
+persistence = days[TARGET].shift(1)
+print(f"Días: entrenamiento {len(train)}, validación {len(valid)}, prueba {len(test)}")
+```
+
+## El almacén de seguimiento por dentro
+
+En la clase anterior dijimos que <strong><font color='darkmagenta'>MLflow</font></strong> separa un almacén de metadatos, una base de datos, de un almacén de artefactos, una carpeta o un servicio de archivos. Esa separación decide cómo se instala la herramienta en un equipo de trabajo, así que vale la pena verla con más cuidado. Creemos el experimento de la clase y una corrida mínima, y luego abramos la base de datos para ver qué escribió:
+
+```{python}
+# Creamos el experimento con sus artefactos en la carpeta de trabajo y lo activamos.
+experiment_id = mlflow.create_experiment(
+    name="sensor-p80-trazabilidad",
+    artifact_location=(WORK_DIR / "artifacts").as_uri(),
+    tags={
+        "area": "molienda",
+        "variable_objetivo": TARGET,
+    },
+)
+mlflow.set_experiment(experiment_id=experiment_id)
+
+# Registramos una corrida mínima con un parámetro, una métrica, una etiqueta y un artefacto.
+with mlflow.start_run(run_name="corrida-minima") as run:
+    mlflow.log_param("alpha", 0.4)
+    mlflow.log_metric("rmse_valid", 15.85)
+    mlflow.set_tag("autor", "nerdyminer")
+    mlflow.log_text("Corrida de prueba del almacén.", "notas.txt")
+
+minimal_run_id = run.info.run_id
+print(minimal_run_id)
+```
+
+El almacén de seguimiento es una base de datos relacional común, así que podemos leerla con <strong><font color='dodgerblue'>SQL</font></strong>. <strong><font color='darkmagenta'>MLflow</font></strong> crea muchas tablas, porque la misma base de datos sirve a todas sus funciones, también a las de inteligencia artificial generativa que no usaremos. Contemos las tablas y miremos las filas de las que guardan el seguimiento clásico:
+
+```{python}
+# Abrimos la base de datos en modo de sólo lectura.
+connection = sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
+
+# Contamos las tablas que creó MLflow.
+tables = pd.read_sql(
+    "SELECT name FROM sqlite_master WHERE type = 'table'",
+    connection,
+)
+print(f"Tablas en el almacén de seguimiento: {len(tables)}")
+
+# Contamos las filas de las tablas del seguimiento clásico.
+core_tables = [
+    "experiments",
+    "experiment_tags",
+    "runs",
+    "params",
+    "metrics",
+    "latest_metrics",
+    "tags",
+]
+row_counts = pd.Series(
+    {
+        table_i: pd.read_sql(f"SELECT COUNT(*) AS n FROM {table_i}", connection)["n"].iloc[0]
+        for table_i in core_tables
+    },
+    name="filas",
+)
+row_counts
+```
+
+La tabla `experiments` tiene dos filas: El experimento `Default`, que <strong><font color='darkmagenta'>MLflow</font></strong> crea siempre con el identificador `0`, y el nuestro. La tabla `tags` tiene varias filas, aunque registramos una sola etiqueta, porque <strong><font color='darkmagenta'>MLflow</font></strong> agrega por su cuenta las etiquetas de sistema, como el nombre de la corrida y el usuario. Hay dos tablas de métricas: `metrics` guarda cada valor registrado, con su paso y su hora, y `latest_metrics` guarda sólo el último valor de cada métrica de cada corrida. Esta segunda tabla existe para que las búsquedas y la interfaz no tengan que recorrer el historial completo cuando sólo necesitan el valor final.
+
+Veamos cómo quedó guardado el parámetro:
+
+```{python}
+# Leemos los parámetros de la corrida mínima.
+pd.read_sql(
+    "SELECT key, value, run_uuid FROM params WHERE run_uuid = ?",
+    connection,
+    params=[minimal_run_id],
+)
+```
+
+El valor `0.4` quedó guardado como el texto `"0.4"`. Ése es un detalle de diseño con consecuencias: Más adelante veremos que la búsqueda de corridas no puede comparar parámetros como números. Lo que **no** encontramos en la base de datos es el archivo `notas.txt`. Busquémoslo en la carpeta de artefactos:
+
+```{python}
+# Listamos los archivos del almacén de artefactos de la corrida mínima.
+run_artifacts = WORK_DIR / "artifacts" / minimal_run_id / "artifacts"
+print([path_i.name for path_i in run_artifacts.iterdir()])
+
+# Cerramos la conexión de lectura.
+connection.close()
+```
+
+La base de datos sólo conoce la ubicación de los artefactos de la corrida, en la columna `artifact_uri` de la tabla `runs`. Los archivos viven en otro lugar, organizados en una carpeta por corrida. En este computador ambos almacenes están en la misma carpeta, pero nada obliga a que sea así.
+
+::: {.callout-warning}
+## No editemos la base de datos a mano
+
+Leímos la base de datos para entender su estructura, no para modificarla. <strong><font color='darkmagenta'>MLflow</font></strong> mantiene relaciones entre tablas (por ejemplo, entre `metrics` y `latest_metrics`) que una edición directa puede romper sin aviso. Su esquema, además, cambia entre versiones: Al actualizar <strong><font color='darkmagenta'>MLflow</font></strong>, la base de datos se migra con `mlflow db upgrade`, y una consulta escrita contra una versión puede fallar en la siguiente. Para consultar y modificar el almacén siempre usaremos la interfaz de Python.
+:::
+
+### Del computador personal a un servidor compartido
+
+Mientras trabajamos solos, una base de datos de <strong><font color='dodgerblue'>SQLite</font></strong> en el computador basta. Cuando un equipo comparte experimentos, los dos almacenes se mueven a servicios compartidos y aparece una pieza intermedia, el **servidor de seguimiento**: Un programa que recibe los registros de todos los clientes por la red y los escribe en los almacenes. La @fig-arquitectura-seguimiento muestra la configuración más común:
+
+```{mermaid}
+%%| label: fig-arquitectura-seguimiento
+%%| fig-cap: "Arquitectura de un servidor de seguimiento de MLflow compartido por un equipo. Los clientes (notebooks, pipelines de Kedro o assets de Dagster) envían parámetros, métricas y archivos al servidor por HTTP. El servidor escribe los metadatos en una base de datos y los archivos en un almacén de objetos, y actúa además como intermediario de los artefactos, de modo que los clientes no necesitan credenciales del almacén. Los colores indican la función de cada elemento: almacenes de datos en azul, procesos en gris y el servidor en rojo."
+flowchart TB
+    subgraph CLI ["Clientes"]
+        NB["Notebook de<br/>análisis"]
+        KD["Pipeline<br/>de Kedro"]
+        DG["Asset de<br/>Dagster"]
+    end
+    CLI -->|"HTTP"| SRV{{"Servidor de<br/>seguimiento<br/><br/>mlflow server"}}
+    SRV --> DB[("Almacén de<br/>seguimiento<br/><br/>PostgreSQL")]
+    SRV --> AR[("Almacén de<br/>artefactos<br/><br/>Almacenamiento<br/>de objetos")]
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class NB,KD,DG step
+    class SRV central
+    class DB,AR data
+    style CLI fill:#111827,stroke:#9CA3AF,color:#FFFFFF
+```
+
+El servidor se inicia con el comando `mlflow server`, indicando dónde están los dos almacenes. Por ejemplo, con una base de datos de <strong><font color='dodgerblue'>PostgreSQL</font></strong> y un contenedor de almacenamiento de objetos:
+
+```bash
+mlflow server \
+    --backend-store-uri postgresql://mlflow@servidor-bd/mlflow \
+    --artifacts-destination s3://planta-ml/mlflow \
+    --host 0.0.0.0 \
+    --port 5000
+```
+
+Los clientes sólo necesitan conocer la dirección del servidor, que fijan con la variable de entorno `MLFLOW_TRACKING_URI` (por ejemplo, `http://servidor-ml:5000`). Con la opción `--artifacts-destination`, el servidor actúa como **intermediario de artefactos** (del inglés *proxied artifact access*): Los clientes le envían los archivos y él los escribe en el almacén. Así, las credenciales del almacenamiento de objetos quedan sólo en el servidor, y no en cada computador del equipo. En la tercera clase veremos que en <strong><font color='dodgerblue'>Databricks</font></strong> este servidor ya existe como servicio gestionado, y que basta con fijar la URI de seguimiento en `databricks`.
+
+## Experimentos y corridas en detalle
+
+### Experimentos
+
+Un experimento agrupa corridas comparables entre sí. La palabra clave es *comparables*: Todas las corridas de un experimento deberían responder la misma pregunta, con la misma variable objetivo y, idealmente, la misma partición de los datos. Si mezclamos en un experimento modelos del P80 con modelos de la recuperación de cobre, la tabla de corridas ordenada por error deja de tener sentido.
+
+Al crear el experimento le pusimos dos etiquetas, `area` y `variable_objetivo`. Las etiquetas de un experimento sirven para encontrarlo cuando hay decenas, por ejemplo para listar todos los experimentos de molienda. Agreguemos además una descripción, que <strong><font color='darkmagenta'>MLflow</font></strong> guarda en la etiqueta reservada `mlflow.note.content` y muestra en la interfaz:
+
+```{python}
+# Agregamos una descripción al experimento.
+client.set_experiment_tag(
+    experiment_id,
+    "mlflow.note.content",
+    "Sensor virtual de P80 del rebose de hidrociclones. Partición cronológica: "
+    "entrenamiento hasta 2017-09, validación 2017-10 a 2018-03, prueba 2018-04 a 2018-07.",
+)
+
+# Buscamos los experimentos del área de molienda.
+for experiment_i in mlflow.search_experiments(filter_string="tags.area = 'molienda'"):
+    print(experiment_i.experiment_id, experiment_i.name, experiment_i.tags["variable_objetivo"])
+```
+
+Borrar un experimento tiene una particularidad. <strong><font color='darkmagenta'>MLflow</font></strong> no lo elimina, sino que lo marca como borrado, y su nombre queda reservado. Si intentamos crear otro experimento con el mismo nombre, la operación falla:
+
+```{python}
+# Creamos un experimento de prueba y lo borramos.
+draft_id = mlflow.create_experiment(
+    "borrador",
+    artifact_location=(WORK_DIR / "borrador").as_uri(),
+)
+client.delete_experiment(draft_id)
+
+# Intentamos reutilizar su nombre.
+try:
+    mlflow.create_experiment("borrador")
+except mlflow.exceptions.MlflowException as error:
+    if "already exists" not in str(error):
+        raise
+    print(f"{type(error).__name__}: {str(error).split(' Error:')[0]}")
+else:
+    raise AssertionError("Se reutilizó el nombre del experimento.")
+```
+
+El experimento borrado sigue en la base de datos, con todas sus corridas, y se puede recuperar con `restore_experiment()`. Para liberar el nombre de verdad hay que eliminarlo en forma permanente con el comando `mlflow gc`, que borra los experimentos y las corridas marcados y sus artefactos. Este comportamiento protege contra un borrado accidental, pero obliga a pensar los nombres: Conviene que describan el problema (`sensor-p80-trazabilidad`) y no el intento (`prueba-final-2`).
+
+### El ciclo de vida de una corrida
+
+Una corrida tiene dos partes. La **información** de la corrida (`info`) la administra <strong><font color='darkmagenta'>MLflow</font></strong>: Identificador, nombre, estado, horas de inicio y de término, usuario y ubicación de sus artefactos. Los **datos** de la corrida (`data`) son lo que registramos nosotros: Parámetros, métricas y etiquetas. Leamos ambas partes de la corrida mínima:
+
+```{python}
+# Leemos la información de la corrida mínima.
+minimal_run = client.get_run(minimal_run_id)
+info = minimal_run.info
+print(f"Nombre: {info.run_name}")
+print(f"Estado: {info.status}")
+print(f"Usuario: {info.user_id}")
+print(f"Duración: {(info.end_time - info.start_time) / 1000:.2f} s")
+
+# Leemos los datos registrados.
+print(f"Parámetros: {minimal_run.data.params}")
+print(f"Métricas: {minimal_run.data.metrics}")
+```
+
+Las horas de inicio y de término se guardan en milisegundos desde el 1 de enero de 1970 (la llamada época de Unix), por eso dividimos su diferencia por 1000 para obtener segundos.
+
+El **estado** de una corrida puede ser `RUNNING` (en curso), `FINISHED` (terminada), `FAILED` (fallida), `KILLED` (detenida a mano) o `SCHEDULED` (programada, en servicios que encolan entrenamientos). Cuando abrimos una corrida con `with mlflow.start_run()`, <strong><font color='darkmagenta'>MLflow</font></strong> la cierra como `FINISHED` al salir del bloque, o como `FAILED` si el bloque termina con una excepción. Provoquemos una falla realista: Entrenar la red elástica con un día al que le falta la presión de los hidrociclones. <strong><font color='darkmagenta'>Scikit-Learn</font></strong> no acepta `NaN` en las variables:
+
+```{python}
+# Simulamos un día sin presión de hidrociclones en el entrenamiento.
+X_train_gap = X_train.copy()
+X_train_gap.iloc[100, X_train_gap.columns.get_loc("cyclone_pressure_bar")] = np.nan
+
+# Intentamos entrenar dentro de una corrida.
+try:
+    with mlflow.start_run(run_name="red-elastica-con-nan") as run:
+        mlflow.log_params({"alpha": 0.4, "l1_ratio": 1.0})
+        make_pipeline(StandardScaler(), ElasticNet(alpha=0.4, l1_ratio=1.0)).fit(
+            X_train_gap,
+            y_train,
+        )
+except ValueError as error:
+    if "NaN" not in str(error):
+        raise
+    print(f"{type(error).__name__}: {str(error).splitlines()[0]}")
+else:
+    raise AssertionError("Se aceptó una presión ausente.")
+
+failed_run_id = run.info.run_id
+print(f"Estado de la corrida: {client.get_run(failed_run_id).info.status}")
+```
+
+La corrida quedó registrada como fallida, con los parámetros que alcanzó a escribir. Eso es útil: En un pipeline que entrena todas las noches, una corrida `FAILED` en la tabla de experimentos es una señal visible de que algo cambió en los datos, en vez de un error que se pierde en un registro de texto.
+
+Una corrida terminada se puede reabrir para agregarle información, pasando su identificador a `start_run()`. Agreguemos a la corrida fallida una etiqueta con el motivo, para que quien la encuentre no tenga que reproducir el error:
+
+```{python}
+# Reabrimos la corrida fallida para anotar el motivo.
+with mlflow.start_run(run_id=failed_run_id):
+    mlflow.set_tag("motivo_falla", "NaN en cyclone_pressure_bar")
+
+print(f"Estado después de reabrirla: {client.get_run(failed_run_id).info.status}")
+```
+
+Al reabrirla con `with`, el estado pasó a `FINISHED`, porque el bloque terminó sin errores. Si queremos conservar el estado original, conviene escribir la etiqueta con el cliente, que no abre la corrida: `client.set_tag(failed_run_id, "motivo_falla", ...)`. Restauremos el estado de la corrida con el cliente:
+
+```{python}
+# Devolvemos la corrida a su estado de falla y verificamos.
+client.set_terminated(failed_run_id, status="FAILED")
+print(client.get_run(failed_run_id).info.status)
+```
+
+### Parámetros: Una sola vez
+
+Un parámetro describe una entrada de la corrida, y por eso <strong><font color='darkmagenta'>MLflow</font></strong> no permite cambiarlo una vez registrado. Volver a registrar el mismo valor no produce error, pero un valor distinto sí:
+
+```{python}
+# Registramos el mismo parámetro dos veces, primero con el mismo valor y luego con otro.
+with mlflow.start_run(run_name="parametro-repetido"):
+    mlflow.log_param("alpha", 0.4)
+    mlflow.log_param("alpha", 0.4)
+    try:
+        mlflow.log_param("alpha", 0.5)
+    except mlflow.exceptions.MlflowException as error:
+        if "Changing param values" not in str(error):
+            raise
+        print(f"{type(error).__name__}: {str(error).split('.')[0]}")
+    else:
+        raise AssertionError("Se modificó un parámetro de la corrida.")
+```
+
+La restricción tiene sentido si pensamos en las métricas. Si una corrida pudiera cambiar `alpha` de 0.4 a 0.5 después de registrar su error, ese error ya no correspondería a ningún valor de `alpha` en particular. Cada combinación de parámetros es una corrida distinta. Un error típico que provoca esta excepción es reutilizar la misma corrida dentro de un ciclo, por ejemplo al recorrer varios valores de `alpha` sin abrir una corrida nueva en cada vuelta.
+
+### Métricas: Pasos y tiempos
+
+Una métrica, en cambio, puede registrarse muchas veces. Cada registro lleva tres datos: El valor, un **paso** (del inglés *step*), que es un número entero que ordena los registros, y una **marca de tiempo** en milisegundos. En la clase anterior usamos el paso para las iteraciones del *boosting*. En un sensor virtual hay un uso más interesante: Registrar cómo evoluciona el error a lo largo del periodo de validación, día a día.
+
+Definamos el **RMSE móvil de 30 días**, el error cuadrático medio de las estimaciones de los últimos 30 días con ensayo, calculado al cierre de cada día $t$:
+
+::: {.eq-scroll}
+$$
+\mathrm{RMSE}_{30}(t) = \sqrt{\frac{1}{|W_{t}|}\sum_{d \in W_{t}} \left(y_{d} - \hat{y}_{d}\right)^{2}}
+\tag{2.1}
+$$
+:::
+
+donde $W_{t}$ es el conjunto de los días con ensayo válido entre $t - 29$ y $t$, $y_{d}$ es el P80 medido el día $d$ y $\hat{y}_{d}$ su estimación, ambos en µm. A diferencia del RMSE del periodo completo, que es un solo número, el RMSE móvil muestra si el modelo se degrada en alguna parte del periodo, por ejemplo después de un cambio de mineral. Entrenemos la red elástica de la clase anterior y calculemos su RMSE móvil y el de la persistencia en el periodo de validación:
+
+```{python}
+# Entrenamos la red elástica elegida en la clase anterior.
+enet = make_pipeline(
+    StandardScaler(),
+    ElasticNet(alpha=0.4, l1_ratio=1.0),
+).fit(X_train, y_train)
+
+# Calculamos los errores cuadráticos diarios del modelo y de la persistencia en validación.
+daily_errors = pd.DataFrame(
+    {
+        "modelo": (y_valid - enet.predict(X_valid)) ** 2,
+        "persistencia": (y_valid - persistence.loc[valid.index]) ** 2,
+    }
+)
+
+# Calculamos el RMSE móvil de 30 días calendario.
+rolling_rmse = (
+    daily_errors
+    .rolling("30D")
+    .mean()
+    .pipe(np.sqrt)
+)
+rolling_rmse.describe().round(2)
+```
+
+El método `rolling("30D")` define la ventana por días calendario y no por filas, así que respeta los días sin ensayo. Registremos las dos series en una corrida, con el número de día del periodo como paso y la fecha de producción como marca de tiempo. Usamos `log_batch()`, del cliente, porque `log_metric()` envía una solicitud por cada valor, y con 160 días y dos series serían 320 solicitudes. En un servidor remoto esa diferencia se nota:
+
+```{python}
+# Abrimos la corrida de la red elástica con sus parámetros y su modelo.
+with mlflow.start_run(run_name="red-elastica-error-movil") as run:
+    mlflow.log_params({"alpha": 0.4, "l1_ratio": 1.0})
+    mlflow.log_metric("rmse_valid", root_mean_squared_error(y_valid, enet.predict(X_valid)))
+
+enet_run_id = run.info.run_id
+
+# Preparamos un registro por día y serie, con la fecha de producción como marca de tiempo.
+rolling_metrics = [
+    Metric(
+        key=f"rmse_30d_{column_j}",
+        value=float(value_ij),
+        timestamp=int(day_i.timestamp() * 1000),
+        step=step_i,
+    )
+    for step_i, (day_i, row_i) in enumerate(rolling_rmse.iterrows())
+    for column_j, value_ij in row_i.items()
+]
+
+# Enviamos los registros en lotes de 1000, el máximo que acepta MLflow por solicitud.
+for start_i in range(0, len(rolling_metrics), 1000):
+    client.log_batch(enet_run_id, metrics=rolling_metrics[start_i:start_i + 1000])
+
+print(f"Registros enviados: {len(rolling_metrics)}")
+```
+
+El último valor de cada serie es el que aparece en la tabla de corridas. El historial completo se recupera con `get_metric_history()`, que es lo que haría la interfaz al dibujar la curva. Leamos ambos historiales desde el almacén, para construir la figura a partir de lo registrado y no de las variables del notebook:
+
+```{python}
+# Recuperamos el historial de ambas series desde el almacén.
+history = pd.DataFrame(
+    {
+        series_i: pd.Series(
+            {
+                pd.Timestamp(metric_j.timestamp, unit="ms"): metric_j.value
+                for metric_j in client.get_metric_history(enet_run_id, f"rmse_30d_{series_i}")
+            }
+        )
+        for series_i in ["modelo", "persistencia"]
+    }
+)
+
+# Contamos los días en que el modelo supera a la persistencia.
+model_wins = (history["modelo"] < history["persistencia"]).mean()
+print(f"Días con menor error móvil que la persistencia: {model_wins:.0%}")
+```
+
+```{python}
+#| label: fig-error-movil
+#| fig-cap: "RMSE móvil de 30 días de la red elástica y de la persistencia en el periodo de validación, reconstruido desde el historial de métricas registrado en MLflow. Cada punto de las curvas resume los ensayos de los 30 días anteriores, así que los primeros días del periodo se basan en pocos ensayos. El modelo se equivoca menos que la persistencia entre octubre y diciembre, pero la supera en febrero. Las dos curvas suben y bajan juntas en varios tramos del periodo."
+# Dibujamos el RMSE móvil del modelo y de la persistencia.
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(history.index, history["modelo"], color="#0072B2", lw=2, label="Red elástica")
+ax.plot(
+    history.index,
+    history["persistencia"],
+    color="#666666",
+    lw=2,
+    ls="--",
+    label="Persistencia",
+)
+ax.set_ylim(bottom=0)
+ax.set_xlabel("Día de producción")
+ax.set_ylabel("RMSE móvil de 30 días (µm)")
+ax.set_title("Error móvil del sensor en el periodo de validación", loc="left", fontweight="bold")
+ax.legend(loc="lower right")
+fig.autofmt_xdate()
+plt.show()
+```
+
+La @fig-error-movil agrega información que el RMSE del periodo completo esconde. El modelo se equivoca menos que la persistencia en el 66% de los días, pero esa ventaja se concentra entre octubre y diciembre: En febrero, con un RMSE móvil cercano a 20 µm, es la persistencia la que se equivoca menos. Además, las dos curvas suben y bajan juntas en varios tramos, lo que sugiere que parte de la dificultad viene del proceso (semanas con un P80 inusual) y no sólo del modelo. Para distinguir ambas explicaciones necesitaríamos comparar las variables de esas semanas con las del entrenamiento, que es justamente lo que haremos en la tercera clase, al monitorear el sensor en operación.
+
+### Etiquetas y artefactos
+
+Las etiquetas de sistema, que <strong><font color='darkmagenta'>MLflow</font></strong> agrega por su cuenta, empiezan con `mlflow.`. Las nuestras pueden tener cualquier nombre. Veamos las etiquetas de la corrida de la red elástica, sin la que guarda la ruta del archivo que la ejecutó:
+
+```{python}
+# Mostramos las etiquetas de la corrida, sin la ruta del archivo de origen.
+enet_tags = client.get_run(enet_run_id).data.tags
+for key_i, value_i in sorted(enet_tags.items()):
+    if key_i != "mlflow.source.name":
+        print(f"{key_i:<20} {value_i}")
+```
+
+A diferencia de los parámetros, una etiqueta se puede cambiar o borrar en cualquier momento, también después de terminar la corrida. Por eso son el lugar adecuado para la información que se conoce después del entrenamiento: Si el modelo fue revisado, por quién y con qué conclusión. Anotemos una descripción de la corrida, que la interfaz muestra en su página, y una etiqueta de revisión:
+
+```{python}
+# Agregamos una descripción y una etiqueta de revisión a la corrida terminada.
+client.set_tag(
+    enet_run_id,
+    "mlflow.note.content",
+    "Red elástica de la clase 1, con el RMSE móvil de 30 días en validación.",
+)
+client.set_tag(enet_run_id, "revision", "pendiente")
+print(client.get_run(enet_run_id).data.tags["revision"])
+```
+
+Los artefactos completan el registro con archivos. <strong><font color='darkmagenta'>MLflow</font></strong> ofrece una función para cada tipo de objeto, que lo convierte en archivo sin que tengamos que escribirlo en disco:
+
+| Función | Qué registra | Archivo resultante |
+|---|---|---|
+| `log_text()` | Un texto | `.txt`, `.md` o el que indiquemos |
+| `log_dict()` | Un diccionario | `.json` o `.yaml`, según la extensión |
+| `log_figure()` | Una figura de <strong><font color='darkmagenta'>Matplotlib</font></strong> o <strong><font color='darkmagenta'>Plotly</font></strong> | `.png`, `.svg` o `.html` |
+| `log_image()` | Un arreglo o una imagen | `.png` |
+| `log_table()` | Un DataFrame o un diccionario de columnas | `.json`, que la interfaz muestra como tabla |
+| `log_artifact()` | Un archivo existente | El mismo archivo |
+| `log_artifacts()` | Una carpeta existente | Todos sus archivos |
+
+: Funciones de MLflow para registrar artefactos. {#tbl-funciones-artefactos}
+
+Registremos en la corrida de la red elástica la figura del error móvil, la configuración del modelo y la tabla de errores diarios:
+
+```{python}
+# Registramos la figura, la configuración y la tabla de errores en la corrida.
+client.log_figure(enet_run_id, fig, "figuras/error_movil_30d.png")
+client.log_dict(
+    enet_run_id,
+    {
+        "features": FEATURES,
+        "target": TARGET,
+        "train_end": "2017-09-30",
+        "valid": ["2017-10-01", "2018-03-31"],
+    },
+    "configuracion/modelo.json",
+)
+client.log_table(
+    enet_run_id,
+    data=daily_errors.reset_index().assign(day=lambda df: df["day"].dt.strftime("%Y-%m-%d")),
+    artifact_file="tablas/errores_diarios.json",
+)
+```
+
+Convertimos las fechas a texto antes de registrar la tabla, porque `log_table()` guarda un JSON y las fechas de <strong><font color='darkmagenta'>Pandas</font></strong> no tienen una representación estándar en ese formato.
+
+La función `list_artifacts()` del cliente entrega sólo el primer nivel de una carpeta. Definamos una función que recorra también las subcarpetas:
+
+```{python}
+def list_artifact_paths(run_id, path=None):
+    """Lista en forma recursiva las rutas de los artefactos de una corrida.
+
+    Parámetros:
+        run_id: Identificador de la corrida.
+        path: Carpeta de artefactos desde la que se recorre; None para la raíz.
+
+    Retorna:
+        Lista con la ruta relativa de cada archivo.
+    """
+    paths = []
+    for item_i in client.list_artifacts(run_id, path):
+        if item_i.is_dir:
+            paths.extend(list_artifact_paths(run_id, item_i.path))
+        else:
+            paths.append(item_i.path)
+    return paths
+```
+
+Listemos los artefactos de la corrida de la red elástica:
+
+```{python}
+# Listamos todos los artefactos de la corrida.
+print(list_artifact_paths(enet_run_id))
+```
+
+Cada función dejó su archivo en la carpeta que indicamos, y la interfaz de <strong><font color='darkmagenta'>MLflow</font></strong> reconoce el tipo de cada uno: Muestra la figura como imagen, el diccionario como JSON y la tabla con sus columnas.
+
+::: {.callout-note}
+## Métricas del sistema
+
+<strong><font color='darkmagenta'>MLflow</font></strong> puede registrar también el uso de recursos del computador durante una corrida: Procesador, memoria, disco, red y, si las hay, tarjetas gráficas. Se activa con `mlflow.start_run(log_system_metrics=True)` y requiere la librería `psutil`. Las métricas aparecen con el prefijo `system/`, por ejemplo `system/cpu_utilization_percentage`, y se toman cada 10 s por defecto. En el sensor de P80, que entrena en segundos, no aportan nada, pero en un entrenamiento de horas en un servidor compartido permiten saber si el cuello de botella es la memoria o el procesador.
+:::
+
+## Corridas anidadas y búsquedas
+
+**Ejemplo 2.1 – El camino de regularización de la red elástica:** En la clase anterior fijamos $\alpha = 0.4$ en la red elástica después de unas pocas pruebas. Ahora queremos documentar la decisión: Registrar el error de validación y el número de variables que conserva el modelo para una grilla de valores de $\alpha$, agrupados bajo una corrida madre. Recordemos que con `l1_ratio=1.0` la penalización es sólo del tipo L1, que lleva coeficientes exactamente a cero, así que al aumentar $\alpha$ el modelo descarta variables.
+
+Usemos una grilla de 15 valores espaciados en escala logarítmica entre 0.01 y 20, y una corrida hija por valor:
+
+```{python}
+# Definimos la grilla de alpha en escala logarítmica.
+alpha_grid = np.logspace(-2, np.log10(20), 15)
+
+# Registramos una corrida madre y una corrida hija por cada alpha.
+with mlflow.start_run(run_name="camino-regularizacion") as parent_run:
+    mlflow.log_params({"l1_ratio": 1.0, "n_alphas": len(alpha_grid)})
+    for alpha_i in alpha_grid:
+        with mlflow.start_run(run_name=f"alpha-{alpha_i:.3f}", nested=True):
+            model_i = make_pipeline(
+                StandardScaler(),
+                ElasticNet(alpha=alpha_i, l1_ratio=1.0),
+            ).fit(X_train, y_train)
+            coefficients_i = model_i[-1].coef_
+            mlflow.log_param("alpha", round(alpha_i, 4))
+            mlflow.log_metrics(
+                {
+                    "alpha_value": alpha_i,
+                    "rmse_valid": root_mean_squared_error(y_valid, model_i.predict(X_valid)),
+                    "n_features_used": int(np.sum(coefficients_i != 0)),
+                }
+            )
+
+parent_run_id = parent_run.info.run_id
+```
+
+Registramos $\alpha$ dos veces: Como parámetro, porque es una entrada de la corrida, y como métrica (`alpha_value`), porque sólo las métricas se pueden comparar y ordenar como números en una búsqueda. Enseguida veremos por qué.
+
+Recuperemos las corridas hijas. La etiqueta de sistema `mlflow.parentRunId` vincula cada hija con su madre, y nos permite filtrarlas:
+
+```{python}
+# Buscamos las corridas hijas, ordenadas por alpha.
+path_runs = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string=f"tags.mlflow.parentRunId = '{parent_run_id}'",
+    order_by=["metrics.alpha_value ASC"],
+)
+regularization_path = path_runs[
+    [
+        "metrics.alpha_value",
+        "metrics.rmse_valid",
+        "metrics.n_features_used",
+    ]
+].rename(columns=lambda name_i: name_i.removeprefix("metrics."))
+
+# Identificamos el mejor alpha y lo registramos en la corrida madre.
+best_path = regularization_path.loc[regularization_path["rmse_valid"].idxmin()]
+client.log_metric(parent_run_id, "best_alpha", best_path["alpha_value"])
+client.log_metric(parent_run_id, "best_rmse_valid", best_path["rmse_valid"])
+
+# Calculamos el RMSE de la persistencia en validación como referencia.
+persistence_rmse = root_mean_squared_error(y_valid, persistence.loc[valid.index])
+regularization_path.round(3)
+```
+
+```{python}
+#| label: fig-camino-regularizacion
+#| fig-cap: "Camino de regularización de la red elástica, reconstruido desde las corridas hijas registradas en MLflow. Arriba, el RMSE de validación de cada valor de alpha y el de la persistencia como referencia. Abajo, el número de variables con coeficiente distinto de cero. Con alpha bajo el modelo usa las nueve variables y se equivoca más que con una regularización moderada; con alpha alto descarta casi todas y su error sube hasta superar al de la persistencia."
+# Dibujamos el error de validación y el número de variables en función de alpha.
+fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+axes[0].plot(
+    regularization_path["alpha_value"],
+    regularization_path["rmse_valid"],
+    marker="o",
+    color="#0072B2",
+    label="Red elástica",
+)
+axes[0].axhline(persistence_rmse, color="#666666", ls="--", label="Persistencia")
+axes[0].set_ylabel("RMSE de validación (µm)")
+axes[0].set_title("Error de validación", loc="left", fontweight="bold")
+axes[0].legend(loc="upper left")
+axes[1].step(
+    regularization_path["alpha_value"],
+    regularization_path["n_features_used"],
+    where="mid",
+    color="#D55E00",
+)
+axes[1].set_ylim(0, len(FEATURES) + 0.5)
+axes[1].set_xscale("log")
+axes[1].set_xlabel("Alpha (escala logarítmica)")
+axes[1].set_ylabel("Variables usadas")
+axes[1].set_title("Variables con coeficiente distinto de cero", loc="left", fontweight="bold")
+plt.show()
+```
+
+Usamos líneas que unen los puntos porque la grilla recorre un mismo parámetro continuo y nos interesa la forma de la curva. El mínimo del RMSE de validación está en $\alpha \approx 1.3$, con 15.46 µm y sólo cuatro variables, mientras que el valor que fijamos a mano en la clase anterior, $\alpha = 0.4$, usa casi todas las variables y se equivoca 15.85 µm. La diferencia es pequeña, pero el modelo más regularizado es también más simple de explicar en la planta. Ahora esa información quedó documentada: Cualquiera puede abrir la corrida madre, ver el mejor $\alpha$ registrado como métrica y revisar las 15 corridas que lo respaldan.
+
+Notemos que al escoger $\alpha$ buscamos justamente el menor de los errores calculados con estos días. Si utilizásemos ese mínimo para estimar el desempeño de la red con datos nuevos, tenderíamos a ser demasiado optimistas. El error que observemos en otro período bien podría ser mayor o menor, dependiendo, entre otras cosas, del mineral que procesemos. ◼︎
+
+### La sintaxis de búsqueda
+
+Las búsquedas que hicimos usan un pequeño lenguaje de filtros, parecido a la cláusula `WHERE` de <strong><font color='firebrick'>SQL</font></strong>. Cada condición tiene la forma `prefijo.nombre comparador valor`, y el prefijo indica dónde buscar:
+
+| Prefijo | Ejemplo | Comparadores admitidos |
+|---|---|---|
+| `metrics.` | `metrics.rmse_valid < 16` | `=`, `!=`, `<`, `<=`, `>`, `>=` |
+| `params.` | `params.l1_ratio = '1.0'` | `=`, `!=`, `LIKE`, `ILIKE`, `IS NULL`, `IS NOT NULL` |
+| `tags.` | `tags.revision = 'pendiente'` | `=`, `!=`, `LIKE`, `ILIKE`, `IS NULL`, `IS NOT NULL` |
+| `attributes.` | `attributes.status = 'FAILED'` | Depende del atributo: Texto para `status` y `run_name`, números para `start_time` |
+| `dataset.` | `dataset.name = 'p80-entrenamiento'` | `=`, `!=`, `LIKE`, `ILIKE` |
+
+: Prefijos del lenguaje de búsqueda de corridas de MLflow y sus comparadores. {#tbl-sintaxis-busqueda}
+
+Los comparadores `LIKE` e `ILIKE` buscan patrones de texto, donde `%` representa cualquier secuencia de caracteres. `ILIKE` no distingue mayúsculas de minúsculas. Los valores de texto van entre comillas simples y los nombres con caracteres especiales, como un punto, entre comillas invertidas, por ejemplo `` tags.`mlflow.parentRunId` ``, aunque en la práctica <strong><font color='darkmagenta'>MLflow</font></strong> también acepta el nombre sin comillas.
+
+La tabla anticipa la limitación que mencionamos al registrar $\alpha$ dos veces. Como los parámetros se guardan como texto, no admiten comparaciones de orden:
+
+```{python}
+# Intentamos buscar las corridas con alpha mayor que 1 usando el parámetro.
+try:
+    mlflow.search_runs(
+        experiment_ids=[experiment_id],
+        filter_string="params.alpha > '1'",
+    )
+except mlflow.exceptions.MlflowException as error:
+    if "Invalid comparator" not in str(error):
+        raise
+    print(f"{type(error).__name__}: {error.message}")
+else:
+    raise AssertionError("Se aceptó el comparador numérico.")
+```
+
+Aunque la búsqueda lo permitiera, comparar textos daría resultados engañosos, porque en orden alfabético `"10.0"` es menor que `"2.0"`. Con la métrica `alpha_value` la misma búsqueda funciona:
+
+```{python}
+# Buscamos las mismas corridas usando la métrica.
+high_alpha = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string="metrics.alpha_value > 1",
+)
+print(f"Corridas con alpha mayor que 1: {len(high_alpha)}")
+```
+
+Las condiciones se combinan sólo con `AND`. El lenguaje no tiene `OR`: Para unir dos conjuntos hay que hacer dos búsquedas y concatenar sus resultados en <strong><font color='darkmagenta'>Pandas</font></strong>. Combinemos tres condiciones para encontrar las corridas hijas que conservan pocas variables y aun así se equivocan menos que la persistencia:
+
+```{python}
+# Combinamos condiciones sobre la madre, el número de variables y el error.
+parsimonious = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string=(
+        f"tags.mlflow.parentRunId = '{parent_run_id}' "
+        f"AND metrics.n_features_used <= 5 "
+        f"AND metrics.rmse_valid < {persistence_rmse:.3f}"
+    ),
+    order_by=["metrics.rmse_valid ASC"],
+)
+parsimonious[["tags.mlflow.runName", "metrics.n_features_used", "metrics.rmse_valid"]].round(3)
+```
+
+Otros argumentos completan la búsqueda. `max_results` limita el número de corridas, lo que importa en experimentos con miles de ellas, y `run_view_type` decide si se incluyen las corridas borradas, que por defecto quedan fuera. Por último, `output_format="list"` entrega objetos `Run`, como los de `get_run()`, en vez de un DataFrame, lo que es más cómodo cuando necesitamos recorrer las corridas en un programa. Busquemos las corridas fallidas del experimento, la consulta que haríamos cada mañana en un pipeline que entrena todas las noches:
+
+```{python}
+# Buscamos las corridas fallidas y mostramos el motivo anotado.
+for run_i in mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string="attributes.status = 'FAILED'",
+    output_format="list",
+):
+    print(run_i.info.run_name, run_i.data.tags.get("motivo_falla"))
+```
+
+## Los modelos de MLflow
+
+### El formato MLmodel
+
+Hasta aquí registramos métricas y archivos de una red elástica, pero no el modelo mismo. Un modelo de <strong><font color='darkmagenta'>MLflow</font></strong> no es sólo el archivo con los coeficientes: Es una carpeta con todo lo que otro programa necesita para cargarlo y usarlo sin conocer el código que lo entrenó. Registremos la red elástica con un ejemplo de entrada, que <strong><font color='darkmagenta'>MLflow</font></strong> usa para deducir la firma del modelo:
+
+```{python}
+# Registramos la red elástica como modelo, con sus hiperparámetros y un ejemplo de entrada.
+with mlflow.start_run(run_name="red-elastica-modelo") as run:
+    enet_info = mlflow.sklearn.log_model(
+        enet,
+        name="sensor-p80",
+        input_example=X_train.head(3),
+        params={"alpha": 0.4, "l1_ratio": 1.0},
+    )
+    mlflow.log_metric(
+        "rmse_valid",
+        root_mean_squared_error(y_valid, enet.predict(X_valid)),
+        model_id=enet_info.model_id,
+    )
+
+print(enet_info.model_id)
+```
+
+Bajemos la carpeta del modelo y veamos qué contiene:
+
+```{python}
+# Descargamos la carpeta del modelo y listamos sus archivos.
+enet_dir = Path(
+    mlflow.artifacts.download_artifacts(
+        f"models:/{enet_info.model_id}",
+        dst_path=str(WORK_DIR / "descargas" / "red-elastica"),
+    )
+)
+print(sorted(path_i.name for path_i in enet_dir.iterdir()))
+```
+
+Cada archivo cumple una función:
+
+- **`MLmodel`:** La ficha del modelo, en formato YAML. Dice cómo cargarlo, con qué versión de Python y de cada librería se guardó y cuál es su firma.
+- **`model.skops`:** El modelo propiamente tal, serializado.
+- **`requirements.txt`, `python_env.yaml` y `conda.yaml`:** Las dependencias necesarias para cargarlo, en los tres formatos que entienden las herramientas de entornos de Python.
+- **`input_example.json`:** El ejemplo de entrada que pasamos al registrarlo.
+- **`serving_input_example.json`:** El mismo ejemplo, en el formato que espera el servicio de predicción, que usaremos en la tercera clase.
+
+Leamos la ficha. Omitimos las líneas con rutas locales e identificadores, que no aportan a la lectura:
+
+```{python}
+# Definimos las claves que no mostraremos y la función que imprime la ficha.
+HIDDEN_KEYS = ("artifact_path", "model_id", "model_uuid", "utc_time_created", "uri:")
+
+
+def print_mlmodel(model_dir):
+    """Imprime la ficha MLmodel de un modelo descargado, sin rutas ni identificadores.
+
+    Parámetros:
+        model_dir: Carpeta del modelo descargado.
+
+    Retorna:
+        None. Imprime la ficha en pantalla.
+    """
+    lines = (model_dir / "MLmodel").read_text(encoding="utf-8").splitlines()
+    visible = [line_i for line_i in lines if not any(key_j in line_i for key_j in HIDDEN_KEYS)]
+    print("\n".join(visible))
+```
+
+```{python}
+# Mostramos la ficha de la red elástica.
+print_mlmodel(enet_dir)
+```
+
+La sección `flavors` es la idea central del formato. Un **sabor** (del inglés *flavor*) es una manera de cargar el modelo. Este modelo tiene dos. El sabor `sklearn` lo carga como un objeto de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, con todos sus métodos y atributos, útil si queremos, por ejemplo, revisar sus coeficientes. El sabor `python_function` (o **pyfunc**) lo carga como un objeto genérico con un único método, `predict()`, que recibe un DataFrame y entrega estimaciones. Este segundo sabor es el que hace posible que una misma herramienta sirva modelos de librerías distintas: El servicio de predicción no necesita saber si el modelo es de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> o de <strong><font color='darkmagenta'>XGBoost</font></strong>, porque todos tienen `predict()`.
+
+La línea `serialization_format: skops` merece una aclaración. Tradicionalmente, los modelos de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> se guardaban con `pickle`, el formato de serialización de Python. El problema de `pickle` es que cargar un archivo puede ejecutar código arbitrario: Abrir un modelo de origen desconocido equivale a ejecutar un programa desconocido. `skops` es un formato pensado para modelos de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> que, al cargar, sólo acepta los tipos de objetos que reconoce como seguros. Las versiones recientes de <strong><font color='darkmagenta'>MLflow</font></strong> lo usan por defecto.
+
+### Modelos registrados y sus versiones
+
+Desde la versión 3, cada llamada a `log_model()` crea un **modelo registrado** (del inglés *logged model*), una entidad con su propio identificador, `model_id`, que empieza con `m-`. Al registrar la red elástica le asociamos sus hiperparámetros con el argumento `params`, y al registrar su error pasamos `model_id`, de modo que la métrica queda vinculada a la corrida y también al modelo.
+
+Esa vinculación permite tratar los modelos como versiones comparables. Registremos otras dos redes elásticas del camino de regularización, la de $\alpha$ mínimo y la mejor de la grilla, y busquemos después los modelos del experimento ordenados por su error:
+
+```{python}
+# Registramos dos redes elásticas más, cada una con su error vinculado al modelo.
+for alpha_i in [0.01, round(best_path["alpha_value"], 3)]:
+    model_i = make_pipeline(
+        StandardScaler(),
+        ElasticNet(alpha=alpha_i, l1_ratio=1.0),
+    ).fit(X_train, y_train)
+    with mlflow.start_run(run_name=f"red-elastica-alpha-{alpha_i}"):
+        info_i = mlflow.sklearn.log_model(
+            model_i,
+            name="sensor-p80",
+            input_example=X_train.head(3),
+            params={"alpha": alpha_i, "l1_ratio": 1.0},
+        )
+        mlflow.log_metric(
+            "rmse_valid",
+            root_mean_squared_error(y_valid, model_i.predict(X_valid)),
+            model_id=info_i.model_id,
+        )
+```
+
+```{python}
+# Buscamos los modelos registrados del experimento, ordenados por su error de validación.
+logged_models = mlflow.search_logged_models(
+    experiment_ids=[experiment_id],
+    filter_string="name = 'sensor-p80'",
+    order_by=[{"field_name": "metrics.rmse_valid", "ascending": True}],
+    output_format="list",
+)
+for model_i in logged_models:
+    rmse_i = {metric_j.key: metric_j.value for metric_j in model_i.metrics}["rmse_valid"]
+    print(f"{model_i.model_id[:10]}  alpha={model_i.params['alpha']:<6}  rmse_valid={rmse_i:.2f}")
+```
+
+Las tres versiones comparten el nombre `sensor-p80` y se distinguen por su identificador, sus parámetros y sus métricas. Ésta es la primera noción de **versionado** de modelos en <strong><font color='darkmagenta'>MLflow</font></strong>: Cada entrenamiento produce un modelo nuevo e inmutable, que se puede comparar, cargar y auditar por separado. Lo que todavía no tenemos es una forma de decir cuál de ellos está en uso. Eso lo resuelve el **registro de modelos**, que asigna números de versión y alias, como `campeon`, a los modelos aprobados. Lo veremos en la tercera clase.
+
+### La firma de un modelo
+
+La **firma** (del inglés *signature*) describe qué recibe y qué entrega un modelo: El nombre y el tipo de cada columna de entrada y la forma de la salida. Como pasamos un ejemplo de entrada, <strong><font color='darkmagenta'>MLflow</font></strong> la dedujo con la función `infer_signature()`. Carguemos el modelo con el sabor pyfunc y leamos su firma:
+
+```{python}
+# Cargamos la red elástica como modelo genérico y mostramos su firma.
+enet_pyfunc = mlflow.pyfunc.load_model(f"models:/{enet_info.model_id}")
+print(enet_pyfunc.metadata.signature)
+```
+
+La entrada es una firma **por columnas**: Nueve columnas con nombre, todas de tipo `double` (un número decimal de 64 bits) y todas obligatorias (`required`). Obligatoria significa que la columna debe estar presente, no que cada valor deba existir: Una columna con `NaN` cumple la firma. La salida es una sola columna sin nombre, también de tipo `double`, porque la red elástica entrega un número por fila. Además de las firmas por columnas, <strong><font color='darkmagenta'>MLflow</font></strong> ofrece firmas de **tensores**, que describen arreglos numéricos por su tipo y su forma, para datos como imágenes, donde lo que importa son las dimensiones del arreglo y no el nombre de cada valor.
+
+La firma no es sólo documentación: El sabor pyfunc la **hace cumplir** antes de llamar al modelo. En la clase anterior vimos que una columna faltante produce un error. Veamos qué pasa con otros desvíos habituales cuando los datos llegan de un historizador. Primero, una columna adicional que el modelo no usa:
+
+```{python}
+# Agregamos una columna que el modelo no conoce.
+sample = X_valid.head(3)
+print(enet_pyfunc.predict(sample.assign(sag_speed_rpm=9.8)).round(1))
+```
+
+La columna adicional se descarta sin aviso, porque la firma sólo exige las columnas que conoce. Ahora, un valor de texto en una columna numérica, algo que ocurre cuando el historizador marca un dato malo con una palabra en vez de dejarlo vacío:
+
+```{python}
+# Reemplazamos la presión de un día por un texto.
+bad_sample = sample.astype({"cyclone_pressure_bar": "object"})
+bad_sample.iloc[0, bad_sample.columns.get_loc("cyclone_pressure_bar")] = "Bad"
+
+try:
+    enet_pyfunc.predict(bad_sample)
+except mlflow.exceptions.MlflowException as error:
+    if "cyclone_pressure_bar" not in str(error):
+        raise
+    print(f"{type(error).__name__}: {str(error).split('Error: ')[-1]}")
+else:
+    raise AssertionError("Se aceptó la presión en formato incorrecto.")
+```
+
+Fíjense en que el mensaje identifica tanto la columna `cyclone_pressure_bar` como el tipo de dato que esperábamos recibir. Veamos ahora un caso algo menos evidente en que todos los valores que le entregamos al sensor son numéricos.
+
+**Ejemplo 2.2 – Un historizador que entrega enteros:** Supongamos que el sistema que consultará el sensor redondea la alimentación al molino SAG a toneladas enteras antes de enviarla, de modo que la columna `feed_tph` llega como entero en vez de decimal. Probemos dos tipos de entero, de 32 y de 64 bits:
+
+```{python}
+# Convertimos la alimentación a enteros de 32 y de 64 bits.
+integer_types = ["int32", "int64"]
+for type_i in integer_types:
+    sample_i = sample.copy()
+    sample_i["feed_tph"] = sample_i["feed_tph"].round().astype(type_i)
+    try:
+        estimates_i = enet_pyfunc.predict(sample_i)
+        print(f"{type_i}: Estimaciones {estimates_i.round(1)}")
+    except mlflow.exceptions.MlflowException as error:
+        if type_i != "int64" or "feed_tph" not in str(error):
+            raise
+        print(f"{type_i}: {type(error).__name__}: {str(error).split('Error: ')[-1]}")
+    else:
+        assert type_i == "int32"
+```
+
+El resultado parece caprichoso, pero tiene una razón. Un número decimal de 64 bits (`double`) guarda 53 bits de precisión, así que representa exactamente todos los enteros de 32 bits, pero no todos los de 64: Por sobre $2^{53} \approx 9 \times 10^{15}$, dos enteros distintos pueden convertirse en el mismo decimal. <strong><font color='darkmagenta'>MLflow</font></strong> sólo hace las conversiones que no pueden perder información, y como no revisa los valores sino el tipo, rechaza toda la columna. <strong><font color='darkmagenta'>Pandas</font></strong>, por su parte, crea por defecto los enteros como `int64`, así que éste es el caso más común.
+
+La alimentación nunca llegará a $10^{15}$ t/h, así que en nuestro caso la conversión sería segura. La solución depende de quién controla qué. Si controlamos al cliente, convertimos las columnas a `float64` antes de enviarlas. Si no, hay que acordar con quien opera ese sistema el tipo de cada columna, porque la firma fija un solo tipo por columna, como veremos en la próxima sección. Lo que no conviene es eliminar la firma, porque perderíamos también el control sobre los textos y las columnas faltantes. ◼︎
+
+### El ejemplo de entrada y el formato de servicio
+
+El ejemplo de entrada cumple dos funciones además de deducir la firma: Documenta cómo se ve una entrada válida y permite verificar que el modelo funciona con esa entrada en el formato del servicio de predicción. Ese formato es un JSON con una estructura fija; para un DataFrame, la más común es `dataframe_split`, que separa los nombres de las columnas de los valores. Convirtamos un día de validación a ese formato y comprobemos que el modelo lo acepta:
+
+```{python}
+# Convertimos un día de validación al formato del servicio y lo validamos contra el modelo.
+serving_input = convert_input_example_to_serving_input(X_valid.head(1))
+print(json.dumps(json.loads(serving_input), indent=None)[:200] + "...")
+print(validate_serving_input(f"models:/{enet_info.model_id}", serving_input).round(1))
+```
+
+La función `validate_serving_input()` carga el modelo y lo llama exactamente como lo haría el servicio. Es una prueba barata que conviene ejecutar antes de desplegar, y la usaremos en la tercera clase como parte de la integración continua.
+
+### Dependencias
+
+Un modelo guardado sólo es útil si otro computador puede cargarlo, y para eso necesita las mismas librerías, en versiones compatibles. <strong><font color='darkmagenta'>MLflow</font></strong> anota esas dependencias al guardar el modelo. Si no le decimos cuáles son, las **infiere**: Carga el modelo en un proceso aparte y registra los paquetes que se importaron. Veamos la lista que infirió para la red elástica:
+
+```{python}
+# Mostramos las dependencias inferidas de la red elástica.
+print((enet_dir / "requirements.txt").read_text(encoding="utf-8"))
+```
+
+La lista incluye <strong><font color='darkmagenta'>MLflow</font></strong>, <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, <strong><font color='darkmagenta'>Numpy</font></strong>, <strong><font color='darkmagenta'>Scipy</font></strong> y `skops`, que el modelo sí necesita, pero también paquetes que no usa en absoluto. Aparecen porque alguna de esas librerías los importa de manera opcional al cargarse cuando están instalados, y el entorno con que se construye este sitio tiene muchas librerías instaladas. La inferencia anota lo que se importó, no lo que el modelo necesita. En un servicio de predicción, cada paquete innecesario agrega minutos de instalación y cientos de megabytes a la imagen del contenedor, y algunos, como las librerías de cálculo en tarjetas gráficas, pueden ni siquiera instalarse en el servidor de destino.
+
+La solución es declarar las dependencias en forma explícita. `log_model()` acepta dos argumentos para eso:
+
+- **`pip_requirements`:** Reemplaza por completo la lista inferida.
+- **`extra_pip_requirements`:** Agrega paquetes a la lista inferida, por ejemplo una librería que el modelo importa sólo al predecir.
+
+El archivo `python_env.yaml` complementa la lista con la versión de Python:
+
+```{python}
+# Mostramos la versión de Python y las herramientas de construcción del entorno.
+print((enet_dir / "python_env.yaml").read_text(encoding="utf-8"))
+```
+
+Cuando sirvamos el modelo en la tercera clase, <strong><font color='darkmagenta'>MLflow</font></strong> podrá crear un entorno nuevo a partir de estos archivos, con la opción `--env-manager`, o construir una imagen de contenedor con ellos. Si nuestro modelo depende de módulos propios (por ejemplo, las funciones de limpieza del proyecto de <strong><font color='darkmagenta'>Kedro</font></strong>), el argumento `code_paths` copia esos archivos dentro de la carpeta del modelo, para que viajen con él.
+
+## Modelos a la medida con PythonModel
+
+La red elástica guardada con el sabor de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> hace exactamente lo que hace el objeto de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>: Recibe nueve columnas y entrega un número por fila. En operación, el sensor necesita más. Un día puede llegar sin alguna señal, y entonces el sensor debería marcar esa estimación como no disponible en vez de fallar con toda la consulta. Y como el modelo es lineal, puede entregar valores físicamente imposibles cuando las variables salen del rango de entrenamiento, así que conviene acotarlas al rango de P80 que consideramos válido en la limpieza de los ensayos, entre 100 y 550 µm.
+
+Para envolver un modelo con lógica propia, <strong><font color='darkmagenta'>MLflow</font></strong> ofrece la clase `PythonModel`. Escribimos una clase que hereda de ella e implementamos dos métodos:
+
+- **`load_context()`:** Se ejecuta una vez, al cargar el modelo. Recibe un objeto `context` cuyo atributo `artifacts` contiene las rutas de los archivos que empaquetamos con el modelo. Aquí cargamos la red elástica.
+- **`predict()`:** Se ejecuta en cada consulta. Recibe la entrada y, opcionalmente, parámetros de inferencia, y entrega la salida.
+
+La @fig-sensor-pythonmodel muestra el recorrido de una consulta por el sensor a la medida:
+
+```{mermaid}
+%%| label: fig-sensor-pythonmodel
+%%| fig-cap: "Recorrido de una consulta por el sensor de P80 empaquetado con PythonModel. La entrada se convierte a números decimales, las filas con alguna señal faltante se separan, la red elástica estima el P80 de las filas completas y el resultado se acota al rango físico válido. La salida incluye la estimación, una marca de entrada válida y una alerta configurable con un parámetro de inferencia. Los colores indican la función de cada elemento: datos en azul, pasos de la lógica propia en gris, el modelo entrenado en rojo y la salida en verde."
+flowchart TB
+    IN[("Días con las<br/>nueve señales")] --> CAST["Convertir a<br/>float64"]
+    CAST --> CHK["Separar filas<br/>con NaN"]
+    CHK --> EN{{"Red elástica<br/><br/>enet.joblib"}}
+    EN --> CLIP["Acotar a<br/>100 a 550 µm"]
+    CLIP --> OUT[("p80_um<br/>valid_input<br/>alert")]
+    PAR["Parámetro<br/>alert_um"] -.-> CLIP
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class IN data
+    class CAST,CHK,CLIP,PAR step
+    class EN central
+    class OUT result
+```
+
+Definamos la clase. Las constantes del rango físico quedan como atributos de clase, para que cualquiera que lea el código las encuentre:
+
+```{python}
+class P80Sensor(mlflow.pyfunc.PythonModel):
+    """Sensor virtual de P80: Red elástica con validación de entrada y acotamiento físico."""
+
+    P80_MIN_UM = 100.0
+    P80_MAX_UM = 550.0
+
+    def load_context(self, context):
+        """Carga la red elástica empaquetada como artefacto.
+
+        Parámetros:
+            context: Contexto de MLflow, con las rutas de los artefactos del modelo.
+
+        Retorna:
+            None.
+        """
+        self.regressor = joblib.load(context.artifacts["regressor"])
+
+    def predict(
+        self,
+        context,
+        model_input: pd.DataFrame,
+        params: dict | None = None,
+    ) -> pd.DataFrame:
+        """Estima el P80 de cada día con todas sus señales disponibles.
+
+        Parámetros:
+            context: Contexto de MLflow.
+            model_input: DataFrame con las nueve variables del circuito.
+            params: Diccionario opcional con el umbral de alerta alert_um, en µm.
+
+        Retorna:
+            DataFrame con la estimación acotada, la marca de entrada válida y la alerta.
+        """
+        alert_um = (params or {}).get("alert_um", 300.0)
+        features = model_input[FEATURES].astype("float64")
+        valid_rows = features.notna().all(axis=1).to_numpy()
+        estimates = np.full(len(features), np.nan)
+        estimates[valid_rows] = self.regressor.predict(features[valid_rows])
+        estimates = np.clip(estimates, self.P80_MIN_UM, self.P80_MAX_UM)
+        return pd.DataFrame(
+            {
+                "p80_um": estimates,
+                "valid_input": valid_rows,
+                "alert": estimates > alert_um,
+            },
+            index=model_input.index,
+        )
+```
+
+Anotamos los tipos de `predict()` con `pd.DataFrame`. <strong><font color='darkmagenta'>MLflow</font></strong> recomienda anotarlos siempre y, con ese tipo, no agrega ninguna validación propia, así que la que manda es la firma que escribiremos. Notemos también que la clase usa la lista global `FEATURES`. Al registrar el modelo, <strong><font color='darkmagenta'>MLflow</font></strong> serializa la clase con `cloudpickle`, una variante de `pickle` capaz de guardar también las variables globales que la clase usa, así que la lista viaja con el modelo. Volveremos sobre este mecanismo al final de la sección.
+
+Para registrar el modelo, guardamos primero la red elástica en un archivo, que pasamos como artefacto. Esta vez escribimos la firma a mano, porque queremos tres cosas que `infer_signature()` no puede deducir: Que las nueve columnas sean obligatorias, que la salida tenga nombres y tipos, y que el modelo acepte el parámetro de inferencia `alert_um`. Las dependencias también van explícitas:
+
+```{python}
+# Guardamos la red elástica en un archivo para empaquetarla como artefacto.
+regressor_path = WORK_DIR / "enet.joblib"
+joblib.dump(enet, regressor_path)
+
+# Escribimos la firma: Entradas, salidas y parámetros de inferencia.
+sensor_signature = ModelSignature(
+    inputs=Schema([ColSpec("double", feature_i) for feature_i in FEATURES]),
+    outputs=Schema(
+        [
+            ColSpec("double", "p80_um"),
+            ColSpec("boolean", "valid_input"),
+            ColSpec("boolean", "alert"),
+        ]
+    ),
+    params=ParamSchema([ParamSpec("alert_um", "double", 300.0)]),
+)
+
+# Registramos el sensor a la medida con dependencias explícitas.
+with mlflow.start_run(run_name="sensor-p80-pythonmodel") as run:
+    sensor_info = mlflow.pyfunc.log_model(
+        name="sensor-p80-operacion",
+        python_model=P80Sensor(),
+        artifacts={"regressor": str(regressor_path)},
+        signature=sensor_signature,
+        input_example=X_train.head(3),
+        pip_requirements=[
+            f"scikit-learn=={sklearn.__version__}",
+            f"pandas=={pd.__version__}",
+            f"numpy=={np.__version__}",
+            f"joblib=={joblib.__version__}",
+        ],
+    )
+
+# Descargamos el sensor y mostramos sus dependencias.
+sensor_dir = Path(
+    mlflow.artifacts.download_artifacts(
+        f"models:/{sensor_info.model_id}",
+        dst_path=str(WORK_DIR / "descargas" / "sensor"),
+    )
+)
+print((sensor_dir / "requirements.txt").read_text(encoding="utf-8"))
+```
+
+La lista de dependencias tiene ahora cinco líneas: Las cuatro que declaramos y <strong><font color='darkmagenta'>MLflow</font></strong>, que se agrega siempre. Carguemos el sensor y consultémoslo con tres días de validación, uno de ellos sin presión de hidrociclones:
+
+```{python}
+# Preparamos tres días de validación, uno sin presión de hidrociclones.
+query = X_valid.head(3).copy()
+query.iloc[1, query.columns.get_loc("cyclone_pressure_bar")] = np.nan
+
+# Cargamos el sensor y lo consultamos con el umbral de alerta por defecto.
+sensor = mlflow.pyfunc.load_model(f"models:/{sensor_info.model_id}")
+sensor.predict(query)
+```
+
+El día sin presión quedó marcado como entrada no válida, con `NaN` en la estimación, y los otros dos días recibieron su estimación sin que la consulta completa fallara. Ahora cambiemos el umbral de alerta con un parámetro de inferencia:
+
+```{python}
+# Consultamos con un umbral de alerta más bajo.
+sensor.predict(query, params={"alert_um": 260.0})
+```
+
+El parámetro `alert_um` permite que cada consumidor del sensor elija su umbral sin entrenar ni registrar otro modelo. Como lo declaramos en la firma, queda documentado junto al modelo, con su tipo y su valor por defecto.
+
+Volvamos al caso del ejemplo (2.2). La conversión a `float64` de `predict()` no lo resuelve: La firma del sensor declara las nueve columnas como `double` y se hace cumplir antes de llamar a `predict()`, así que una alimentación de tipo `int64` se rechaza antes de llegar a la conversión. Si declaráramos esa columna como `long` (entero de 64 bits), el sensor aceptaría enteros pero rechazaría los decimales, porque convertir un decimal en entero puede perder información. La conversión de `predict()` sí sirve para los tipos que la firma acepta, como los enteros de 32 bits, que el regresor recibe así en el formato que espera. El tipo de cada columna es una decisión de diseño que conviene acordar con quien opera el sistema que consulta el sensor, no un detalle de implementación.
+
+### Firmas a partir de tipos con Pydantic
+
+<strong><font color='darkmagenta'>MLflow</font></strong> 3 ofrece una segunda manera de declarar la entrada de un `PythonModel`: Anotar el método `predict()` con **tipos de Python**, en vez de escribir una firma. Si la anotación usa un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong>, <strong><font color='darkmagenta'>MLflow</font></strong> deduce la firma de él y, en cada consulta, valida la entrada con <strong><font color='darkmagenta'>Pydantic</font></strong>, incluidas las restricciones de cada campo. Es la misma idea del [módulo de Pydantic](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/validacion-de-datos-con-pydantic/introduccion-a-pydantic/), aplicada en la puerta de entrada del modelo.
+
+Definamos un modelo de <strong><font color='darkmagenta'>Pydantic</font></strong> para un día del circuito, con rangos físicos para tres variables, y una variante del sensor que lo use. Para mantener el ejemplo breve, la variante recibe las nueve variables pero sólo restringe tres:
+
+```{python}
+class CircuitDay(pydantic.BaseModel):
+    """Un día de operación del circuito de molienda, con rangos físicos plausibles."""
+
+    feed_tph: float = pydantic.Field(gt=0, le=4000)
+    sag_kwh_t: float
+    ball_mill_kwh_t: float
+    sag_solids_pct: float = pydantic.Field(ge=50, le=90)
+    cyclone_pressure_bar: float = pydantic.Field(gt=0, le=3)
+    pebbles_ratio: float
+    water_m3_t: float
+    ore_bwi_kwh_t: float
+    ore_axb: float
+
+
+class TypedP80Sensor(mlflow.pyfunc.PythonModel):
+    """Sensor virtual de P80 con la entrada validada por Pydantic."""
+
+    def load_context(self, context):
+        """Carga la red elástica empaquetada como artefacto.
+
+        Parámetros:
+            context: Contexto de MLflow, con las rutas de los artefactos del modelo.
+
+        Retorna:
+            None.
+        """
+        self.regressor = joblib.load(context.artifacts["regressor"])
+
+    def predict(self, model_input: list[CircuitDay], params=None) -> list[float]:
+        """Estima el P80 de cada día validado.
+
+        Parámetros:
+            model_input: Lista de días del circuito, ya validados por Pydantic.
+            params: No se usa.
+
+        Retorna:
+            Lista con la estimación de P80 de cada día, en µm.
+        """
+        features = pd.DataFrame([day_i.model_dump() for day_i in model_input])[FEATURES]
+        return self.regressor.predict(features).tolist()
+```
+
+Registremos la variante sin firma: La deduce de las anotaciones. Como entrada de ejemplo usamos una lista de diccionarios, que es lo que describe `list[CircuitDay]`:
+
+```{python}
+# Convertimos tres días de entrenamiento en una lista de diccionarios.
+typed_example = X_train.head(3).to_dict(orient="records")
+
+# Registramos el sensor con tipos y lo cargamos.
+with mlflow.start_run(run_name="sensor-p80-pydantic"):
+    typed_info = mlflow.pyfunc.log_model(
+        name="sensor-p80-pydantic",
+        python_model=TypedP80Sensor(),
+        artifacts={"regressor": str(regressor_path)},
+        input_example=typed_example,
+        pip_requirements=[
+            f"scikit-learn=={sklearn.__version__}",
+            f"pandas=={pd.__version__}",
+            f"pydantic=={pydantic.__version__}",
+            f"joblib=={joblib.__version__}",
+        ],
+    )
+
+typed_sensor = mlflow.pyfunc.load_model(f"models:/{typed_info.model_id}")
+print(typed_sensor.metadata.signature.inputs)
+```
+
+La firma deducida describe una lista de objetos con nueve campos de tipo `double`. Consultemos el sensor con un día válido y con otro cuyo porcentaje de sólidos en el molino SAG es imposible, por ejemplo porque el instrumento entregó la fracción (0.72) en vez del porcentaje (72%):
+
+```{python}
+# Consultamos con un día válido.
+print([round(value_i, 1) for value_i in typed_sensor.predict(typed_example[:1])])
+
+# Consultamos con el porcentaje de sólidos expresado como fracción.
+wrong_day = dict(typed_example[0], sag_solids_pct=0.72)
+try:
+    typed_sensor.predict([wrong_day])
+except mlflow.exceptions.MlflowException as error:
+    if "sag_solids_pct" not in str(error):
+        raise
+    detail = str(error).partition("error: ")[-1] or str(error)
+    print(f"{type(error).__name__}:", detail.split(" [type")[0].replace("\\n", "\n"))
+else:
+    raise AssertionError("Se aceptó una fracción como porcentaje de sólidos.")
+```
+
+El error lo produce <strong><font color='darkmagenta'>Pydantic</font></strong> y nombra el campo y la restricción incumplida. La firma por columnas del sensor anterior sólo verifica tipos; con tipos de <strong><font color='darkmagenta'>Pydantic</font></strong> la puerta de entrada del modelo verifica también rangos, y lo hace con la misma herramienta que ya usamos en el pipeline de datos.
+
+### Modelos a partir de código
+
+Los dos sensores que registramos se guardaron con `cloudpickle`: <strong><font color='darkmagenta'>MLflow</font></strong> serializó el objeto de la clase, con su código, en el archivo `python_model.pkl`. Esa comodidad tiene costos. El archivo no se puede leer ni revisar en una revisión de código, cargarlo ejecuta código como cualquier archivo `pickle`, y puede dejar de cargarse si cambia la versión de Python o de alguna librería entre el registro y la carga.
+
+La alternativa son los **modelos a partir de código** (del inglés *models from code*). En vez de serializar un objeto, guardamos el archivo de Python que lo define. Ese archivo termina con una llamada a `mlflow.models.set_model()`, que indica qué objeto es el modelo. Al cargarlo, <strong><font color='darkmagenta'>MLflow</font></strong> ejecuta el archivo y toma ese objeto.
+
+La persistencia es un buen candidato: No tiene nada que entrenar, así que el modelo es sólo código. Escribamos el archivo. Recibe el último ensayo válido (`p80_last_um`) y lo devuelve como estimación:
+
+```{python}
+# Escribimos el archivo que define el modelo de persistencia.
+persistence_code = WORK_DIR / "persistence_model.py"
+persistence_code.write_text(
+    textwrap.dedent(
+        '''
+        """Modelo de persistencia del P80: La estimación es el último ensayo válido."""
+        import mlflow
+        import pandas as pd
+
+
+        class PersistenceModel(mlflow.pyfunc.PythonModel):
+            """Devuelve el último ensayo válido como estimación del P80."""
+
+            def predict(
+                self,
+                context,
+                model_input: pd.DataFrame,
+                params: dict | None = None,
+            ) -> pd.DataFrame:
+                """Entrega el último ensayo válido de cada fila.
+
+                Parámetros:
+                    context: Contexto de MLflow.
+                    model_input: DataFrame con la columna p80_last_um.
+                    params: No se usa.
+
+                Retorna:
+                    DataFrame con la estimación de P80, en µm.
+                """
+                return (
+                    model_input[["p80_last_um"]]
+                    .astype("float64")
+                    .rename(columns={"p80_last_um": "p80_um"})
+                )
+
+
+        mlflow.models.set_model(PersistenceModel())
+        '''
+    ),
+    encoding="utf-8",
+)
+print(f"Archivo del modelo: {persistence_code.name}")
+```
+
+Al registrarlo, pasamos la ruta del archivo en vez de un objeto:
+
+```{python}
+# Registramos la persistencia como modelo a partir de código.
+persistence_example = pd.DataFrame({"p80_last_um": [268.4, 271.0]})
+with mlflow.start_run(run_name="persistencia-desde-codigo"):
+    persistence_info = mlflow.pyfunc.log_model(
+        name="persistencia",
+        python_model=str(persistence_code),
+        input_example=persistence_example,
+        pip_requirements=[f"pandas=={pd.__version__}"],
+    )
+
+# Descargamos el modelo y listamos sus archivos.
+persistence_dir = Path(
+    mlflow.artifacts.download_artifacts(
+        f"models:/{persistence_info.model_id}",
+        dst_path=str(WORK_DIR / "descargas" / "persistencia"),
+    )
+)
+print(sorted(path_i.name for path_i in persistence_dir.iterdir() if path_i.name != "__pycache__"))
+```
+
+La carpeta contiene el archivo `persistence_model.py` en vez de `python_model.pkl`. Cualquiera puede abrirlo y leer qué hace el modelo. Comprobemos que funciona:
+
+```{python}
+# Cargamos la persistencia y la consultamos.
+persistence_model = mlflow.pyfunc.load_model(f"models:/{persistence_info.model_id}")
+persistence_model.predict(persistence_example)
+```
+
+En un proyecto real, el archivo del modelo vive en el repositorio, junto al resto del código, y pasa por la misma revisión. Para modelos con parámetros entrenados, como la red elástica, el archivo carga esos parámetros desde artefactos en `load_context()`, igual que el sensor a la medida.
+
+## Sabores de la comunidad
+
+<strong><font color='darkmagenta'>MLflow</font></strong> trae sabores para las librerías más usadas, como <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, <strong><font color='darkmagenta'>XGBoost</font></strong>, <strong><font color='darkmagenta'>LightGBM</font></strong>, <strong><font color='darkmagenta'>CatBoost</font></strong> y <strong><font color='darkmagenta'>PyTorch</font></strong>. Para otras librerías existen **sabores de la comunidad**: Paquetes mantenidos por terceros que implementan el mismo contrato para una librería que <strong><font color='darkmagenta'>MLflow</font></strong> no cubre. La [documentación](https://mlflow.org/docs/latest/ml/community-model-flavors/) lista los siguientes:
+
+| Sabor | Paquete | Librería o tipo de modelo |
+|---|---|---|
+| <strong><font color='darkmagenta'>Sktime</font></strong> | `sktime[mlflow]` | Pronóstico, clasificación y transformación de series de tiempo |
+| <strong><font color='darkmagenta'>MLflavors</font></strong> | `mlflavors` | <strong><font color='darkmagenta'>Orbit</font></strong> (pronóstico Bayesiano), <strong><font color='darkmagenta'>StatsForecast</font></strong> (modelos estadísticos de series de tiempo), <strong><font color='darkmagenta'>PyOD</font></strong> (detección de anomalías) y <strong><font color='darkmagenta'>SDV</font></strong> (datos sintéticos) |
+| <strong><font color='darkmagenta'>MLflow VizMod</font></strong> | `mlflow-vizmod` | Visualizaciones de <strong><font color='darkmagenta'>Altair</font></strong> y <strong><font color='darkmagenta'>Plotly</font></strong> tratadas como modelos |
+| <strong><font color='dodgerblue'>BigML</font></strong> | `bigmlflow` | Modelos supervisados entrenados en la plataforma BigML |
+
+: Sabores de modelos mantenidos por la comunidad de MLflow. {#tbl-sabores-comunidad}
+
+Para un sensor virtual en una planta, los más relevantes son los de series de tiempo y de detección de anomalías. Por ejemplo, un detector de anomalías de <strong><font color='darkmagenta'>PyOD</font></strong> entrenado sobre las señales del circuito podría alertar cuando la combinación de alimentación, potencia y presión de un día no se parece a ninguna del entrenamiento, una señal de que la estimación de P80 de ese día es poco confiable. Con `mlflavors` se registra y se carga como cualquier modelo de <strong><font color='darkmagenta'>MLflow</font></strong>. El código siguiente ilustra el patrón; no lo ejecutamos, porque `mlflavors` y `pyod` no forman parte del entorno de este sitio:
+
+```python
+import mlflavors
+from pyod.models.iforest import IForest
+
+# Entrenamos un bosque de aislamiento sobre las señales del circuito.
+detector = IForest(random_state=42).fit(X_train)
+
+# Registramos el detector con el sabor de la comunidad.
+with mlflow.start_run(run_name="detector-anomalias"):
+    mlflavors.pyod.log_model(pyod_model=detector, artifact_path="detector")
+```
+
+Dos advertencias antes de usar un sabor de la comunidad. La primera es de mantención: La documentación de <strong><font color='darkmagenta'>MLflow</font></strong> los presenta como paquetes de la comunidad y remite a sus repositorios para los problemas, así que conviene revisar cuándo se actualizó cada uno y con qué versiones de <strong><font color='darkmagenta'>MLflow</font></strong> es compatible. Un sabor abandonado puede impedirnos actualizar <strong><font color='darkmagenta'>MLflow</font></strong>. La segunda es que no son la única opción: Todo sabor implementa el mismo contrato (las funciones `save_model()`, `log_model()` y `load_model()`, más una función interna `_load_pyfunc()` que entrega el objeto con `predict()`), y un `PythonModel` como el de la sección anterior cumple ese contrato para cualquier librería, con unas pocas líneas propias. Si una librería no tiene sabor, o el sabor disponible no inspira confianza, envolverla en un `PythonModel` suele ser la decisión más segura.
+
+## Trazabilidad de datasets
+
+Hasta aquí cada corrida guarda sus parámetros, sus métricas, sus archivos y su modelo. Falta la pieza que más cambia en un sensor virtual: Los datos. Los ensayos de laboratorio se corrigen cuando se repite un análisis, la limpieza de la etiqueta cambia cuando ajustamos un umbral y el historizador rellena señales que estuvieron caídas. Cualquiera de esos cambios altera la tabla de entrenamiento sin cambiar su nombre, y un modelo entrenado antes del cambio queda, sin aviso, entrenado con datos que ya no existen.
+
+<strong><font color='darkmagenta'>MLflow</font></strong> aborda este problema con los **datasets**, objetos que describen un conjunto de datos sin copiarlo. Un dataset tiene cinco propiedades:
+
+- **Nombre:** Un rótulo legible, como `p80-entrenamiento`.
+- **Huella** (del inglés *digest*). Código corto que utilizaremos para buscar las corridas asociadas a un conjunto de datos. Más adelante revisaremos qué información interviene en su cálculo para un DataFrame.
+- **Fuente** (del inglés *source*)**:** De dónde vienen los datos, por ejemplo una dirección web, un archivo o una tabla de una base de datos.
+- **Esquema:** El nombre y el tipo de cada columna, con el mismo formato de las firmas de los modelos.
+- **Perfil:** Un resumen del tamaño, como el número de filas.
+
+### Datasets de entrenamiento, validación y prueba
+
+Creemos los datasets de los tres periodos con `mlflow.data.from_pandas()`. Como fuente usamos la dirección pública del archivo en este sitio, de modo que cualquiera que encuentre la corrida sepa de dónde descargar los datos. El argumento `targets` indica cuál es la columna de la etiqueta:
+
+```{python}
+# Definimos la dirección pública del archivo de datos.
+DATA_URL = (
+    "https://nerdyminer.github.io/clases/machine-learning/orquestacion-despliegue-y-monitoreo/"
+    "seguimiento-de-experimentos-con-mlflow/introduccion-a-mlflow/datasets/p80_training_days.csv"
+)
+
+
+def make_dataset(frame, name):
+    """Crea un dataset de MLflow con las variables y la etiqueta de un periodo.
+
+    Parámetros:
+        frame: DataFrame del periodo, indexado por día.
+        name: Nombre del dataset.
+
+    Retorna:
+        Dataset de MLflow con la fuente pública del archivo.
+    """
+    return mlflow.data.from_pandas(
+        frame[FEATURES + [TARGET]].reset_index(),
+        source=DATA_URL,
+        name=name,
+        targets=TARGET,
+    )
+```
+
+```{python}
+# Creamos los datasets de los tres periodos.
+train_ds = make_dataset(train, "p80-entrenamiento")
+valid_ds = make_dataset(valid, "p80-validacion")
+test_ds = make_dataset(test, "p80-prueba")
+
+# Mostramos sus propiedades principales.
+for dataset_i in [train_ds, valid_ds, test_ds]:
+    print(f"{dataset_i.name:<18} huella={dataset_i.digest}  perfil={dataset_i.profile}")
+print(f"Tipo de fuente: {type(train_ds.source).__name__}")
+```
+
+La huella es un código de ocho caracteres hexadecimales y el perfil cuenta filas y elementos (filas por columnas). Como la fuente es una dirección web, <strong><font color='darkmagenta'>MLflow</font></strong> la reconoce como una fuente HTTP. Veamos el esquema del dataset de entrenamiento:
+
+```{python}
+# Mostramos el esquema del dataset de entrenamiento.
+print(train_ds.schema)
+```
+
+Vinculemos cada dataset a la corrida mediante `log_input()`. Con el argumento `context` indicaremos para qué lo utilizamos. Además, al registrar el RMSE de validación le entregaremos a la función el dataset de validación y el identificador del modelo con que efectuamos las estimaciones.
+
+```{python}
+# Entrenamos la red elástica y registramos sus datos, su modelo y sus métricas vinculadas.
+with mlflow.start_run(run_name="red-elastica-con-datasets") as run:
+    mlflow.log_input(train_ds, context="training", tags={"periodo": "2016-06 a 2017-09"})
+    mlflow.log_input(valid_ds, context="validation")
+    traced_info = mlflow.sklearn.log_model(
+        enet,
+        name="sensor-p80",
+        input_example=X_train.head(3),
+        params={"alpha": 0.4, "l1_ratio": 1.0},
+    )
+    mlflow.log_metric(
+        "rmse_valid",
+        root_mean_squared_error(y_valid, enet.predict(X_valid)),
+        model_id=traced_info.model_id,
+        dataset=valid_ds,
+    )
+
+traced_run_id = run.info.run_id
+```
+
+En esta corrida utilizamos los períodos de entrenamiento y validación. Recuperemos ambos datasets y revisemos el contexto con que registramos cada uno de ellos.
+
+```{python}
+# Leemos los datasets vinculados a la corrida, con su contexto y su huella.
+for input_i in client.get_run(traced_run_id).inputs.dataset_inputs:
+    tags_i = {tag_j.key: tag_j.value for tag_j in input_i.tags}
+    print(
+        f"{input_i.dataset.name:<18} "
+        f"contexto={tags_i['mlflow.data.context']:<11} "
+        f"huella={input_i.dataset.digest}"
+    )
+```
+
+El contexto queda guardado como una etiqueta del vínculo, `mlflow.data.context`. Las métricas del modelo registrado también conocen su dataset:
+
+```{python}
+# Mostramos las métricas del modelo registrado con el dataset de cada una.
+for metric_i in mlflow.get_logged_model(traced_info.model_id).metrics:
+    print(
+        f"{metric_i.key}={metric_i.value:.2f}  "
+        f"dataset={metric_i.dataset_name}  "
+        f"huella={metric_i.dataset_digest}"
+    )
+```
+
+Esta vinculación responde una pregunta que en la clase anterior quedó abierta: No sólo sabemos que el modelo se equivoca 15.85 µm, sino con qué datos exactos se midió ese error.
+
+La interfaz web de <strong><font color='darkmagenta'>MLflow</font></strong> muestra los mismos vínculos. La página de la corrida incluye una sección *Datasets*, con el nombre, la huella y el contexto de cada dataset, como se ve en la @fig-mlflow-ui-datasets-corrida:
+
+![Página de la corrida `red-elastica-con-datasets` en la interfaz web de MLflow. La sección *Datasets* muestra el dataset de entrenamiento con su huella entre paréntesis y su contexto (*Training*); el indicador *+1* despliega el dataset de validación. La tabla de métricas, al final, vincula el error de validación con el modelo registrado `sensor-p80`.](images/mlflow-ui-datasets-corrida.png){#fig-mlflow-ui-datasets-corrida}
+
+La página del modelo registrado, en la @fig-mlflow-ui-modelo-registrado, recorre el vínculo en el sentido contrario: Desde el modelo hacia la corrida que lo produjo y hacia el dataset con que se calculó cada métrica. El rótulo *Not registered* y el botón *Register model* anticipan el registro de modelos de la tercera clase:
+
+![Página del modelo registrado `sensor-p80` en la interfaz web de MLflow. Muestra su identificador, la corrida de origen y, en *Datasets used*, el dataset de validación con su huella. La tabla de métricas indica, para cada una, el dataset con que se calculó y la corrida que la registró.](images/mlflow-ui-modelo-registrado.png){#fig-mlflow-ui-modelo-registrado}
+
+Supongamos que mañana reemplazamos el archivo al que apunta `DATA_URL`. ¿Podríamos recuperar los ensayos originales a partir de la huella que acabamos de imprimir? Para repetir el ajuste necesitamos conservar la versión de la tabla que leímos. Si trabajamos con una tabla versionada de Delta Lake, podemos registrar la versión consultada. Para un archivo tan pequeño como éste, también podemos guardar una copia como artefacto de la corrida.
+
+::: {.callout-note}
+## El registro automático también registra datasets
+
+En la clase anterior, el registro automático de <strong><font color='darkmagenta'>Scikit-Learn</font></strong> vinculó datasets a las corridas sin que se lo pidiéramos: Cada llamada a `fit()` y a las funciones de métricas registra una referencia a los datos que recibió, con el contexto `train` o `eval`. Como no conoce el origen de los datos, esas referencias no tienen una fuente útil ni un nombre descriptivo. Cuando la trazabilidad importa, conviene crear los datasets a mano, como en esta sección.
+:::
+
+### ¿Qué cambios podemos identificar con la huella?
+
+Calculemos nuevamente la huella del conjunto de entrenamiento. Luego aumentemos en 0.1 µm el P80 del primer día y repitamos el cálculo.
+
+```{python}
+# Creamos el mismo dataset de nuevo y una versión con un ensayo apenas distinto.
+same_ds = make_dataset(train, "p80-entrenamiento")
+nudged = train.copy()
+nudged.iloc[0, nudged.columns.get_loc(TARGET)] += 0.1
+nudged_ds = make_dataset(nudged, "p80-entrenamiento")
+
+print(f"Original:       {train_ds.digest}")
+print(f"Mismo contenido: {same_ds.digest}")
+print(f"Un ensayo +0.1: {nudged_ds.digest}")
+```
+
+En este ejemplo bastó con modificar un ensayo para obtener una huella distinta. ¿Ocurrirá lo mismo si cambiamos el último ensayo de una tabla de 10001 filas? Para hacer la prueba, construyamos una tabla auxiliar repitiendo las filas del conjunto de entrenamiento.
+
+```{python}
+# Modificamos sólo el P80 de la fila que sigue a las primeras 10000.
+n_rows = 10_001
+repetitions = (n_rows + len(train) - 1) // len(train)
+extended = pd.concat([train] * repetitions).iloc[:n_rows].copy()
+modified = extended.copy()
+modified.iloc[-1, modified.columns.get_loc(TARGET)] += 0.1
+
+original_ds = make_dataset(extended, "prueba-filas")
+modified_ds = make_dataset(modified, "prueba-filas")
+print(extended[TARGET].iloc[-1], modified[TARGET].iloc[-1])
+print(original_ds.digest, modified_ds.digest)
+assert not extended.equals(modified)
+```
+
+¡Obtuvimos la misma huella! En la versión de <strong><font color='darkmagenta'>MLflow</font></strong> que estamos utilizando, `compute_pandas_digest()` considera los valores de las columnas numéricas y de texto de las primeras 10000 filas, el índice de esas filas, los nombres de las columnas y el número total de registros. En nuestro ejercicio conservamos la cantidad de filas y modificamos un valor que quedó fuera de las primeras 10000. Tengamos presente este resultado al interpretar las búsquedas que efectuaremos a continuación.
+
+**Ejemplo 2.3 – ¿Qué modelos usaron el ensayo corregido?:** Supongamos que el laboratorio nos informa de un error de transcripción en el menor P80 del período de entrenamiento. Para simular la corrección utilizaremos el promedio de los ensayos anterior y posterior. En la práctica tendríamos que solicitar el valor corregido al laboratorio. Ajustemos dos redes con la tabla original y una tercera con la tabla modificada. ¿Cómo identificaríamos las corridas que tenemos que revisar?
+
+Identifiquemos el ensayo y construyamos la versión corregida de la tabla de entrenamiento:
+
+```{python}
+# Identificamos el ensayo más bajo del entrenamiento y sus vecinos.
+suspect_day = y_train.idxmin()
+position = y_train.index.get_loc(suspect_day)
+corrected_value = y_train.iloc[[position - 1, position + 1]].mean()
+original_value = y_train.loc[suspect_day]
+print(f"Día {suspect_day:%Y-%m-%d}: {original_value:.1f} µm, corregido a {corrected_value:.1f} µm")
+
+# Construimos la tabla de entrenamiento corregida y su dataset.
+train_corrected = train.copy()
+train_corrected.loc[suspect_day, TARGET] = corrected_value
+train_corrected_ds = make_dataset(train_corrected, "p80-entrenamiento")
+print(f"Huella original: {train_ds.digest}  Huella corregida: {train_corrected_ds.digest}")
+```
+
+Registremos las tres redes elásticas, cada una con el dataset de entrenamiento que usó. Las dos primeras corresponden a los entrenamientos anteriores a la corrección:
+
+```{python}
+# Definimos los entrenamientos: Dos con los datos originales y uno con los corregidos.
+trainings = [
+    ("red-elastica-a", 0.4, train, train_ds),
+    ("red-elastica-b", round(best_path["alpha_value"], 3), train, train_ds),
+    ("red-elastica-c", 0.4, train_corrected, train_corrected_ds),
+]
+
+# Entrenamos y registramos cada modelo con su dataset de entrenamiento.
+for run_name_i, alpha_i, frame_i, dataset_i in trainings:
+    model_i = make_pipeline(
+        StandardScaler(),
+        ElasticNet(alpha=alpha_i, l1_ratio=1.0),
+    ).fit(frame_i[FEATURES], frame_i[TARGET])
+    with mlflow.start_run(run_name=run_name_i):
+        mlflow.log_input(dataset_i, context="training")
+        mlflow.log_input(valid_ds, context="validation")
+        mlflow.log_param("alpha", alpha_i)
+        mlflow.log_metric(
+            "rmse_valid",
+            root_mean_squared_error(y_valid, model_i.predict(X_valid)),
+            dataset=valid_ds,
+        )
+```
+
+Busquemos las corridas asociadas a la huella original. Agreguemos al filtro el contexto `training`, ya que bien podríamos haber utilizado los mismos días para evaluar otro modelo.
+
+```{python}
+# Buscamos las corridas entrenadas con la huella original del entrenamiento.
+stale_runs = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string=(
+        f"dataset.digest = '{train_ds.digest}' "
+        f"AND dataset.context = 'training'"
+    ),
+    order_by=["attributes.start_time ASC"],
+)
+stale_runs[["tags.mlflow.runName", "params.alpha", "metrics.rmse_valid"]].round(3)
+```
+
+Además de las redes `a` y `b`, recuperamos la corrida `red-elastica-con-datasets`. ¿Por qué aparece un valor ausente en la columna `params.alpha`? En esa corrida le entregamos los hiperparámetros a `log_model()` mediante el argumento `params` y quedaron asociados al modelo. En cambio, en las dos últimas corridas los registramos también en la corrida.
+
+Hay una ausencia bastante más interesante en la tabla. Al recorrer el camino de regularización utilizamos estos mismos 437 días. Sin embargo, como en esas corridas omitimos la llamada a `log_input()`, ninguna de ellas satisface el filtro. Conviene incorporar este paso a la función que ajusta el modelo.
+
+¿Cuánto cambió el modelo con la corrección? Comparemos el error de validación de las redes elásticas `a` y `c`, que sólo difieren en el ensayo corregido:
+
+```{python}
+# Comparamos el error de validación antes y después de la corrección.
+correction_runs = (
+    mlflow.search_runs(
+        experiment_ids=[experiment_id],
+        filter_string="attributes.run_name LIKE 'red-elastica-_'",
+    )
+    .set_index("tags.mlflow.runName")["metrics.rmse_valid"]
+    .sort_index()
+)
+print(correction_runs.round(3))
+correction_effect = correction_runs["red-elastica-c"] - correction_runs["red-elastica-a"]
+print(f"Cambio por la corrección: {correction_effect:+.3f} µm")
+```
+
+La diferencia es pequeña en este ejercicio. Ahora bien, dos modelos pueden tener prácticamente el mismo RMSE y entregar estimaciones distintas para un día en particular. Si el ensayo corregido correspondiese, por ejemplo, a uno de los pocos días en que procesamos un mineral muy duro, convendría comparar también las estimaciones para los días de características similares. ◼︎
+
+## Comentarios finales
+
+Si retomamos la consulta del laboratorio, hasta ahora hemos podido identificar tres corridas en que utilizamos la tabla original como conjunto de entrenamiento. Sabemos, además, que hay otras que dejamos fuera de la consulta porque al ajustar esas redes registramos el valor de $\alpha$ y el error de validación, pero omitimos el dataset.
+
+Fíjense en que para repetir el ejercicio necesitamos conservar también los datos. Basta recordar lo que ocurrió al modificar la última de las 10001 filas de nuestra tabla auxiliar. Una vez recuperada la corrida podemos consultar la firma del modelo, revisar sus dependencias y cargarlo para comparar sus estimaciones con las de la red que ajustamos con el ensayo corregido.
+
+Al implementar el sensor mediante `PythonModel` pudimos especificar qué hacer con los días incompletos y cómo acotar las estimaciones. En el caso del porcentaje de sólidos, declarar la columna como un número de punto flotante habría permitido ingresar tanto 72 como 0.72. Para distinguir ambos casos recurrimos a las restricciones que ya habíamos estudiado en <strong><font color='darkmagenta'>Pydantic</font></strong>.
+
+Aún nos queda por averiguar qué versión del sensor utilizaríamos para estimar el P80 de mañana. En la [tercera clase del módulo](/clases/machine-learning/orquestacion-despliegue-y-monitoreo/seguimiento-de-experimentos-con-mlflow/evaluacion-registro-despliegue-y-monitoreo/) compararemos dos de las redes elásticas con la persistencia, asignaremos un alias a la versión aprobada y consultaremos el sensor a través de un servicio de predicción. Veremos también cómo monitorear los errores a medida que recibimos los ensayos de laboratorio.
+
+Para terminar, cerramos las conexiones con la base de datos y eliminamos la carpeta de trabajo:
+
+```{python}
+# Cerramos las conexiones con la base de datos y eliminamos la carpeta de trabajo.
+mlflow.tracking._tracking_service.utils._get_store().engine.dispose()
+shutil.rmtree(WORK_DIR, ignore_errors=True)
+print(f"Carpeta de trabajo eliminada: {not WORK_DIR.exists()}")
+```
