@@ -1,0 +1,3277 @@
+---
+title: "Controles, animaciones e introducción a <strong><font color='darkmagenta'>Dash</font></strong>"
+subtitle: "Botones, menús, deslizadores y fotogramas dentro de la figura, y aplicaciones con servidor cuando la figura ya no basta"
+section_href: "/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 9
+resources:
+  - datasets/pi_data.csv
+  - datasets/mineralogy_log.csv
+  - datasets/ciclos_de_acarreo.csv
+  - datasets/gps_posiciones_camiones.csv
+  - datasets/caminos_verdad_oculta.csv
+  - images/dash-primera-aplicacion.png
+  - images/dash-fase-uno-pendiente.png
+  - images/dash-fase-uno-recalculada.png
+  - images/dash-carta-clic.png
+  - images/dash-carta-seleccion.png
+  - images/dash-tablero-en-vivo.png
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que, al revisar la alimentación fresca de un molino SAG, nos interesa variar el número de días con que calculamos una media móvil. Al desplazar la perilla de un control, ¿quién calcula la media? ¿La habíamos calculado ya al construir la figura? En esta clase veremos qué información enviamos al navegador al incorporar botones, menús, deslizadores y animaciones a una figura de <strong><font color='darkmagenta'>Plotly</font></strong>. Luego construiremos cuatro aplicaciones con <strong><font color='darkmagenta'>Dash</font></strong> para estudiar qué ocurre cuando, a partir de la selección de quien consulta el gráfico, volvemos a ejecutar una función de Python.
+:::
+
+::: {.class-keywords}
+[Plotly]{.class-keyword}
+[`updatemenus`]{.class-keyword}
+[`restyle`]{.class-keyword}
+[`relayout`]{.class-keyword}
+[`update`]{.class-keyword}
+[Menús desplegables]{.class-keyword}
+[`sliders`]{.class-keyword}
+[`rangeselector`]{.class-keyword}
+[`animation_frame`]{.class-keyword}
+[`go.Frame`]{.class-keyword}
+[*Easing*]{.class-keyword}
+[Dash]{.class-keyword}
+[Callbacks]{.class-keyword}
+[`clickData`]{.class-keyword}
+[`dcc.Interval`]{.class-keyword}
+[Carta de control]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase anterior](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/paneles-y-subpaneles-con-plotly/) reunimos varias figuras en una misma composición de paneles. Todas las figuras que construimos hasta ahora en el módulo tienen algo en común: Su interacción se limita a lo que <strong><font color='darkmagenta'>Plotly</font></strong> ofrece sin que se lo pidamos. Podemos acercarnos a una región, consultar un punto con la etiqueta emergente, ocultar una traza desde la leyenda o girar una escena, pero no podemos, por ejemplo, cambiar la variable que muestra un panel o recorrer los meses de un año con un deslizador. En esta clase agregaremos esos controles nosotros mismos.
+
+Recordemos, además, la pregunta con que abrimos el módulo en la [introducción a <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/introduccion-a-plotly-y-anatomia-de-una-figura/). Construimos con <strong><font color='darkmagenta'>Seaborn</font></strong> una carta de control de la energía específica semanal de un molino SAG, y nos propusimos seleccionar con el cursor una de sus semanas y actualizar una tabla con los registros diarios con que la calculamos. Al cerrar aquella clase advertimos que, para responderla, tendríamos que identificar la semana seleccionada y recuperar los registros que intervinieron en el cálculo. Ahora tenemos las herramientas para hacerlo, y veremos que la respuesta pasa por distinguir dos tipos de interacción.
+
+En el primero, todos los estados posibles de la figura viajan con ella. Si un menú permite escoger entre la potencia, la alimentación fresca y la energía específica, la figura contiene las tres series desde el comienzo, y el menú sólo decide cuál mostrar. Ese trabajo lo hace <strong><font color='dodgerblue'>plotly.js</font></strong> en el navegador, de modo que la figura funciona en un archivo HTML enviado por correo o, como en este blog, en una página estática. En el segundo, la respuesta se calcula en el momento: Al seleccionar una semana, un programa de Python filtra los registros diarios de esa semana y devuelve una tabla nueva. Eso requiere un servidor que reciba la selección y ejecute el cálculo.
+
+Recorreremos la clase en tres partes:
+
+1. **Controles personalizados:** Botones, menús desplegables y deslizadores que modifican las trazas o el diseño de la figura, y los selectores y deslizadores de rango de los ejes de fecha, que ya presentamos en la [clase de gráficos de comparación](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-comparacion-con-plotly/). Terminaremos combinando varios controles en una misma figura y midiendo cuánto crece la figura con cada estado que incrustamos.
+2. **Animaciones:** Secuencias de fotogramas que <strong><font color='dodgerblue'>plotly.js</font></strong> reproduce en el navegador, primero con <strong><font color='darkmagenta'>Plotly Express</font></strong> y luego construyendo cada fotograma a mano. Las compararemos con las [animaciones con <strong><font color='darkmagenta'>Matplotlib</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/animaciones-con-matplotlib/), que se renderizan como un video.
+3. **Introducción a <strong><font color='darkmagenta'>Dash</font></strong>:** Aplicaciones web escritas en Python, en que cada interacción puede disparar un cálculo en un servidor. Con ellas resolveremos, por fin, la carta de control de la clase 1.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+Para los controles y las animaciones seguimos, con un orden y ejemplos propios, la sección [*Controls*](https://plotly.com/python/#controls) de la documentación de <strong><font color='darkmagenta'>Plotly</font></strong> para Python, en particular las guías [*Custom Buttons*](https://plotly.com/python/custom-buttons/), [*Dropdown Menus*](https://plotly.com/python/dropdowns/), [*Sliders*](https://plotly.com/python/sliders/), [*Range Slider and Selector*](https://plotly.com/python/range-slider/) e [*Intro to Animations*](https://plotly.com/python/animations/). Los métodos que invocan los controles se describen en la [referencia de funciones de <strong><font color='dodgerblue'>plotly.js</font></strong>](https://plotly.com/javascript/plotlyjs-function-reference/). Para <strong><font color='darkmagenta'>Dash</font></strong> seguimos el [tutorial de fundamentos](https://dash.plotly.com/tutorial) y las guías [*Basic Callbacks*](https://dash.plotly.com/basic-callbacks), [*Interactive Graphing and Crossfiltering*](https://dash.plotly.com/interactive-graphing), [*Sharing Data Between Callbacks*](https://dash.plotly.com/sharing-data-between-callbacks), [`dcc.Interval`](https://dash.plotly.com/dash-core-components/interval) y [*Deploying Dash Apps*](https://dash.plotly.com/deployment). La carta de control sigue a Montgomery (2019) y a la Western Electric Company (1956), como en la clase de <strong><font color='darkmagenta'>Seaborn</font></strong>. La discusión sobre cuándo ayuda una animación se apoya en Tversky, Morrison y Bétrancourt (2002), Heer y Robertson (2007) y Robertson et al. (2008). Todas las referencias están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Preparación del entorno
+
+Comencemos importando las librerías que usaremos en los controles y las animaciones. Son los mismos módulos que presentamos en la [introducción a <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/introduccion-a-plotly-y-anatomia-de-una-figura/). <strong><font color='darkmagenta'>Dash</font></strong> no aparece en esta lista: Como veremos en la última parte, sus aplicaciones no se ejecutan dentro de la página, de modo que importaremos sus componentes en los archivos de cada aplicación:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import numpy as np
+import pandas as pd
+import plotly
+import plotly.express as px
+import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.subplots import make_subplots
+from IPython.display import HTML
+```
+
+Fijamos la misma configuración visual de la clase 1. Primero, la tipografía y los colores que asignaremos según su función:
+
+```{python}
+# Definimos la tipografía y los colores que usaremos en las figuras.
+PLOTLY_FONT = "Calibri, Arial, sans-serif"
+COLOR_BLUE = "#1e88e5"
+COLOR_ORANGE = "#f57c00"
+COLOR_GREY = "#78909c"
+COLOR_RED = "#c62828"
+COLOR_GOLD = "#f9a825"
+COLOR_TEAL = "#00897b"
+```
+
+Luego, la plantilla `"nerdyminer"`, combinada con `"plotly_white"`:
+
+```{python}
+# Construimos una plantilla con nuestra tipografía y jerarquía de tamaños.
+pio.templates["nerdyminer"] = go.layout.Template(
+    layout=dict(
+        font=dict(
+            family=PLOTLY_FONT,
+            size=14,
+        ),
+        title=dict(
+            font=dict(
+                size=20,
+                weight="bold",
+            ),
+        ),
+        xaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        yaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        hoverlabel=dict(
+            font=dict(family=PLOTLY_FONT),
+        ),
+    )
+)
+
+# Combinamos la plantilla blanca de Plotly con la nuestra, por defecto.
+pio.templates.default = "plotly_white+nerdyminer"
+```
+
+Y la función `show_plotly()`, que inserta cada figura en la página sin interferir con el <strong><font color='dodgerblue'>MathJax</font></strong> del sitio. Respecto de la versión de la clase 1 agregamos un solo argumento a `to_html()`: `auto_play=False`. Por defecto, una figura con animaciones comienza a reproducirse apenas se carga la página, de modo que, para cuando quien lee llega a ella, ya habría terminado. Con este argumento, cada animación espera a que presionemos su botón de reproducción:
+
+```{python}
+# Registramos si plotly.js ya fue cargado en la página.
+_plotly_js_loaded = False
+
+
+def show_plotly(fig, config=None, *, min_width=540):
+    """
+    Inserta una figura de Plotly sin reemplazar el MathJax de Quarto.
+
+    Parámetros:
+    -----------
+    fig : Figura de Plotly que se desea mostrar.
+    config : Diccionario opcional con opciones de configuración adicionales.
+    min_width : Ancho mínimo, en píxeles, para leer los rótulos de la figura.
+    Retorna:
+    --------
+    Objeto HTML que el entorno de ejecución inserta en la página.
+    """
+    global _plotly_js_loaded
+
+    # Reservamos una franja para las herramientas y otra para el título.
+    # Trabajamos sobre una copia para conservar la figura del ejemplo.
+    fig = go.Figure(fig)
+    layout = fig.layout
+    margin = layout.margin
+    legend_above = layout.legend.orientation == "h" and (layout.legend.y or 0) >= 1
+    header = 108 if legend_above or layout.annotations else 78
+    top = max(margin.t or 0, header if layout.title.text else 45)
+    bottom = max(margin.b or 0, 78)
+    fig.update_layout(
+        title=dict(
+            x=0.04,
+            xanchor="left",
+            y=1,
+            yref="container",
+            yanchor="top",
+            pad=dict(t=30),
+        ),
+        margin=dict(
+            t=top,
+            b=bottom,
+            r=max(margin.r or 0, 48),
+        ),
+        height=(layout.height or 450) + max(0, top - (margin.t or 45)) + 30,
+    )
+
+    # Combinamos la configuración común con la que recibe la función.
+    full_config = {
+        "responsive": True,
+        "displaylogo": False,
+        **(config or {}),
+    }
+
+    # Convertimos la figura en un fragmento de HTML y cargamos plotly.js
+    # sólo la primera vez.
+    html = fig.to_html(
+        full_html=False,
+        include_plotlyjs=False if _plotly_js_loaded else "cdn",
+        include_mathjax=False,
+        config=full_config,
+        auto_play=False,
+    )
+    _plotly_js_loaded = True
+    # En una pantalla angosta podemos recorrer la figura sin comprimir los ejes.
+    return HTML(
+        '<div style="max-width:100%;overflow-x:auto">'
+        f'<div style="min-width:{min_width}px">{html}</div></div>'
+    )
+```
+
+### Los datos que usaremos
+
+Usaremos cinco archivos del blog, que describen eslabones distintos de la cadena que lleva el mineral desde la mina hasta el molino SAG, como muestra la @fig-mina-planta-controles. Igual que en las clases de gráficos, conviene advertir que no provienen de una misma operación: Cada uno ilustra un eslabón genérico de la cadena.
+
+```{mermaid}
+%%| label: fig-mina-planta-controles
+%%| fig-cap: "Cadena simplificada desde la mina hasta el molino SAG y archivos que describen cada tramo. El registro <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong> informa el mineral que cada pala envía a chancado; <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong> y <strong><font color='forestgreen'>`gps_posiciones_camiones.csv`</font></strong>, los ciclos y las posiciones de los camiones sobre la red de caminos de <strong><font color='forestgreen'>`caminos_verdad_oculta.csv`</font></strong>; y <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, las señales del molino. El mineral se representa en ocre, los equipos en gris, el destino del estéril en verde azulado, el archivo de posiciones en azul y el molino en rojo."
+flowchart TB
+    FA[("Fases de<br/>la mina")] -->|"Carguío"| PA["Palas<br/>pala_ext"]
+    PA --> CA["Camiones<br/>T01 a T08"]
+    CA -.->|"Un reporte<br/>cada 20 s"| GPS[("Posiciones<br/>GPS")]
+    CA -->|"Mineral"| CH["Chancador<br/>primario"]
+    CA -->|"Estéril"| BO[("Botadero<br/>sur")]
+    CH --> AC[("Acopio de<br/>mineral grueso")]
+    AC -->|"fresh_feed_tph"| SAG("Molino SAG<br/>sag_power_kw")
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class FA,AC ore
+    class PA,CA,CH equipment
+    class BO waste
+    class GPS data
+    class SAG mill
+```
+
+El primero, y el que más usaremos, es el archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, con datos simulados que emulan la descarga de un historizador tipo PI para un molino SAG: Un registro cada 15 minutos, con el promedio de ese intervalo, entre agosto de 2023 y octubre de 2025. La @fig-circuito-sag-controles recuerda el circuito y la ubicación de los instrumentos:
+
+```{mermaid}
+%%| label: fig-circuito-sag-controles
+%%| fig-cap: "Circuito de molienda SAG que describe <strong><font color='forestgreen'>`pi_data.csv`</font></strong> y ubicación de sus instrumentos. La alimentación fresca se mide en la correa que llega desde el acopio; los pebbles se separan en el harnero de descarga, se chancan y vuelven al molino. La potencia, la velocidad y la edad de los revestimientos se registran en el propio molino. El mineral se representa en ocre, el agua en azul, los equipos en gris y el molino en rojo."
+flowchart TB
+    ST[("Acopio de<br/>mineral grueso")] --> CF["Correa de<br/>alimentación"]
+    CF -->|"Alimentación fresca<br/>fresh_feed_tph"| CH["Chute de<br/>alimentación"]
+    AG[("Agua de<br/>proceso")] -->|"process_water_m3h"| CH
+    CH --> SAG("Molino SAG<br/><br/>sag_power_kw<br/>sag_speed_rpm<br/>liner_age_min")
+    SAG --> HD["Harnero de<br/>descarga"]
+    HD -->|"Sobretamaño<br/>(pebbles)"| PC["Chancador<br/>de pebbles"]
+    PC -->|"Recirculación"| CH
+    HD -->|"Bajo tamaño"| MB["Molienda secundaria<br/>y flotación"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ST,CF ore
+    class AG water
+    class CH,HD,PC,MB equipment
+    class SAG mill
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pi_data.csv" download="pi_data.csv">Descargar pi_data.csv</a>
+</div>
+
+Usaremos cuatro columnas: La potencia del molino (`sag_power_kw`, en kW), su velocidad de rotación (`sag_speed_rpm`, en rpm), la alimentación fresca (`fresh_feed_tph`, en t/h) y la edad de los revestimientos (`liner_age_min`). Como vimos en las clases de <strong><font color='darkmagenta'>Pandas</font></strong>, esta última está medida en horas pese a su nombre, de modo que la renombraremos. Igual que en la clase de <strong><font color='darkmagenta'>Seaborn</font></strong>, diremos que el molino opera cuando gira a 1 rpm o más y su potencia supera el valor de piso de unos 2000 kW que el historizador registra con el molino detenido:
+
+```{python}
+# Leemos las señales del molino y corregimos la unidad del nombre de la edad
+# de los revestimientos.
+sag_raw = (
+    pd.read_csv(
+        "datasets/pi_data.csv",
+        usecols=[
+            "timestamp",
+            "sag_power_kw",
+            "sag_speed_rpm",
+            "fresh_feed_tph",
+            "liner_age_min",
+        ],
+        parse_dates=["timestamp"],
+        index_col="timestamp",
+    )
+    .rename(columns={"liner_age_min": "liner_age_h"})
+)
+
+# Identificamos los registros con el molino en operación.
+is_running = sag_raw["sag_speed_rpm"].ge(1) & sag_raw["sag_power_kw"].gt(2000.5)
+sag = sag_raw[is_running]
+
+print(f"Registros: {len(sag_raw)}, en operación: {len(sag)} ({is_running.mean():.1%})")
+```
+
+Resumamos cada día con la media de sus registros en operación. Expresamos la potencia en MW y agregamos la **energía específica**, en kWh/t, que es el cociente entre la potencia media y la alimentación fresca media del día (recordemos que no es la media de los cocientes de cada registro, sino la energía total dividida por las toneladas totales):
+
+```{python}
+# Resumimos cada día con la media de sus registros en operación.
+sag_daily = (
+    sag[["sag_power_kw", "fresh_feed_tph"]]
+    .resample("D")
+    .mean()
+    .dropna()
+    .assign(
+        power_mw=lambda df: df["sag_power_kw"] / 1000,
+        specific_energy_kwht=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+    )
+)
+
+sag_daily.describe().round(2)
+```
+
+Los otros cuatro archivos los presentaremos cuando los necesitemos: El registro de mineral enviado a chancado, <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, en los menús desplegables y en las animaciones de <strong><font color='darkmagenta'>Plotly Express</font></strong>, y los ciclos, las posiciones GPS y la red de caminos de la flota de camiones, en la animación construida fotograma a fotograma.
+
+## Controles personalizados
+
+Un **control** es un elemento de la figura, como un botón o un deslizador, que al ser accionado modifica algún atributo de la propia figura. <strong><font color='darkmagenta'>Plotly</font></strong> ofrece dos tipos de controles que se declaran en el layout. El atributo `layout.updatemenus` es una lista de **menús**, cada uno de los cuales es una fila de botones (`type="buttons"`) o un menú desplegable (`type="dropdown"`). El atributo `layout.sliders` es una lista de **deslizadores**, cada uno de los cuales recorre una secuencia de pasos. A estos se suman el selector y el deslizador de rango de los ejes de fecha, que no se declaran en el layout de la figura, sino en el eje correspondiente.
+
+¿Qué ocurre al presionar un botón? Recordemos que en la clase 1 describimos una figura como un árbol de atributos que <strong><font color='dodgerblue'>plotly.js</font></strong> sabe dibujar. Cada botón guarda el nombre de una de las funciones de <strong><font color='dodgerblue'>plotly.js</font></strong> que modifican ese árbol, en su atributo `method`, y los argumentos que le entregaremos, en su atributo `args`. Al presionarlo, el navegador ejecuta la función con esos argumentos y vuelve a dibujar la figura. Python no interviene: Para cuando quien lee presiona el botón, la figura ya es un fragmento de HTML y <strong><font color='firebrick'>JavaScript</font></strong>. Disponemos de cuatro métodos:
+
+- **`"restyle"`:** Modifica atributos de las trazas, es decir, de los elementos de `fig.data`. Sus argumentos son un diccionario con los atributos y sus nuevos valores y, opcionalmente, una lista con los índices de las trazas que se modificarán. Si omitimos la lista, el cambio se aplica a todas las trazas.
+- **`"relayout"`:** Modifica atributos del layout, como el título, el rango de un eje o las formas. Su único argumento es un diccionario con los atributos y sus nuevos valores.
+- **`"update"`:** Combina los dos anteriores. Recibe un diccionario de atributos de las trazas, otro del layout y, opcionalmente, los índices de las trazas.
+- **`"animate"`:** Reproduce los fotogramas de una animación. Lo estudiaremos en la segunda parte de la clase.
+
+Existe además el método `"skip"`, que no modifica la figura y sólo tiene sentido cuando un programa externo escucha el evento del clic.
+
+Los nombres de los atributos se escriben como rutas separadas por puntos, igual que en los guiones bajos de los argumentos de `update_layout()`: `"line.width"` en lugar de `line=dict(width=...)`, o `"yaxis.title.text"` para el título del eje vertical. Para un elemento de una lista, como la primera forma del layout, se usan corchetes: `"shapes[0].y0"`. Recorramos los controles en el orden de la documentación: Botones, menús desplegables, deslizadores y selectores de rango.
+
+### Botones
+
+Un menú de tipo `"buttons"` dispone sus botones en una fila o en una columna, según su atributo `direction` (`"left"`, `"right"`, `"up"` o `"down"`). Su posición se fija en coordenadas del papel con `x`, `y`, `xanchor` y `yanchor`, igual que una leyenda, y `pad` agrega un margen interior en píxeles. El atributo `active` indica el índice del botón que aparece seleccionado al abrir la figura, y `showactive` decide si se destaca.
+
+**Ejemplo 9.1 – Serie diaria o tendencia, con `restyle`:** Al revisar la alimentación fresca diaria del molino, a veces nos interesa cada día y a veces sólo la tendencia. Construyamos una figura con dos trazas, la alimentación fresca media diaria y su media móvil de 7 días, y tres botones que muestren una, la otra o ambas. Calculamos la media móvil con una ventana temporal de 7 días, que exige al menos cuatro días con operación dentro de la ventana:
+
+```{python}
+# Calculamos la media móvil de 7 días de la alimentación fresca diaria.
+feed_rolling_tph = (
+    sag_daily["fresh_feed_tph"]
+    .rolling("7D", min_periods=4)
+    .mean()
+)
+
+# Comparamos la dispersión de ambas series.
+print(f"Desviación estándar diaria: {sag_daily['fresh_feed_tph'].std():.0f} t/h")
+print(f"Desviación estándar de la media móvil: {feed_rolling_tph.std():.0f} t/h")
+```
+
+Cada botón aplica `"restyle"` sobre el atributo `visible` de las trazas. Como el valor es una lista con un elemento por traza, el primer botón muestra la traza 0 y oculta la 1, y así sucesivamente:
+
+```{python}
+# Definimos los botones: Cada uno fija la visibilidad de las dos trazas.
+visibility_buttons = [
+    dict(
+        label="Diaria",
+        method="restyle",
+        args=[{"visible": [True, False]}],
+    ),
+    dict(
+        label="Media móvil de 7 días",
+        method="restyle",
+        args=[{"visible": [False, True]}],
+    ),
+    dict(
+        label="Ambas",
+        method="restyle",
+        args=[{"visible": [True, True]}],
+    ),
+]
+```
+
+Agregamos las dos trazas a la figura y declaramos el menú con `update_layout()`. Lo ubicamos sobre el área de trazado, alineado a la izquierda, con el tercer botón activo, pues la figura se abre con ambas trazas visibles:
+
+```{python}
+#| label: fig-botones-restyle
+#| fig-cap: "Alimentación fresca media diaria del molino SAG y su media móvil de 7 días. Los botones aplican el método `restyle` sobre el atributo `visible` de las dos trazas: La serie diaria muestra la dispersión de un día a otro, mientras que la media móvil deja ver los cambios de nivel, como el aumento de la alimentación durante 2025."
+# Creamos la figura con la serie diaria y su media móvil.
+fig = go.Figure()
+fig.add_trace(
+    go.Scatter(
+        x=sag_daily.index,
+        y=sag_daily["fresh_feed_tph"],
+        mode="lines",
+        name="Diaria",
+        line=dict(
+            color=COLOR_GREY,
+            width=1,
+        ),
+        hovertemplate="%{x|%d-%m-%Y}<br>%{y:.0f} t/h<extra>Diaria</extra>",
+    )
+)
+fig.add_trace(
+    go.Scatter(
+        x=feed_rolling_tph.index,
+        y=feed_rolling_tph,
+        mode="lines",
+        name="Media móvil de 7 días",
+        line=dict(
+            color=COLOR_ORANGE,
+            width=2.5,
+        ),
+        hovertemplate="%{x|%d-%m-%Y}<br>%{y:.0f} t/h<extra>7 días</extra>",
+    )
+)
+
+# Declaramos el menú de botones sobre el área de trazado.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="buttons",
+            direction="right",
+            active=2,
+            buttons=visibility_buttons,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+            pad=dict(r=6),
+        )
+    ],
+    title_text="Alimentación fresca diaria del molino SAG",
+    yaxis_title_text="Alimentación fresca (t/h)",
+    showlegend=False,
+    margin=dict(t=130),
+    height=480,
+)
+
+show_plotly(fig)
+```
+
+Presionemos el botón “Diaria”. La serie diaria varía con una desviación estándar de unas 240 t/h, y buena parte de esa variación ocurre de un día al siguiente. La media móvil, con una desviación estándar de unas 180 t/h, filtra esas fluctuaciones y deja ver los cambios de nivel: Durante 2025 la alimentación media subió a unas 2860 t/h, desde unas 2735 t/h en 2024. Notemos que, con los botones, ocultamos la leyenda, pues los rótulos de los botones cumplen su papel.
+
+¿Qué guardó la figura? Revisemos el primer botón del menú, tal como quedó en el layout:
+
+```{python}
+# Revisamos el primer botón del menú, tal como quedó en el layout.
+print(fig.layout.updatemenus[0].buttons[0])
+```
+
+El botón no contiene datos, sólo una instrucción: Cambiar la visibilidad de las dos trazas que la figura ya tiene. Ambas series viajan en la figura desde el comienzo, de modo que ocultar una no reduce el tamaño del archivo. ◼︎
+
+Dos atributos más de los botones nos serán útiles. El primero es el tercer elemento de `args` en el método `"restyle"`, la lista de índices de las trazas. Por ejemplo, `args=[{"line.width": 4}, [1]]` engrosaría sólo la media móvil. El segundo es `args2`: Si un botón lo tiene, el primer clic aplica `args` y el segundo aplica `args2`, de modo que el botón se comporta como un interruptor.
+
+**Ejemplo 9.2 – Cambios de revestimiento y períodos, con `relayout`:** Los **revestimientos** de un molino SAG son las placas de acero que protegen el interior de su carcasa. Sus levantadores, que sobresalen hacia el interior, elevan la carga en cada vuelta y determinan cómo cae el mineral, de modo que su desgaste cambia la forma en que el molino muele. Cada cierto tiempo, el molino se detiene varios días para reemplazarlos. Ubiquemos esos cambios sobre la serie diaria de energía específica. La edad de los revestimientos, en horas, vuelve a cero en cada cambio, de modo que basta con buscar las caídas de la serie, descartando antes los `NaN` de las detenciones:
+
+```{python}
+# Identificamos los instantes en que la edad de los revestimientos vuelve a cero.
+liner_age_h = sag_raw["liner_age_h"].dropna()
+liner_changes = liner_age_h.index[liner_age_h.diff() < -100]
+
+liner_changes
+```
+
+Los seis instantes corresponden a la puesta en marcha del molino con revestimientos nuevos, siempre a las 08:00. Construimos una línea vertical para cada cambio. Una **forma** (*shape*) de tipo `"line"` con `yref="paper"` recorre toda la altura del área de trazado, y su atributo `label` le agrega un rótulo:
+
+```{python}
+# Construimos una línea vertical rotulada para cada cambio de revestimientos.
+liner_shapes = [
+    dict(
+        type="line",
+        x0=change_i,
+        x1=change_i,
+        xref="x",
+        y0=0,
+        y1=1,
+        yref="paper",
+        line=dict(
+            color=COLOR_RED,
+            width=1.5,
+            dash="dot",
+        ),
+        label=dict(
+            text="Cambio",
+            textposition="end",
+            font=dict(color=COLOR_RED),
+        ),
+    )
+    for change_i in liner_changes
+]
+```
+
+Ahora definimos dos menús. El primero tiene un único botón que funciona como interruptor: Con `args` agrega las formas al layout y con `args2` las elimina, entregando una lista vacía. El segundo tiene tres botones que fijan el rango del eje horizontal en todo el período, en 2024 o en 2025. Para volver a la vista completa usamos `"xaxis.autorange": True`, que le pide a <strong><font color='dodgerblue'>plotly.js</font></strong> recalcular el rango a partir de los datos:
+
+```{python}
+# Definimos el interruptor de las líneas de cambio de revestimientos.
+shape_toggle = [
+    dict(
+        label="Cambios de revestimiento",
+        method="relayout",
+        args=[{"shapes": liner_shapes}],
+        args2=[{"shapes": []}],
+    ),
+]
+
+# Definimos los botones que fijan el período visible.
+period_buttons = [
+    dict(
+        label="Todo",
+        method="relayout",
+        args=[{"xaxis.autorange": True}],
+    ),
+    dict(
+        label="2024",
+        method="relayout",
+        args=[{"xaxis.range": ["2024-01-01", "2024-12-31"]}],
+    ),
+    dict(
+        label="2025",
+        method="relayout",
+        args=[{"xaxis.range": ["2025-01-01", "2025-10-22"]}],
+    ),
+]
+```
+
+Ubicamos el interruptor a la izquierda y los períodos a la derecha. Como el interruptor comienza apagado, la figura se abre sin las formas, y su atributo `active` vale `-1`, que significa que ningún botón aparece seleccionado:
+
+```{python}
+#| label: fig-botones-relayout
+#| fig-cap: "Energía específica diaria del molino SAG. El botón de la izquierda funciona como interruptor: Agrega o elimina, con el método `relayout`, las líneas que marcan los seis cambios de revestimientos. Los botones de la derecha fijan el rango del eje horizontal. Después de cada cambio de revestimientos, la energía específica suele quedar algunas semanas por debajo de su nivel previo."
+# Creamos la figura con la energía específica diaria.
+fig = go.Figure()
+fig.add_trace(
+    go.Scatter(
+        x=sag_daily.index,
+        y=sag_daily["specific_energy_kwht"],
+        mode="lines",
+        line=dict(
+            color=COLOR_TEAL,
+            width=1.2,
+        ),
+        hovertemplate="%{x|%d-%m-%Y}<br>%{y:.2f} kWh/t<extra></extra>",
+    )
+)
+
+# Declaramos los dos menús: El interruptor y los períodos.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="buttons",
+            buttons=shape_toggle,
+            active=-1,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        ),
+        dict(
+            type="buttons",
+            direction="right",
+            buttons=period_buttons,
+            active=0,
+            x=1,
+            y=1.02,
+            xanchor="right",
+            yanchor="bottom",
+        ),
+    ],
+    title_text="Energía específica diaria del molino SAG",
+    yaxis_title_text="Energía específica (kWh/t)",
+    margin=dict(t=130),
+    height=480,
+)
+
+show_plotly(fig)
+```
+
+Activemos las líneas y presionemos “2024”. El año tiene dos cambios de revestimientos, a fines de mayo y a mediados de noviembre, y en ambos casos la energía específica de las semanas siguientes queda por debajo de la de las semanas previas. Es lo que esperaríamos si los levantadores nuevos, más altos, elevaran mejor la carga y aumentaran el tratamiento. Ahora bien, la figura sólo muestra una coincidencia en el tiempo: En las mismas semanas pudo cambiar el mineral alimentado o la estrategia de control. Para atribuir la caída a los revestimientos necesitaríamos comparar varios ciclos de desgaste con un mineral parecido.
+
+Notemos que los botones de período no saben nada del interruptor, y viceversa. Cada uno modifica atributos distintos del layout (`xaxis.range` y `shapes`), de modo que podemos combinarlos libremente. Volveremos sobre esta independencia al combinar varios controles en una misma figura. ◼︎
+
+**Ejemplo 9.3 – Tres variables en un mismo panel, con `update`:** Supongamos ahora que queremos revisar, en un mismo panel, la potencia media diaria, la alimentación fresca y la energía específica. Las tres tienen unidades distintas, de modo que, al cambiar de variable, también debe cambiar el título del eje vertical. Un botón con `"restyle"` cambiaría la visibilidad, pero no el título; uno con `"relayout"` cambiaría el título, pero no la visibilidad. El método `"update"` hace ambas cosas a la vez. Definimos cada variable con su columna, su nombre, su unidad y su color:
+
+```{python}
+# Definimos las tres variables: Columna, nombre, unidad, formato y color.
+daily_variables = [
+    ("power_mw", "Potencia", "MW", ".2f", COLOR_BLUE),
+    ("fresh_feed_tph", "Alimentación fresca", "t/h", ".0f", COLOR_ORANGE),
+    ("specific_energy_kwht", "Energía específica", "kWh/t", ".2f", COLOR_TEAL),
+]
+```
+
+Cada botón recibe dos diccionarios. El primero, de atributos de las trazas, fija la visibilidad de las tres; el segundo, del layout, cambia el título de la figura y el del eje vertical:
+
+```{python}
+# Construimos un botón por variable con el método update.
+variable_buttons = [
+    dict(
+        label=name_i,
+        method="update",
+        args=[
+            {"visible": [j == i for j in range(len(daily_variables))]},
+            {
+                "title.text": f"{name_i} media diaria del molino SAG",
+                "yaxis.title.text": f"{name_i} ({unit_i})",
+            },
+        ],
+    )
+    for i, (_, name_i, unit_i, _, _) in enumerate(daily_variables)
+]
+```
+
+```{python}
+#| label: fig-botones-update
+#| fig-cap: "Potencia, alimentación fresca y energía específica diarias del molino SAG en un mismo panel. Cada botón aplica el método `update`, que cambia a la vez la visibilidad de las trazas y los títulos de la figura y del eje vertical. Durante 2025 el molino recibió más mineral con menos potencia, de modo que su energía específica bajó."
+# Creamos una traza por variable; sólo la primera comienza visible.
+fig = go.Figure()
+for i, (column_i, name_i, unit_i, format_i, color_i) in enumerate(daily_variables):
+    fig.add_trace(
+        go.Scatter(
+            x=sag_daily.index,
+            y=sag_daily[column_i],
+            mode="lines",
+            name=name_i,
+            visible=(i == 0),
+            line=dict(
+                color=color_i,
+                width=1.2,
+            ),
+            hovertemplate=f"%{{x|%d-%m-%Y}}<br>%{{y:{format_i}}} {unit_i}<extra></extra>",
+        )
+    )
+
+# Declaramos el menú y los títulos iniciales.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="buttons",
+            direction="right",
+            buttons=variable_buttons,
+            active=0,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        )
+    ],
+    title_text="Potencia media diaria del molino SAG",
+    yaxis_title_text="Potencia (MW)",
+    showlegend=False,
+    margin=dict(t=130),
+    height=480,
+)
+
+show_plotly(fig)
+```
+
+Al recorrer los tres botones aparece la historia de 2025 que ya vimos con <strong><font color='darkmagenta'>Seaborn</font></strong>: La potencia media cayó de unos 13.9 MW en 2024 a unos 12.9 MW, mientras la alimentación fresca subió, de modo que la energía específica media bajó de 5.12 a 4.53 kWh/t. Notemos que el eje vertical se reescala en cada cambio: Como su rango es automático, <strong><font color='dodgerblue'>plotly.js</font></strong> lo recalcula considerando sólo las trazas visibles.
+
+La alternativa de dibujar las tres series en paneles separados, como hicimos en la clase anterior, permite compararlas en el tiempo con una sola mirada. Los botones ahorran espacio, pero obligan a recordar la serie anterior para compararla con la siguiente. Conviene reservarlos para variables que se consultan por separado. ◼︎
+
+### Menús desplegables
+
+Un menú desplegable (`type="dropdown"`) tiene exactamente los mismos atributos que una fila de botones, y sus opciones se declaran también en la lista `buttons`. La diferencia es de diseño: En reposo ocupa el espacio de un solo botón, que muestra la opción activa, y sólo al hacer clic despliega las demás en la dirección que indica `direction`. Conviene preferirlo cuando las opciones son muchas o sus rótulos son largos.
+
+**Ejemplo 9.4 – Tonelaje mensual por mina, con un menú desplegable:** Volvamos al registro <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, que conocimos en las clases de gráficos. Reúne los envíos de mineral desde cuatro minas a chancado primario entre 2017 y 2021. Cada registro informa su fecha, la mina, la fase de origen, la pala que lo cargó (`pala_ext`), su tonelaje en miles de toneladas (`kth`), su ley de cobre en porcentaje (`grade_cut`) y su índice de trabajo de Bond en kWh/t (`met_wi`), entre otras propiedades:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+</div>
+
+Leemos sólo las columnas que usaremos y, como en las clases anteriores, descartamos la Mina C, que sólo tiene tres registros sin tonelaje:
+
+```{python}
+# Leemos el registro de mineral enviado a chancado, conservando sólo las columnas útiles.
+mineralogy = (
+    pd.read_csv(
+        "datasets/mineralogy_log.csv",
+        usecols=["fecha", "mine", "pushback", "pala_ext", "kth", "grade_cut", "met_wi"],
+        parse_dates=["fecha"],
+    )
+    .query("mine != 'Mina C'")
+    .rename(
+        columns={
+            "fecha": "date",
+            "pala_ext": "shovel",
+            "kth": "tonnage_kt",
+            "grade_cut": "grade_pct",
+            "met_wi": "bond_wi_kwht",
+        }
+    )
+)
+
+mineralogy.groupby("mine")["tonnage_kt"].agg(["size", "sum"]).round(0)
+```
+
+Calculamos, para cada mina y cada mes, el tonelaje total y la ley media ponderada por tonelaje. La ponderación importa: Un envío de 5 kt con 0.4% de cobre aporta más metal que uno de 0.5 kt con 0.9%, y la ley media del mes debe reflejarlo. Para ponderar, sumamos primero el cobre fino de cada registro (tonelaje por ley) y lo dividimos al final por el tonelaje total:
+
+```{python}
+# Calculamos el tonelaje mensual y la ley media ponderada de cada mina.
+monthly_mine = (
+    mineralogy
+    .assign(copper_kt=lambda df: df["tonnage_kt"] * df["grade_pct"] / 100)
+    .groupby(["mine", pd.Grouper(key="date", freq="MS")])
+    .agg(
+        tonnage_kt=("tonnage_kt", "sum"),
+        copper_kt=("copper_kt", "sum"),
+    )
+    .assign(grade_pct=lambda df: 100 * df["copper_kt"] / df["tonnage_kt"])
+    .reset_index()
+)
+
+# Contamos los meses con envíos de cada mina.
+monthly_mine.groupby("mine")["date"].agg(["size", "min", "max"])
+```
+
+Cada mina tendrá dos trazas: Barras para el tonelaje, en el eje vertical principal, y una línea para la ley, en un eje secundario. Construimos las opciones del menú de modo que cada una muestre las dos trazas de su mina y oculte las demás. Como las trazas se agregan en el orden de `mines`, las de la mina `i` ocupan las posiciones `2 * i` y `2 * i + 1`:
+
+```{python}
+# Listamos las minas y construimos una opción del menú por mina.
+mines = sorted(monthly_mine["mine"].unique())
+mine_options = [
+    dict(
+        label=mine_i,
+        method="update",
+        args=[
+            {"visible": [j // 2 == i for j in range(2 * len(mines))]},
+            {"title.text": f"Tonelaje mensual y ley media de la {mine_i}"},
+        ],
+    )
+    for i, mine_i in enumerate(mines)
+]
+```
+
+```{python}
+#| label: fig-menu-desplegable-minas
+#| fig-cap: "Tonelaje mensual enviado a chancado (barras, eje izquierdo) y ley media de cobre ponderada por tonelaje (línea, eje derecho) para la mina que escojamos en el menú desplegable. Cada opción muestra las dos trazas de su mina y oculta las de las otras dos. La Mina A aportó la mayor parte del tonelaje; la Mina D sólo envió mineral desde noviembre de 2019."
+# Creamos una figura con un eje vertical secundario.
+fig = make_subplots(specs=[[{"secondary_y": True}]])
+
+# Agregamos dos trazas por mina; sólo las de la primera comienzan visibles.
+for i, mine_i in enumerate(mines):
+    mine_data_i = monthly_mine.query("mine == @mine_i")
+    fig.add_trace(
+        go.Bar(
+            x=mine_data_i["date"],
+            y=mine_data_i["tonnage_kt"],
+            name="Tonelaje",
+            visible=(i == 0),
+            marker_color=COLOR_GREY,
+            hovertemplate="%{x|%m-%Y}<br>%{y:,.0f} kt<extra></extra>",
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=mine_data_i["date"],
+            y=mine_data_i["grade_pct"],
+            mode="lines+markers",
+            name="Ley media",
+            visible=(i == 0),
+            line=dict(
+                color=COLOR_ORANGE,
+                width=2,
+            ),
+            marker=dict(size=5),
+            hovertemplate="%{x|%m-%Y}<br>%{y:.2f}% Cu<extra></extra>",
+        ),
+        secondary_y=True,
+    )
+
+# Declaramos el menú desplegable y los títulos.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="dropdown",
+            direction="down",
+            buttons=mine_options,
+            active=0,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        )
+    ],
+    title_text=f"Tonelaje mensual y ley media de la {mines[0]}",
+    legend=dict(
+        orientation="h",
+        x=1,
+        y=1.02,
+        xanchor="right",
+        yanchor="bottom",
+    ),
+    margin=dict(t=130),
+    height=500,
+)
+fig.update_yaxes(
+    title_text="Tonelaje (kt/mes)",
+    secondary_y=False,
+)
+fig.update_yaxes(
+    title_text="Ley media (% Cu)",
+    showgrid=False,
+    secondary_y=True,
+)
+
+show_plotly(fig)
+```
+
+Al cambiar de mina, el eje izquierdo se reescala de inmediato. La Mina A envió en promedio unas 4019 kt al mes, entre 1815 y 6506 kt, mientras que la Mina B promedió 941 kt y la Mina D, 588 kt. La ley cuenta otra historia: La Mina D, que envió mineral durante 21 meses a partir de noviembre de 2019, tiene la ley media más alta y más estable (1.08% Cu en promedio, entre 0.98% y 1.14%), mientras que la de la Mina A oscila entre 0.71% y 1.12% Cu. Ojo con un detalle: El eje derecho también se reescala con cada opción, de modo que una misma altura de la línea no representa la misma ley en dos minas. Si el menú se usara para comparar leyes, convendría fijar `range` en el eje secundario.
+
+El menú no nos permite ver dos minas a la vez. Si quisiéramos compararlas, convendría volver a las facetas de la clase de comparación, con un panel por mina y ejes compartidos. ◼︎
+
+Hasta aquí todos nuestros controles cambiaron la visibilidad de trazas que ya estaban dibujadas. Pero `"restyle"` puede reemplazar cualquier atributo de una traza, incluidos sus datos. Para ello debemos conocer una regla de sus argumentos. Cuando el valor de un atributo es una lista, `"restyle"` interpreta que cada elemento corresponde a una traza: `{"visible": [True, False]}` asigna `True` a la traza 0 y `False` a la traza 1. ¿Cómo asignamos entonces un arreglo completo a una sola traza, como la nueva columna `y` de una línea? Envolviéndolo en una lista de un elemento: `{"y": [nuevos_valores]}` asigna el arreglo `nuevos_valores` a la traza 0. Si olvidamos la lista exterior, <strong><font color='dodgerblue'>plotly.js</font></strong> asignará el primer valor a la traza 0, el segundo a la traza 1, y así sucesivamente.
+
+**Ejemplo 9.5 – El perfil horario de cada mes, con `restyle` sobre los datos:** En la clase de comparación construimos el perfil horario del tratamiento de cada año en un gráfico polar. Construyamos ahora un mapa de calor con una fila por mes y una columna por hora del día, y un menú que reemplace la matriz de valores (`z`) para mostrar la potencia, la alimentación fresca o la energía específica. Calculamos las medias de cada mes y cada hora con los registros en operación, y la energía específica como cociente de las medias, igual que en la tabla diaria:
+
+```{python}
+# Calculamos la media de cada mes y cada hora del día, con el molino operando.
+hourly_profile = (
+    sag
+    .assign(
+        month=lambda df: df.index.strftime("%Y-%m"),
+        hour=lambda df: df.index.hour,
+    )
+    .groupby(["month", "hour"])[["sag_power_kw", "fresh_feed_tph"]]
+    .mean()
+    .assign(
+        power_mw=lambda df: df["sag_power_kw"] / 1000,
+        specific_energy_kwht=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+    )
+)
+
+# Construimos una matriz mes por hora para cada variable.
+profile_matrices = {
+    column_i: hourly_profile[column_i].unstack("hour")
+    for column_i, *_ in daily_variables
+}
+
+profile_matrices["fresh_feed_tph"].shape
+```
+
+Cada matriz tiene 27 filas, una por mes entre agosto de 2023 y octubre de 2025, y 24 columnas. Antes de construir el menú, revisemos el perfil promedio de la alimentación fresca a lo largo del día:
+
+```{python}
+# Revisamos el perfil horario promedio de la alimentación fresca.
+profile_matrices["fresh_feed_tph"].mean().round(0).to_frame("t/h").T
+```
+
+El perfil promedio no es plano. Entre la medianoche y las 06:00, la alimentación fresca se mantiene cerca de 2830 t/h; a partir de las 07:00 cae hasta 2754 t/h a las 10:00, se recupera parcialmente durante la tarde y vuelve a caer a 2764 t/h a las 20:00. Son unos 80 t/h, alrededor de 3% de la media, una diferencia pequeña frente a la que separa a un mes de otro. En el mapa de calor la buscaremos, por lo tanto, como franjas verticales sutiles.
+
+Cada opción del menú reemplaza la matriz `z` de la única traza, junto con los límites de su escala de color (`zmin` y `zmax`), el título de la barra de color y el formato de la etiqueta emergente. Notemos que envolvemos la matriz y la plantilla de la etiqueta en una lista de un elemento, mientras que los valores escalares no lo necesitan, pues un escalar se aplica a todas las trazas:
+
+```{python}
+# Construimos una opción del menú por variable, reemplazando la matriz z.
+profile_options = []
+for column_i, name_i, unit_i, format_i, _ in daily_variables:
+    matrix_i = profile_matrices[column_i]
+    profile_options.append(
+        dict(
+            label=name_i,
+            method="restyle",
+            args=[
+                {
+                    "z": [matrix_i.to_numpy()],
+                    "zmin": matrix_i.stack().quantile(0.02),
+                    "zmax": matrix_i.stack().quantile(0.98),
+                    "colorbar.title.text": unit_i,
+                    "hovertemplate": [
+                        "%{y}, %{x}:00 h<br>"
+                        f"%{{z:{format_i}}} {unit_i}<extra></extra>"
+                    ],
+                }
+            ],
+        )
+    )
+```
+
+Fijamos los límites de la escala de color en los percentiles 2 y 98 de cada matriz, para que unos pocos meses atípicos no compriman los colores del resto. El mapa de calor se abre con la alimentación fresca, la segunda opción del menú, de modo que construimos la traza con los mismos valores de esa opción:
+
+```{python}
+#| label: fig-menu-mapa-de-calor
+#| fig-cap: "Perfil horario de cada mes del molino SAG: Cada celda es la media de los registros en operación de un mes (fila) a una hora del día (columna). El menú reemplaza, con el método `restyle`, la matriz de valores, los límites de la escala de color y el formato de la etiqueta emergente. En la alimentación fresca se distinguen dos franjas verticales más oscuras, hacia las 09:00–10:00 y las 19:00–21:00, en las que la alimentación cae en la mayoría de los meses."
+# Recuperamos los atributos de la opción inicial: La alimentación fresca.
+initial_profile = profile_options[1]["args"][0]
+
+# Creamos el mapa de calor con los valores de la opción inicial.
+fig = go.Figure(
+    go.Heatmap(
+        z=initial_profile["z"][0],
+        x=profile_matrices["fresh_feed_tph"].columns,
+        y=profile_matrices["fresh_feed_tph"].index,
+        zmin=initial_profile["zmin"],
+        zmax=initial_profile["zmax"],
+        colorscale="Viridis",
+        colorbar=dict(title_text=initial_profile["colorbar.title.text"]),
+        hovertemplate=initial_profile["hovertemplate"][0],
+    )
+)
+
+# Declaramos el menú desplegable y los ejes.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="dropdown",
+            buttons=profile_options,
+            active=1,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        )
+    ],
+    title_text="Perfil horario mensual del molino SAG",
+    xaxis=dict(
+        title_text="Hora del día",
+        dtick=2,
+    ),
+    yaxis=dict(
+        title_text="Mes",
+        type="category",
+        autorange="reversed",
+    ),
+    margin=dict(t=130),
+    height=620,
+)
+
+show_plotly(fig)
+```
+
+Con la alimentación fresca, las franjas de las 09:00 a las 10:00 y de las 19:00 a las 21:00 aparecen más oscuras en casi todas las filas: La alimentación de las 09:00 queda bajo la media de su propio mes en 93% de los meses y la de las 10:00, en 89%, de modo que no se trata del efecto de unos pocos meses atípicos. La energía específica revela, en cambio, un patrón entre filas: Agosto, septiembre y julio de 2025 son los meses con la energía específica media más baja (4.10, 4.33 y 4.44 kWh/t), y sus filas se ven oscuras a toda hora. El mapa no explica la caída de media mañana; podría corresponder a los cambios de turno, a la tronadura o a la logística de la alimentación del molino, y distinguir entre esas explicaciones exige cruzar estos datos con la bitácora de la planta. Notemos, por último, que el menú reutiliza una única traza: Cada opción reemplaza su matriz, en lugar de mostrar u ocultar tres mapas de calor superpuestos. ◼︎
+
+### Deslizadores
+
+Un **deslizador** (`layout.sliders`) recorre una secuencia de **pasos** (`steps`). Cada paso tiene un rótulo (`label`), un método y sus argumentos, igual que un botón: Al llevar la perilla hasta un paso, <strong><font color='dodgerblue'>plotly.js</font></strong> ejecuta su método. Los demás atributos controlan el diseño:
+
+- **`active`:** El índice del paso inicial.
+- **`currentvalue`:** El rótulo que muestra el paso actual sobre el deslizador, con un prefijo (`prefix`) y, opcionalmente, un sufijo (`suffix`).
+- **`x`, `y`, `len`, `pad`:** La posición, el largo, como fracción del ancho de la figura, y los márgenes interiores en píxeles.
+
+Usamos un deslizador cuando los estados forman una secuencia ordenada, como ventanas de distinto largo o metas crecientes. Si los estados son categorías sin orden, como las minas, un menú comunica mejor que no hay un “antes” y un “después”.
+
+**Ejemplo 9.6 – El largo de la ventana de una media móvil:** En el ejemplo (9.1) escogimos una ventana de 7 días al voleo. ¿Qué tendencia veríamos con 28 o 91 días? Calculamos la media móvil de la alimentación fresca para seis ventanas, desde 1 día, que reproduce la serie diaria, hasta 91 días, que es aproximadamente un trimestre. En cada ventana exigimos al menos la mitad de los días con operación:
+
+```{python}
+# Calculamos la media móvil de la alimentación fresca para seis ventanas.
+window_days = [1, 7, 14, 28, 56, 91]
+rolling_feeds = {
+    window_i: (
+        sag_daily["fresh_feed_tph"]
+        .rolling(f"{window_i}D", min_periods=max(1, window_i // 2))
+        .mean()
+    )
+    for window_i in window_days
+}
+
+# Comparamos el rango de cada media móvil.
+pd.DataFrame(rolling_feeds).agg(["min", "max"]).round(0)
+```
+
+Cada paso del deslizador muestra una de las seis trazas y actualiza el título de la figura:
+
+```{python}
+# Construimos un paso del deslizador por ventana.
+window_steps = [
+    dict(
+        label=f"{window_i} d",
+        method="update",
+        args=[
+            {"visible": [j == i for j in range(len(window_days))]},
+            {"title.text": f"Alimentación fresca: Media móvil de {window_i} días"},
+        ],
+    )
+    for i, window_i in enumerate(window_days)
+]
+```
+
+```{python}
+#| label: fig-deslizador-ventana
+#| fig-cap: "Media móvil de la alimentación fresca del molino SAG para seis ventanas, entre 1 y 91 días, que se escogen con el deslizador. Cada paso aplica el método `update`: Muestra una traza y cambia el título. Las ventanas cortas conservan la variación de un día a otro; las largas dejan sólo la tendencia y desplazan las caídas hacia adelante en el tiempo."
+# Creamos una traza por ventana; sólo la de 7 días comienza visible.
+fig = go.Figure()
+for i, window_i in enumerate(window_days):
+    fig.add_trace(
+        go.Scatter(
+            x=rolling_feeds[window_i].index,
+            y=rolling_feeds[window_i],
+            mode="lines",
+            visible=(window_i == 7),
+            line=dict(
+                color=COLOR_ORANGE,
+                width=1.8,
+            ),
+            hovertemplate="%{x|%d-%m-%Y}<br>%{y:.0f} t/h<extra></extra>",
+        )
+    )
+
+# Declaramos el deslizador bajo el área de trazado.
+fig.update_layout(
+    sliders=[
+        dict(
+            steps=window_steps,
+            active=1,
+            currentvalue=dict(prefix="Ventana: "),
+            x=0,
+            y=0,
+            len=1,
+            pad=dict(t=50),
+        )
+    ],
+    title_text="Alimentación fresca: Media móvil de 7 días",
+    yaxis=dict(
+        title_text="Alimentación fresca (t/h)",
+        range=[1500, 3500],
+    ),
+    showlegend=False,
+    margin=dict(b=140),
+    height=560,
+)
+
+show_plotly(fig)
+```
+
+La tabla anticipa lo que muestra el deslizador. Con una ventana de 1 día, la serie recorre desde 1600 hasta 3381 t/h; con 28 días, el rango se reduce a 2395–2996 t/h, y con 91 días, a 2549–2917 t/h. Cada ventana responde a una pregunta distinta: La de 7 días sigue la operación semana a semana y deja ver las detenciones y los cambios de revestimiento, mientras que la de 91 días dice si el tratamiento del trimestre está subiendo o bajando. Esta última paga un precio, pues la media móvil de <strong><font color='darkmagenta'>Pandas</font></strong> mira hacia atrás: El valor de cada fecha resume los días anteriores, de modo que una caída aparece tarde y diluida.
+
+Fijamos el rango del eje vertical entre 1500 y 3500 t/h. Con el rango automático, el eje se habría reescalado en cada paso y la serie suavizada, que varía menos, habría ocupado siempre toda la altura del panel, de modo que todas las ventanas habrían parecido igual de variables. ◼︎
+
+**Ejemplo 9.7 – ¿Cuántos días se cumple la meta?:** Supongamos que la planta discute la meta de tratamiento del molino para el año siguiente, y que queremos mostrar cuántos días de 2024 se habría cumplido cada meta posible, entre 2400 y 3200 t/h. Cada paso del deslizador tendrá que mover una línea horizontal, actualizar un rótulo con el conteo y colorear los días según cumplan o no la meta. Calculamos, para cada meta, el color de cada día y el número de días que la cumplen:
+
+```{python}
+# Conservamos la alimentación fresca diaria de 2024.
+feed_2024_tph = sag_daily.loc["2024", "fresh_feed_tph"]
+
+# Calculamos, para cada meta, el color de cada día y los días que la cumplen.
+targets_tph = np.arange(2400, 3201, 100)
+target_colors = {
+    target_i: np.where(feed_2024_tph >= target_i, COLOR_TEAL, COLOR_GREY)
+    for target_i in targets_tph
+}
+target_days = {
+    target_i: int((feed_2024_tph >= target_i).sum())
+    for target_i in targets_tph
+}
+
+print(f"Días de 2024 con operación: {len(feed_2024_tph)}")
+target_days
+```
+
+Cada paso usa el método `"update"`. Su primer diccionario reemplaza los colores de los marcadores, envueltos en una lista porque son un arreglo, y el segundo mueve la primera forma del layout y reescribe la primera anotación, usando rutas con corchetes:
+
+```{python}
+# Construimos un paso del deslizador por meta.
+target_steps = []
+for target_i in targets_tph:
+    share_i = target_days[target_i] / len(feed_2024_tph)
+    target_steps.append(
+        dict(
+            label=f"{target_i}",
+            method="update",
+            args=[
+                {"marker.color": [target_colors[target_i]]},
+                {
+                    "shapes[0].y0": target_i,
+                    "shapes[0].y1": target_i,
+                    "annotations[0].text": (
+                        f"Días sobre {target_i} t/h: {target_days[target_i]} "
+                        f"de {len(feed_2024_tph)} ({share_i:.0%})"
+                    ),
+                },
+            ],
+        )
+    )
+```
+
+La figura se abre en la meta de 2800 t/h, el quinto paso, de modo que construimos la traza, la línea y la anotación con los valores de ese paso:
+
+```{python}
+#| label: fig-deslizador-meta
+#| fig-cap: "Alimentación fresca media de cada día de 2024 con el molino operando, comparada con una meta que se escoge con el deslizador. Cada paso mueve la línea de la meta, reescribe el conteo de días que la cumplen y colorea en verde azulado esos días. Entre 2700 y 2900 t/h, cada 100 t/h adicionales de meta restan unos 80 días de cumplimiento."
+# Recuperamos el paso inicial: La meta de 2800 t/h.
+initial_step = 4
+initial_target = targets_tph[initial_step]
+initial_layout = target_steps[initial_step]["args"][1]
+
+# Creamos la figura con un marcador por día, coloreado según la meta inicial.
+fig = go.Figure(
+    go.Scatter(
+        x=feed_2024_tph.index,
+        y=feed_2024_tph,
+        mode="markers",
+        marker=dict(
+            color=target_colors[initial_target],
+            size=6,
+        ),
+        hovertemplate="%{x|%d-%m-%Y}<br>%{y:.0f} t/h<extra></extra>",
+    )
+)
+
+# Agregamos la línea de la meta y el rótulo con el conteo.
+fig.add_shape(
+    type="line",
+    x0=0,
+    x1=1,
+    xref="paper",
+    y0=initial_target,
+    y1=initial_target,
+    line=dict(
+        color=COLOR_RED,
+        width=2,
+        dash="dash",
+    ),
+)
+fig.add_annotation(
+    text=initial_layout["annotations[0].text"],
+    x=0.01,
+    y=0.03,
+    xref="paper",
+    yref="paper",
+    xanchor="left",
+    showarrow=False,
+    bgcolor="rgba(255, 255, 255, 0.85)",
+)
+
+# Declaramos el deslizador y los ejes.
+fig.update_layout(
+    sliders=[
+        dict(
+            steps=target_steps,
+            active=initial_step,
+            currentvalue=dict(
+                prefix="Meta: ",
+                suffix=" t/h",
+            ),
+            pad=dict(t=50),
+        )
+    ],
+    title_text="Días de 2024 que cumplen la meta de tratamiento",
+    yaxis=dict(
+        title_text="Alimentación fresca (t/h)",
+        range=[1400, 3600],
+    ),
+    margin=dict(b=140),
+    height=560,
+)
+
+show_plotly(fig)
+```
+
+El deslizador se abre en 2800 t/h, con 138 de los 359 días de 2024 sobre la meta (38%). Al recorrerlo, el conteo baja lentamente hasta 2600 t/h (289 días, 81%) y se desploma entre 2600 y 2900 t/h: Con 2700 t/h se cumplen 215 días (60%) y con 2900 t/h sólo 58 (16%). Allí está el cuerpo de la distribución diaria de 2024, cuya media fue de 2735 t/h, y por eso cada 100 t/h adicionales cuestan tanto. Pasar de una meta de 2700 a una de 2800 t/h aumenta los días de incumplimiento de 144 a 221. Ahora bien, el conteo supone que la operación del año siguiente se parecerá a la de 2024: Si cambia la dureza del mineral o la disponibilidad del molino, la misma meta tendría otra tasa de cumplimiento. ◼︎
+
+### Selectores y deslizadores de rango, revisitados
+
+En la clase de comparación agregamos a una serie de tiempo un selector de rango (`rangeselector`), con botones que fijan intervalos predefinidos, y un deslizador de rango (`rangeslider`), con una versión en miniatura de la serie. Ambos son controles que no se declaran en `layout.updatemenus` ni en `layout.sliders`, sino en un eje de fecha. Revisemos ahora algunos atributos que allí no usamos:
+
+- **Pasos menores que un día:** Además de `"month"` y `"year"`, los botones del selector aceptan los pasos `"day"`, `"hour"`, `"minute"` y `"second"`, que son los adecuados para señales de planta.
+- **Rango inicial:** Si fijamos `xaxis.range`, la figura se abre mostrando sólo una ventana, mientras que el deslizador de rango sigue mostrando la serie completa y señala la ventana visible.
+- **Ejes verticales del deslizador:** El atributo `rangeslider.yaxis.rangemode` decide qué rango vertical usa la miniatura: `"auto"` lo calcula con todos los datos, `"match"` copia el rango del panel y `"fixed"` usa el que le entreguemos en `rangeslider.yaxis.range`.
+- **Paneles con ejes compartidos:** En una figura de varios paneles con `shared_xaxes=True`, el deslizador se declara en el eje inferior y desplaza todos los paneles a la vez.
+
+**Ejemplo 9.8 – Tres meses de señales horarias con un selector de horas y días:** Revisemos la potencia y la alimentación fresca del molino entre enero y marzo de 2025, con un registro por hora. A esta escala nos interesa saltar entre las últimas 12 horas, el último día o la última semana. Calculamos la media horaria de los registros en operación, de modo que las horas con el molino detenido quedan como `NaN`:
+
+```{python}
+# Calculamos las medias horarias de enero a marzo de 2025, con el molino operando.
+hourly_q1 = (
+    sag_raw
+    .loc["2025-01":"2025-03", ["sag_power_kw", "fresh_feed_tph"]]
+    .where(is_running)
+    .resample("h")
+    .mean()
+    .assign(power_mw=lambda df: df["sag_power_kw"] / 1000)
+)
+
+print(f"Horas: {len(hourly_q1)}, sin operación: {hourly_q1['power_mw'].isna().sum()}")
+```
+
+Definimos los botones del selector. Los tres primeros cuentan hacia atrás desde el extremo derecho de la ventana visible (`stepmode="backward"`), mientras que “Mes en curso” va desde el comienzo del mes hasta ese extremo (`stepmode="todate"`):
+
+```{python}
+# Definimos los botones del selector de rango, en horas, días y meses.
+hourly_range_buttons = [
+    dict(
+        count=12,
+        step="hour",
+        stepmode="backward",
+        label="12 h",
+    ),
+    dict(
+        count=1,
+        step="day",
+        stepmode="backward",
+        label="1 día",
+    ),
+    dict(
+        count=7,
+        step="day",
+        stepmode="backward",
+        label="7 días",
+    ),
+    dict(
+        count=1,
+        step="month",
+        stepmode="todate",
+        label="Mes en curso",
+    ),
+    dict(
+        step="all",
+        label="Todo",
+    ),
+]
+```
+
+Construimos dos paneles que comparten el eje horizontal. El selector se declara en el eje del panel superior, donde quedan sus botones, y el deslizador en el eje del panel inferior. Abrimos la figura en la última semana de marzo y fijamos el rango vertical de cada panel con `fixedrange=True`, que impide acercarse en esa dirección:
+
+```{python}
+#| label: fig-selector-rango-horario
+#| fig-cap: "Potencia y alimentación fresca horarias del molino SAG entre enero y marzo de 2025. Los botones del selector, sobre el panel superior, fijan ventanas de 12 horas, un día, una semana o el mes en curso, contadas hacia atrás desde el extremo derecho de la ventana visible. El deslizador, bajo el panel inferior, muestra los tres meses y desplaza ambos paneles a la vez. Los cortes de las curvas son horas sin operación."
+# Creamos dos paneles que comparten el eje horizontal.
+fig = make_subplots(
+    rows=2,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.06,
+)
+
+# Agregamos la potencia arriba y la alimentación fresca abajo.
+fig.add_trace(
+    go.Scatter(
+        x=hourly_q1.index,
+        y=hourly_q1["power_mw"],
+        mode="lines",
+        line=dict(
+            color=COLOR_BLUE,
+            width=1.2,
+        ),
+        hovertemplate="%{x|%d-%m %H:%M}<br>%{y:.2f} MW<extra></extra>",
+    ),
+    row=1,
+    col=1,
+)
+fig.add_trace(
+    go.Scatter(
+        x=hourly_q1.index,
+        y=hourly_q1["fresh_feed_tph"],
+        mode="lines",
+        line=dict(
+            color=COLOR_ORANGE,
+            width=1.2,
+        ),
+        hovertemplate="%{x|%d-%m %H:%M}<br>%{y:.0f} t/h<extra></extra>",
+    ),
+    row=2,
+    col=1,
+)
+
+# Declaramos el selector en el eje superior y el deslizador en el inferior.
+fig.update_xaxes(
+    rangeselector=dict(
+        buttons=hourly_range_buttons,
+        x=0,
+        y=1.04,
+    ),
+    row=1,
+    col=1,
+)
+fig.update_xaxes(
+    range=["2025-03-25", "2025-04-01"],
+    rangeslider=dict(
+        visible=True,
+        thickness=0.07,
+    ),
+    row=2,
+    col=1,
+)
+
+# Fijamos el rango vertical de ambos paneles y rotulamos.
+fig.update_yaxes(
+    title_text="Potencia (MW)",
+    range=[8, 16],
+    fixedrange=True,
+    row=1,
+    col=1,
+)
+fig.update_yaxes(
+    title_text="Alimentación (t/h)",
+    range=[1000, 3800],
+    fixedrange=True,
+    row=2,
+    col=1,
+)
+fig.update_layout(
+    title_text="Señales horarias del molino SAG, primer trimestre de 2025",
+    showlegend=False,
+    margin=dict(t=130),
+    height=620,
+)
+
+show_plotly(fig, min_width=600)
+```
+
+La figura se abre en la última semana de marzo, que tuvo 9 horas sin operación y una potencia horaria mediana de 13.5 MW. Notemos que los botones del selector cuentan hacia atrás desde el extremo derecho de la ventana visible, no desde el último dato: Si desplazamos el deslizador hasta mediados de febrero y presionamos “1 día”, veremos el último día de esa ventana. El deslizador muestra el trimestre completo, donde se reconocen las detenciones más largas, como la que comenzó el 19 de marzo, de 38 horas, o la del 25 de febrero, de 21 horas. Los rangos verticales fijos tienen un costo: Las horas en que el molino arranca o se detiene tienen medias bajas (la menor potencia horaria del trimestre fue de 3 MW) y quedan fuera del panel superior. Es una decisión deliberada, pues preferimos leer con detalle la operación normal.
+
+::: {.callout-warning}
+## El eje vertical no sigue a la ventana
+
+Al acercarnos con el selector o con el deslizador, <strong><font color='dodgerblue'>plotly.js</font></strong> sólo cambia el rango del eje horizontal. Si el eje vertical tiene un rango automático, éste se calcula con todos los datos de la traza y no sólo con los que quedan dentro de la ventana, de modo que una semana tranquila puede quedar aplastada contra el centro del panel. Por eso fijamos rangos que acomodan cualquier ventana. Reescalar el eje vertical según la ventana visible exige escuchar el evento del cambio de rango y calcular el nuevo rango, algo que veremos que <strong><font color='darkmagenta'>Dash</font></strong> sí permite.
+:::
+
+◼︎
+
+### Varios controles en una misma figura
+
+Una figura puede tener varios menús y varios deslizadores a la vez. Cada control es independiente: Al presionarlo, aplica sus argumentos sobre el estado actual de la figura, sin saber qué hicieron antes los demás controles. Esa independencia es una ventaja cuando cada control modifica atributos distintos, como el interruptor de formas y los botones de período del ejemplo (9.2). Y es un problema cuando dos controles modifican el mismo atributo, porque el último en accionarse borra el efecto del anterior.
+
+**Ejemplo 9.9 – Un histograma con tres controles que no se pisan:** Construyamos un histograma de las medias diarias con tres controles. Un menú escoge la variable, otro escoge la normalización de las alturas y un botón activa la versión acumulada. Para que no se pisen, cada uno modificará atributos distintos:
+
+- **Variable:** Reemplaza los datos (`x`) de la traza y el título del eje horizontal, con `"update"`.
+- **Normalización:** Cambia el atributo `histnorm` de la traza, que vale `""` para contar días o `"percent"` para expresar cada barra como porcentaje del total, y el título del eje vertical, también con `"update"`.
+- **Acumulado:** Cambia el atributo `cumulative.enabled` de la traza, que acumula las barras de izquierda a derecha, con `"restyle"` y un interruptor (`args2`).
+
+Construimos las opciones de los dos menús y el interruptor:
+
+```{python}
+# Construimos las opciones del menú de variables: Datos y título del eje x.
+histogram_variable_options = [
+    dict(
+        label=name_i,
+        method="update",
+        args=[
+            {"x": [sag_daily[column_i].to_numpy()]},
+            {"xaxis.title.text": f"{name_i} media diaria ({unit_i})"},
+        ],
+    )
+    for column_i, name_i, unit_i, _, _ in daily_variables
+]
+
+# Construimos las opciones del menú de normalización.
+histogram_norm_options = [
+    dict(
+        label="Días",
+        method="update",
+        args=[
+            {"histnorm": ""},
+            {"yaxis.title.text": "Días"},
+        ],
+    ),
+    dict(
+        label="Porcentaje",
+        method="update",
+        args=[
+            {"histnorm": "percent"},
+            {"yaxis.title.text": "Porcentaje de los días (%)"},
+        ],
+    ),
+]
+
+# Construimos el interruptor de la versión acumulada.
+histogram_cumulative_toggle = [
+    dict(
+        label="Acumulado",
+        method="restyle",
+        args=[{"cumulative.enabled": True}],
+        args2=[{"cumulative.enabled": False}],
+    ),
+]
+```
+
+Los tres controles quedan en una misma franja sobre el área de trazado, cada uno con un rótulo que construimos como anotación:
+
+```{python}
+#| label: fig-controles-combinados
+#| fig-cap: "Histograma de las medias diarias del molino SAG con tres controles independientes: El primer menú escoge la variable, el segundo expresa las alturas en días o en porcentaje y el botón activa la versión acumulada. Como cada control modifica atributos distintos, pueden combinarse en cualquier orden. La versión acumulada en porcentaje permite leer, por ejemplo, la fracción de días con una energía específica menor que 5 kWh/t."
+# Creamos el histograma con la variable inicial: La energía específica.
+fig = go.Figure(
+    go.Histogram(
+        x=sag_daily["specific_energy_kwht"],
+        marker=dict(
+            color=COLOR_TEAL,
+            line=dict(
+                color="white",
+                width=0.5,
+            ),
+        ),
+        hovertemplate="%{x}<br>%{y:.1f}<extra></extra>",
+    )
+)
+
+# Declaramos los tres controles en una misma franja.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="dropdown",
+            buttons=histogram_variable_options,
+            active=2,
+            x=0.1,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        ),
+        dict(
+            type="dropdown",
+            buttons=histogram_norm_options,
+            active=0,
+            x=0.56,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        ),
+        dict(
+            type="buttons",
+            buttons=histogram_cumulative_toggle,
+            active=-1,
+            x=1,
+            y=1.02,
+            xanchor="right",
+            yanchor="bottom",
+        ),
+    ],
+    title_text="Distribución de las medias diarias del molino SAG",
+    xaxis_title_text="Energía específica media diaria (kWh/t)",
+    yaxis_title_text="Días",
+    margin=dict(t=130),
+    height=500,
+)
+
+# Rotulamos los dos menús desplegables.
+for text_i, x_i in [("Variable", 0.1), ("Alturas", 0.56)]:
+    fig.add_annotation(
+        text=text_i,
+        x=x_i,
+        y=1.06,
+        xref="paper",
+        yref="paper",
+        xanchor="right",
+        yanchor="bottom",
+        showarrow=False,
+    )
+
+show_plotly(fig, min_width=600)
+```
+
+Los tres controles pueden accionarse en cualquier orden. Si escogemos la energía específica, las alturas en porcentaje y la versión acumulada, la barra que termina en 5 kWh/t indica que cerca del 58% de los días tuvo una energía específica media menor que ese valor; con la alimentación fresca, la misma combinación muestra que alrededor del 18% de los días superó las 3000 t/h. Cada menú recuerda su propia opción activa, mientras que el botón del acumulado no sabe si cambiamos la variable: Simplemente acumula la traza que encuentre. Como los tres modifican atributos distintos, esa ignorancia mutua no produce estados incoherentes. ◼︎
+
+**Ejemplo 9.10 – Dos menús que se pisan:** Supongamos ahora que queremos un menú para la variable y otro para el año, en una figura con una traza por combinación: Tres variables por tres años, es decir, nueve trazas. Si ambos menús controlan el atributo `visible`, cada opción debe fijar la visibilidad de las nueve trazas. La opción “2024” del menú de años mostrará las tres trazas de 2024, sin saber qué variable escogimos en el otro menú. Construyamos la figura para comprobarlo. Primero, las nueve combinaciones:
+
+```{python}
+# Listamos los años y las combinaciones de variable y año, en el orden de las trazas.
+daily_years = sorted(sag_daily.index.year.unique())
+variable_year_pairs = [
+    (variable_i, year_j)
+    for variable_i in daily_variables
+    for year_j in daily_years
+]
+
+# Construimos las opciones de cada menú: Ambos controlan el atributo visible.
+year_options = [
+    dict(
+        label=str(year_i),
+        method="restyle",
+        args=[{"visible": [year_j == year_i for _, year_j in variable_year_pairs]}],
+    )
+    for year_i in daily_years
+]
+variable_options = [
+    dict(
+        label=name_i,
+        method="restyle",
+        args=[
+            {"visible": [variable_j[1] == name_i for variable_j, _ in variable_year_pairs]}
+        ],
+    )
+    for _, name_i, *_ in daily_variables
+]
+
+len(variable_year_pairs)
+```
+
+Dibujamos cada combinación contra el día del año, de modo que los tres años se superpongan, y abrimos la figura con la potencia de 2024:
+
+```{python}
+#| label: fig-menus-en-conflicto
+#| fig-cap: "Nueve trazas, una por variable y año, controladas por dos menús que modifican el mismo atributo `visible`. Si escogemos “Energía específica” en el primer menú y luego “2024” en el segundo, la figura muestra las tres variables de 2024, con escalas incompatibles, porque el menú de años no sabe qué variable escogimos antes. Los controles incrustados no comparten un estado."
+# Creamos una traza por combinación; sólo la potencia de 2024 comienza visible.
+fig = go.Figure()
+year_colors = dict(zip(daily_years, [COLOR_GREY, COLOR_BLUE, COLOR_ORANGE]))
+for (column_i, name_i, unit_i, format_i, _), year_i in variable_year_pairs:
+    year_data_i = sag_daily.loc[str(year_i), column_i]
+    fig.add_trace(
+        go.Scatter(
+            x=year_data_i.index.dayofyear,
+            y=year_data_i,
+            mode="lines",
+            name=f"{name_i} {year_i}",
+            visible=(name_i == "Potencia" and year_i == 2024),
+            line=dict(
+                color=year_colors[year_i],
+                width=1.2,
+            ),
+            hovertemplate=(
+                f"Día %{{x}}<br>%{{y:{format_i}}} {unit_i}"
+                "<extra>%{fullData.name}</extra>"
+            ),
+        )
+    )
+
+# Declaramos los dos menús, que controlan el mismo atributo.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="dropdown",
+            buttons=variable_options,
+            active=0,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        ),
+        dict(
+            type="dropdown",
+            buttons=year_options,
+            active=1,
+            x=0.45,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        ),
+    ],
+    title_text="Dos menús que controlan el mismo atributo",
+    xaxis_title_text="Día del año",
+    yaxis_title_text="Valor diario",
+    legend=dict(
+        orientation="h",
+        x=0,
+        y=-0.2,
+    ),
+    margin=dict(t=130),
+    height=520,
+)
+
+show_plotly(fig)
+```
+
+Hagamos la prueba en la figura. Si escogemos “Energía específica” en el primer menú, vemos la energía específica de 2024. Si a continuación escogemos “2024” en el segundo menú, aparecen la potencia, la alimentación fresca y la energía específica de 2024 en un mismo eje vertical, y la alimentación, cercana a 2700 t/h, aplasta a las otras dos contra el eje horizontal. Peor aún, el primer menú sigue rotulado “Energía específica”, pues cada menú recuerda sólo su propia opción activa. La figura quedó en un estado que ningún control describe.
+
+¿Cómo lo arreglaríamos sin un servidor? La única forma es que un solo control conozca la combinación completa, es decir, un menú con nueve opciones, una por par de variable y año. En general, si una figura combina $K$ controles que interactúan y el control $k$ tiene $n_{k}$ opciones, el número de estados que debemos anticipar es:
+
+::: {.eq-scroll}
+$$
+N = \prod_{k=1}^{K} n_{k}
+\tag{9.1}
+$$
+:::
+
+y cada estado debe viajar en la figura con sus propios datos. Midamos qué significa esto en bytes. Comparemos el tamaño, en el formato JSON con que la figura viaja a la página, de una figura con una sola traza de los registros de 15 minutos de 2024 y de otra con todas las combinaciones de variable y año:
+
+```{python}
+# Construimos una figura con una traza de 15 minutos por combinación de variable y año.
+sag_15min = sag.assign(
+    power_mw=lambda df: df["sag_power_kw"] / 1000,
+    specific_energy_kwht=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+)
+all_states_fig = go.Figure(
+    [
+        go.Scattergl(
+            x=sag_15min.loc[str(year_i)].index,
+            y=sag_15min.loc[str(year_i), column_i],
+        )
+        for (column_i, *_), year_i in variable_year_pairs
+    ]
+)
+one_state_fig = go.Figure(all_states_fig.data[1])
+
+# Comparamos el tamaño de ambas figuras en formato JSON.
+one_state_mb = len(one_state_fig.to_json()) / 1e6
+all_states_mb = len(all_states_fig.to_json()) / 1e6
+print(f"Un estado: {one_state_mb:.1f} MB")
+print(f"Nueve estados: {all_states_mb:.1f} MB")
+```
+
+Un solo estado pesa 1.3 MB y los nueve, 8.8 MB. La razón no es exactamente nueve porque los registros de 2023 comienzan en agosto y los de 2025 terminan en octubre, pero la lección se mantiene: Cada control que interactúa con otro multiplica el número de estados, y con él el peso de la página. Un servidor invertiría la lógica, pues la página guardaría sólo el estado visible y pediría los datos del siguiente cuando quien lee lo escoja. ◼︎
+
+::: {.callout-important}
+## El límite de los controles incrustados
+
+Todos los controles de esta sección comparten una propiedad: Alternan entre estados que calculamos en Python antes de construir la figura. Eso los hace robustos, pues funcionan en cualquier navegador y sin conexión a un servidor, pero también los limita de tres maneras. No pueden calcular nada nuevo, como recalcular los límites de una carta de control con un período de referencia que escoja quien lee. No comparten un estado, de modo que dos controles que modifican el mismo atributo se pisan. Y cada estado ocupa espacio, de modo que el tamaño de la figura crece con el producto de la ecuación (9.1). Cuando alguna de estas tres limitaciones nos estorba, ha llegado el momento de un servidor.
+:::
+
+## Animaciones
+
+Una **animación** es una secuencia de estados de una figura que se muestran uno tras otro. En la clase de [animaciones con <strong><font color='darkmagenta'>Matplotlib</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/animaciones-con-matplotlib/) cada estado era una imagen, y la animación terminaba convertida en un video o en un GIF: Para cambiar la velocidad o detenerla en un instante teníamos que volver a renderizarla. En <strong><font color='darkmagenta'>Plotly</font></strong>, en cambio, cada estado es un **fotograma** (*frame*) que describe cómo deben quedar algunas trazas y algunos atributos del layout. La figura guarda la lista de fotogramas en su atributo `frames`, y <strong><font color='dodgerblue'>plotly.js</font></strong> los aplica en el navegador, uno a uno, con el método `"animate"` que mencionamos al presentar los botones.
+
+Dicho de otra forma, una animación de <strong><font color='darkmagenta'>Plotly</font></strong> es un caso particular de los controles de la sección anterior: Un botón de reproducción que recorre una lista de estados incrustados. Hereda, por lo tanto, su ventaja y su límite. Quien lee puede detenerla, retroceder con un deslizador o consultar un punto con la etiqueta emergente en cualquier fotograma, pero sólo puede recorrer los fotogramas que calculamos de antemano.
+
+Entre un fotograma y el siguiente, <strong><font color='dodgerblue'>plotly.js</font></strong> puede **interpolar** las posiciones de los marcadores y las alturas de las barras, de modo que los objetos se deslizan en lugar de saltar. Esa interpolación se llama **transición** y sólo está disponible para algunas trazas, como `go.Scatter` y `go.Bar`; para las demás, como los mapas de calor, el fotograma siguiente simplemente reemplaza al anterior.
+
+### Animaciones con <font color='darkmagenta'>Plotly Express</font>
+
+<strong><font color='darkmagenta'>Plotly Express</font></strong> construye una animación completa a partir de un DataFrame en formato largo con dos argumentos:
+
+- **`animation_frame`:** La columna que define los fotogramas. Cada valor distinto de la columna, en el orden en que aparece en el DataFrame, produce un fotograma con las filas que lo tienen.
+- **`animation_group`:** La columna que identifica a un mismo objeto a lo largo de los fotogramas. <strong><font color='darkmagenta'>Plotly Express</font></strong> copia sus valores en el atributo `ids` de la traza, y <strong><font color='dodgerblue'>plotly.js</font></strong> usa esos identificadores para saber qué marcador del fotograma siguiente corresponde a cada marcador del actual. Sin ellos, empareja los puntos según su posición en la lista.
+
+La función agrega por su cuenta un botón de reproducción, uno de pausa y un deslizador con un paso por fotograma.
+
+**Ejemplo 9.11 – El perfil horario de la alimentación, mes a mes:** Volvamos al perfil horario del ejemplo (9.5). En el mapa de calor vimos todos los meses a la vez, con el valor de cada hora codificado en un color. Una animación permite, en cambio, mostrar cada mes como una curva, con el valor de cada hora en el eje vertical, donde lo leemos con más precisión que en una escala de color. Preparamos la tabla en formato largo, con una fila por mes y hora, y el perfil promedio de todo el período, que usaremos como referencia:
+
+```{python}
+# Llevamos el perfil horario a formato largo: Una fila por mes y hora.
+profile_long = hourly_profile.reset_index()
+
+# Calculamos el perfil promedio de todo el período, como referencia.
+average_profile = profile_long.groupby("hour")["fresh_feed_tph"].mean()
+
+profile_long[["month", "hour", "fresh_feed_tph"]].head()
+```
+
+Construimos la animación con `px.line()`. Fijamos el rango del eje vertical con `range_y`, por la misma razón que en el ejemplo (9.6): Si el rango se recalculara en cada fotograma, la escala cambiaría de un mes a otro y no podríamos comparar sus curvas:
+
+```{python}
+# Construimos la animación: Un fotograma por mes.
+fig = px.line(
+    profile_long,
+    x="hour",
+    y="fresh_feed_tph",
+    animation_frame="month",
+    range_y=[2200, 3200],
+    markers=True,
+    labels={
+        "hour": "Hora del día",
+        "fresh_feed_tph": "Alimentación fresca (t/h)",
+        "month": "Mes",
+    },
+)
+
+# Revisamos cuántas trazas y cuántos fotogramas tiene la figura.
+print(f"Trazas: {len(fig.data)}, fotogramas: {len(fig.frames)}")
+print(f"Primer fotograma: {fig.frames[0].name}, trazas que contiene: {len(fig.frames[0].data)}")
+```
+
+La figura tiene una sola traza y 27 fotogramas. Cada fotograma contiene una traza, que reemplaza a la traza 0 de la figura cuando el fotograma se reproduce. Esto nos permite agregar elementos que no cambian: Una traza que agreguemos después con `add_trace()` ocupará la posición 1, ningún fotograma la mencionará y permanecerá fija durante toda la animación. Agreguemos así el perfil promedio y ajustemos la apariencia de la curva animada, tanto en la traza de la figura como en la de cada fotograma:
+
+```{python}
+#| label: fig-animacion-perfil-horario
+#| fig-cap: "Perfil horario de la alimentación fresca del molino SAG, mes a mes, entre agosto de 2023 y octubre de 2025. El botón de reproducción recorre los 27 meses y el deslizador permite saltar a uno en particular. La línea gris discontinua es el perfil promedio de todo el período y no cambia entre fotogramas, pues ningún fotograma modifica la traza que la contiene."
+# Agregamos el perfil promedio como una traza fija.
+fig.add_trace(
+    go.Scatter(
+        x=average_profile.index,
+        y=average_profile,
+        mode="lines",
+        name="Promedio del período",
+        line=dict(
+            color=COLOR_GREY,
+            width=2,
+            dash="dash",
+        ),
+        hovertemplate="%{x}:00 h<br>%{y:.0f} t/h<extra>Promedio</extra>",
+    )
+)
+
+# Ajustamos la curva animada en la figura y en cada fotograma.
+animated_style = dict(
+    line=dict(
+        color=COLOR_ORANGE,
+        width=2.5,
+    ),
+    marker=dict(size=6),
+    hovertemplate="%{x}:00 h<br>%{y:.0f} t/h<extra></extra>",
+)
+fig.update_traces(
+    selector=0,
+    **animated_style,
+)
+for frame_i in fig.frames:
+    frame_i.data[0].update(**animated_style)
+
+# Rotulamos la figura y graduamos el eje horizontal cada 2 horas.
+fig.update_layout(
+    title_text="Perfil horario de la alimentación fresca, mes a mes",
+    xaxis_dtick=2,
+    showlegend=False,
+    margin=dict(b=150),
+    height=580,
+)
+
+show_plotly(fig, min_width=600)
+```
+
+Al reproducir la animación, la curva de cada mes oscila alrededor del perfil promedio. Su amplitud, es decir, la diferencia entre su hora más alta y su hora más baja, varía entre 105 t/h en febrero de 2024 y 269 t/h en diciembre de 2023, con una mediana de 178 t/h. El perfil promedio es mucho más suave que cualquier mes, porque promediar 27 curvas cancela las oscilaciones que no se repiten y deja sólo las que sí lo hacen: Las caídas de media mañana y de las 20:00 que vimos en el ejemplo (9.5). La hora más baja del mes es las 20:00 en 6 de los 27 meses, y alguna hora entre las 10:00 y las 12:00 en otros 10.
+
+Notemos que tuvimos que modificar el estilo de la curva dos veces: En la traza de la figura, que se muestra antes de reproducir la animación, y en la traza de cada fotograma. Si sólo hubiésemos modificado la primera, la curva habría recuperado el color por defecto al reproducir el primer fotograma, porque cada fotograma trae una traza completa. ◼︎
+
+**Ejemplo 9.12 – Palas que se desplazan en el plano ley–dureza:** Una animación es especialmente expresiva cuando cada objeto conserva su identidad y se desplaza de un fotograma a otro. Ubiquemos cada una de las 15 palas con mayor tonelaje del registro <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong> en un plano cuyo eje horizontal es el índice de trabajo de Bond medio del mineral que cargó en un trimestre y cuyo eje vertical es su ley media, con un marcador proporcional a su tonelaje. El **índice de trabajo de Bond** mide la energía que requiere moler un mineral, en kWh/t, de modo que un mineral más duro está más a la derecha.
+
+Antes de calcular las medias debemos revisar la columna `bond_wi_kwht`. Un índice de trabajo de cero no tiene sentido físico, y en el registro aparece en 1194 filas: Es un valor ausente registrado como cero. Otras 55 filas tienen directamente un `NaN`. Descartamos ambas antes de promediar. Calculamos, para cada pala y cada trimestre, el tonelaje y las medias de ley e índice de trabajo ponderadas por tonelaje:
+
+```{python}
+# Descartamos los registros con el índice de trabajo ausente, registrado como cero.
+mineralogy_wi = mineralogy.query("bond_wi_kwht > 0")
+print(f"Registros descartados: {len(mineralogy) - len(mineralogy_wi)}")
+
+# Identificamos las 15 palas con mayor tonelaje.
+top_shovels = (
+    mineralogy_wi
+    .groupby("shovel")["tonnage_kt"]
+    .sum()
+    .nlargest(15)
+    .index
+)
+
+# Calculamos el tonelaje y las medias ponderadas de cada pala y trimestre.
+quarterly_shovels = (
+    mineralogy_wi
+    .query("shovel in @top_shovels")
+    .assign(
+        quarter=lambda df: df["date"].dt.to_period("Q").astype(str),
+        copper_kt=lambda df: df["tonnage_kt"] * df["grade_pct"] / 100,
+        wi_kt=lambda df: df["tonnage_kt"] * df["bond_wi_kwht"],
+    )
+    .groupby(["quarter", "mine", "shovel"])
+    .agg(
+        tonnage_kt=("tonnage_kt", "sum"),
+        copper_kt=("copper_kt", "sum"),
+        wi_kt=("wi_kt", "sum"),
+    )
+    .assign(
+        grade_pct=lambda df: 100 * df["copper_kt"] / df["tonnage_kt"],
+        bond_wi_kwht=lambda df: df["wi_kt"] / df["tonnage_kt"],
+    )
+    .reset_index()
+    .sort_values("quarter")
+)
+
+# Contamos las palas presentes en cada trimestre.
+quarterly_shovels.groupby("quarter")["shovel"].nunique().to_frame("Palas").T
+```
+
+El número de palas cambia de un trimestre a otro: Algunas palas entran en operación y otras dejan de cargar mineral. Esto plantea un problema sutil. <strong><font color='darkmagenta'>Plotly Express</font></strong> construye una traza por cada valor de la columna de color, en este caso una por mina, pero sólo crea las trazas de las minas presentes en el **primer** fotograma. Veámoslo:
+
+```{python}
+# Revisamos qué trazas crea Plotly Express con los datos tal como están.
+check_fig = px.scatter(
+    quarterly_shovels,
+    x="bond_wi_kwht",
+    y="grade_pct",
+    color="mine",
+    animation_frame="quarter",
+    animation_group="shovel",
+)
+print(f"Trazas: {[trace_i.name for trace_i in check_fig.data]}")
+print(f"Minas en los datos: {sorted(quarterly_shovels['mine'].unique())}")
+```
+
+La Mina D no tiene palas en el primer trimestre de 2017, de modo que su traza no existe y su pala nunca aparecerá en la animación, aunque sus filas estén en los datos. Una solución es agregar, para cada trimestre y cada mina ausente, una fila de relleno con coordenadas `NaN` y tonelaje nulo, que <strong><font color='dodgerblue'>plotly.js</font></strong> no dibuja pero que obliga a crear la traza desde el primer fotograma (el tonelaje no puede ser `NaN`, porque el tamaño de un marcador debe ser un número):
+
+```{python}
+# Identificamos las combinaciones de trimestre y mina sin palas.
+all_quarter_mines = pd.MultiIndex.from_product(
+    [quarterly_shovels["quarter"].unique(), sorted(quarterly_shovels["mine"].unique())],
+    names=["quarter", "mine"],
+)
+present_quarter_mines = pd.MultiIndex.from_frame(quarterly_shovels[["quarter", "mine"]])
+missing_quarter_mines = all_quarter_mines.difference(present_quarter_mines)
+
+# Agregamos una fila de relleno por combinación ausente y reordenamos por trimestre.
+shovel_frames = (
+    pd.concat(
+        [
+            quarterly_shovels,
+            missing_quarter_mines.to_frame(index=False).assign(
+                shovel="Relleno",
+                tonnage_kt=0.0,
+            ),
+        ]
+    )
+    .sort_values(["quarter", "mine"])
+    .reset_index(drop=True)
+)
+
+print(f"Filas de relleno: {len(missing_quarter_mines)}")
+```
+
+Ahora construimos la animación. El argumento `size` fija el área de cada marcador según el tonelaje, con un diámetro máximo de 40 píxeles (`size_max`), y `hover_name` pone el nombre de la pala en negrita en la etiqueta emergente. Como la ley de una pala supera el 5% en algunos trimestres, usamos un eje vertical logarítmico:
+
+```{python}
+#| label: fig-animacion-palas
+#| fig-cap: "Índice de trabajo de Bond y ley de cobre medios del mineral que cargó cada una de las 15 palas con mayor tonelaje, trimestre a trimestre, entre 2017 y 2021. El área de cada marcador es proporcional al tonelaje del trimestre y su color indica la mina. Gracias al argumento `animation_group`, cada marcador conserva su identidad y se desplaza entre fotogramas; el eje vertical es logarítmico."
+# Construimos la animación: Un fotograma por trimestre y un objeto por pala.
+fig = px.scatter(
+    shovel_frames,
+    x="bond_wi_kwht",
+    y="grade_pct",
+    size="tonnage_kt",
+    color="mine",
+    animation_frame="quarter",
+    animation_group="shovel",
+    hover_name="shovel",
+    size_max=40,
+    log_y=True,
+    range_x=[11.5, 16],
+    range_y=[0.3, 6],
+    color_discrete_sequence=[COLOR_BLUE, COLOR_ORANGE, COLOR_TEAL],
+    labels={
+        "bond_wi_kwht": "Índice de trabajo de Bond (kWh/t)",
+        "grade_pct": "Ley media (% Cu)",
+        "tonnage_kt": "Tonelaje (kt)",
+        "mine": "Mina",
+        "quarter": "Trimestre",
+    },
+)
+
+# Rotulamos la figura y ubicamos la leyenda sobre el área de trazado.
+fig.update_layout(
+    title_text="Palas en el plano ley–dureza, trimestre a trimestre",
+    legend=dict(
+        orientation="h",
+        x=1,
+        y=1.02,
+        xanchor="right",
+        yanchor="bottom",
+    ),
+    xaxis_ticklabelstandoff=9,
+    margin=dict(t=118, b=150),
+    height=620,
+)
+
+show_plotly(fig, min_width=600)
+```
+
+Al reproducir la animación, las palas de la Mina A forman una nube que se desplaza de un trimestre a otro, con índices de trabajo entre 12.7 y 15.5 kWh/t. La única pala de la Mina B entre las 15, la Pala 099, se mantiene a la izquierda, entre 12.4 y 13.0 kWh/t: Su mineral es consistentemente más blando. La Pala 100 de la Mina D aparece en el cuarto trimestre de 2019, también en la zona blanda (entre 12.2 y 12.6 kWh/t) y con leyes cercanas a 1.1% Cu. El marcador que más se desplaza en vertical es el de la Pala 047, de la Mina A, que sube desde 2.8% Cu a fines de 2019 hasta 5.3% Cu en el primer trimestre de 2020, con apenas 98 kt: Un marcador pequeño en lo alto del panel, que justifica el eje logarítmico. Sin `animation_group`, <strong><font color='dodgerblue'>plotly.js</font></strong> habría emparejado los marcadores según su posición en la lista de cada trimestre, y como el número de palas cambia, una pala parecería transformarse en otra. ◼︎
+
+### Construcción explícita con `go.Frame`
+
+<strong><font color='darkmagenta'>Plotly Express</font></strong> resuelve los casos en que cada fotograma es un subconjunto de filas de un DataFrame. Cuando necesitamos más control (fotogramas que modifiquen sólo algunas trazas, que cambien el layout o que usen trazas que <strong><font color='darkmagenta'>Plotly Express</font></strong> no anima), construimos la animación a mano. Necesitamos tres piezas:
+
+1. **Los fotogramas:** Una lista de objetos `go.Frame`. Cada uno tiene un nombre (`name`), una lista de trazas (`data`) y, opcionalmente, los índices de las trazas de la figura que esas trazas reemplazan (`traces`) y un diccionario de atributos del layout (`layout`). Si omitimos `traces`, la primera traza del fotograma reemplaza a la traza 0, la segunda a la 1, y así sucesivamente.
+2. **Los botones:** Un menú con un botón de reproducción y otro de pausa, ambos con el método `"animate"`. El de reproducción recibe `None` como lista de fotogramas, que significa “todos, en orden”; el de pausa recibe `[None]`, una lista con un único elemento nulo, que detiene la animación.
+3. **El deslizador:** Un paso por fotograma, también con el método `"animate"`, cuyo primer argumento es una lista con el nombre de ese fotograma.
+
+El segundo argumento del método `"animate"` es un diccionario de opciones que controla el ritmo de la reproducción:
+
+- **`frame`:** La duración de cada fotograma en milisegundos (`duration`) y si la figura debe redibujarse por completo (`redraw`). Con `redraw=False`, <strong><font color='dodgerblue'>plotly.js</font></strong> sólo actualiza lo que cambió, lo que es mucho más rápido, pero no funciona con trazas que no admiten transiciones.
+- **`transition`:** La duración de la interpolación entre un fotograma y el siguiente (`duration`), que debe ser menor o igual que la del fotograma, y la curva que sigue esa interpolación (`easing`), que estudiaremos en el ejemplo (9.14).
+- **`mode`:** Qué hacer si llega una nueva orden mientras se reproduce una animación: `"immediate"` la interrumpe y comienza la nueva, `"next"` espera al fotograma siguiente y `"afterall"` espera a que termine.
+- **`fromcurrent`:** Si vale `True`, el botón de reproducción continúa desde el fotograma actual en lugar de volver al primero.
+
+**Ejemplo 9.13 – Una hora de la flota de camiones sobre la red de caminos:** Recordemos la flota de ocho camiones, de `T01` a `T08`, que estudiamos en las clases de gráficos. Cada camión carga en uno de cuatro frentes del rajo, sube por las rampas hasta el chancador primario o el botadero sur, descarga y vuelve. Usaremos tres archivos **sintéticos** que provienen del artículo sobre [clustering para inferir rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/). El primero, <strong><font color='forestgreen'>`caminos_verdad_oculta.csv`</font></strong>, contiene los vértices (`x_m`, `y_m` y `z_m`, en metros) de cada tramo de la red de caminos (`edge`):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/caminos_verdad_oculta.csv" download="caminos_verdad_oculta.csv">Descargar caminos_verdad_oculta.csv</a>
+</div>
+
+El segundo, <strong><font color='forestgreen'>`gps_posiciones_camiones.csv`</font></strong>, reúne los reportes del GPS de cada camión, cada unos 20 s: El camión (`machine`), el instante (`fix_utc`), sus coordenadas locales en metros y su velocidad y rumbo:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/gps_posiciones_camiones.csv" download="gps_posiciones_camiones.csv">Descargar gps_posiciones_camiones.csv</a>
+</div>
+
+El tercero, <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, informa los ciclos de acarreo que registró el sistema de gestión de flota, con el instante en que comienza cada fase del ciclo: El viaje vacío (`t_empty_start`), la espera y el carguío (`t_load_start`), el viaje cargado (`t_full_start`) y la descarga (`t_dump_start`), hasta el fin del ciclo (`t_cycle_end`):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+</div>
+
+Queremos animar una hora de operación: Cada fotograma mostrará la posición de los ocho camiones, coloreados según la fase de su ciclo, sobre la red de caminos, que no cambia. Leemos los tres archivos:
+
+```{python}
+# Leemos la red de caminos, los reportes GPS y los ciclos de acarreo.
+roads = pd.read_csv("datasets/caminos_verdad_oculta.csv")
+gps = pd.read_csv(
+    "datasets/gps_posiciones_camiones.csv",
+    parse_dates=["fix_utc"],
+)
+haul = pd.read_csv(
+    "datasets/ciclos_de_acarreo.csv",
+    parse_dates=[
+        "t_empty_start",
+        "t_load_start",
+        "t_full_start",
+        "t_dump_start",
+        "t_cycle_end",
+    ],
+)
+
+print(f"Tramos de camino: {roads['edge'].nunique()}, reportes GPS: {len(gps)}, ciclos: {len(haul)}")
+```
+
+Como vimos en la clase de visualización 3D, los reportes GPS tienen defectos: Reportes sin coordenadas, reportes duplicados y saltos de posición que ubican al camión a kilómetros de la red. Descartamos los dos primeros y los reportes que caen fuera del rectángulo que contiene la red de caminos, con un margen de 50 m:
+
+```{python}
+# Calculamos el rectángulo que contiene la red de caminos, con un margen de 50 m.
+x_min, x_max = roads["x_m"].min() - 50, roads["x_m"].max() + 50
+y_min, y_max = roads["y_m"].min() - 50, roads["y_m"].max() + 50
+
+# Descartamos los reportes sin coordenadas, duplicados o fuera del rectángulo.
+gps_clean = (
+    gps
+    .dropna(subset=["x_m", "y_m"])
+    .drop_duplicates(subset=["machine", "fix_utc"])
+    .query("@x_min <= x_m <= @x_max and @y_min <= y_m <= @y_max")
+)
+
+print(f"Reportes descartados: {len(gps) - len(gps_clean)} de {len(gps)}")
+```
+
+Los reportes de cada camión llegan en instantes distintos, pero cada fotograma necesita la posición de todos los camiones en un mismo instante. Definimos una grilla de instantes cada 30 s entre las 10:00 y las 11:00 del 2 de septiembre e interpolamos linealmente en el tiempo la posición de cada camión. Para ello unimos los instantes de la grilla a los de sus reportes, interpolamos con `interpolate(method="time")` y conservamos sólo los instantes de la grilla:
+
+```{python}
+# Definimos la grilla de instantes de la animación: Cada 30 s durante una hora.
+frame_times = pd.date_range(
+    start="2026-09-02 10:00",
+    end="2026-09-02 11:00",
+    freq="30s",
+)
+
+# Interpolamos la posición de cada camión en los instantes de la grilla.
+truck_positions = []
+for machine_i, reports_i in gps_clean.groupby("machine"):
+    track_i = (
+        reports_i
+        .set_index("fix_utc")[["x_m", "y_m"]]
+        .loc[frame_times[0] - pd.Timedelta("5min"):frame_times[-1] + pd.Timedelta("5min")]
+    )
+    track_i = (
+        track_i
+        .reindex(track_i.index.union(frame_times))
+        .interpolate(method="time", limit_area="inside")
+        .loc[frame_times]
+        .assign(machine=machine_i)
+    )
+    truck_positions.append(track_i)
+
+truck_positions = (
+    pd.concat(truck_positions)
+    .rename_axis("time")
+    .reset_index()
+)
+
+print(f"Posiciones: {len(truck_positions)}, sin coordenadas: {truck_positions['x_m'].isna().sum()}")
+```
+
+Para colorear cada camión según la fase de su ciclo, buscamos, para cada posición, el último ciclo de ese camión que comenzó antes del instante correspondiente. Es justamente lo que hace `pd.merge_asof()`, que estudiamos en las clases de <strong><font color='darkmagenta'>Pandas</font></strong>: Une cada fila de la izquierda con la fila de la derecha cuya clave es la más cercana hacia atrás, separadamente para cada camión (`by`). Con los instantes del ciclo, `np.select()` asigna la fase:
+
+```{python}
+# Unimos cada posición con el último ciclo de su camión que ya había comenzado.
+truck_states = pd.merge_asof(
+    truck_positions.sort_values("time"),
+    haul.sort_values("t_empty_start"),
+    left_on="time",
+    right_on="t_empty_start",
+    by="machine",
+)
+
+# Asignamos la fase del ciclo según los instantes que delimitan cada fase.
+truck_states["phase"] = np.select(
+    [
+        truck_states["time"] < truck_states["t_load_start"],
+        truck_states["time"] < truck_states["t_full_start"],
+        truck_states["time"] < truck_states["t_dump_start"],
+        truck_states["time"] < truck_states["t_cycle_end"],
+    ],
+    ["Viaje vacío", "Espera y carguío", "Viaje cargado", "Descarga"],
+    default="Fuera de ciclo",
+)
+
+truck_states["phase"].value_counts()
+```
+
+Definimos un color por fase y construimos la red de caminos como una sola traza, separando los tramos con un `None` para que la línea se corte entre ellos, igual que en el gráfico de redes de la clase de correlación. Calculamos también la ubicación de los rótulos de los frentes y los destinos, que coinciden con el primer o el último vértice de algunos tramos:
+
+```{python}
+# Definimos un color por fase del ciclo.
+phase_colors = {
+    "Viaje vacío": COLOR_BLUE,
+    "Espera y carguío": COLOR_GOLD,
+    "Viaje cargado": COLOR_ORANGE,
+    "Descarga": COLOR_RED,
+    "Fuera de ciclo": COLOR_GREY,
+}
+truck_states["color"] = truck_states["phase"].map(phase_colors)
+
+# Escribimos una leyenda de las fases presentes, con cada símbolo coloreado.
+phase_legend = "   ".join(
+    f"<span style='color:{color_i}'>●</span> {phase_i}"
+    for phase_i, color_i in phase_colors.items()
+    if phase_i in truck_states["phase"].unique()
+)
+
+# Unimos los tramos de camino en una sola línea, cortada con None entre tramos.
+road_x, road_y = [], []
+for _, edge_i in roads.groupby("edge", sort=False):
+    road_x.extend(edge_i["x_m"].tolist() + [None])
+    road_y.extend(edge_i["y_m"].tolist() + [None])
+
+# Ubicamos los rótulos de los frentes y destinos en el extremo de su tramo.
+road_ends = roads.groupby("edge", sort=False)[["x_m", "y_m"]].agg(["first", "last"])
+place_labels = pd.DataFrame(
+    [
+        ("F1", *road_ends.loc["spur_F1", [("x_m", "first"), ("y_m", "first")]]),
+        ("F2", *road_ends.loc["spur_F2", [("x_m", "first"), ("y_m", "first")]]),
+        ("F3", *road_ends.loc["spur_F3", [("x_m", "first"), ("y_m", "first")]]),
+        ("F4", *road_ends.loc["spur_F4", [("x_m", "first"), ("y_m", "first")]]),
+        ("Chancador", *road_ends.loc["to_CR", [("x_m", "last"), ("y_m", "last")]]),
+        ("Botadero", *road_ends.loc["to_WD", [("x_m", "last"), ("y_m", "last")]]),
+        ("Taller", *road_ends.loc["to_WS", [("x_m", "last"), ("y_m", "last")]]),
+    ],
+    columns=["place", "x_m", "y_m"],
+)
+```
+
+Construimos ahora los fotogramas, uno por instante de la grilla. Cada fotograma contiene una sola traza, la de los camiones, con sus posiciones, colores y rótulos en ese instante, y declara con `traces=[2]` que esa traza reemplaza a la tercera traza de la figura. Las dos primeras, la red de caminos y los rótulos de los lugares, no viajan en los fotogramas:
+
+```{python}
+# Construimos un fotograma por instante: Sólo la traza de los camiones cambia.
+truck_frames = []
+for time_i, trucks_i in truck_states.groupby("time"):
+    truck_frames.append(
+        go.Frame(
+            name=time_i.strftime("%H:%M:%S"),
+            data=[
+                go.Scatter(
+                    x=trucks_i["x_m"],
+                    y=trucks_i["y_m"],
+                    ids=trucks_i["machine"],
+                    text=trucks_i["machine"],
+                    customdata=trucks_i["phase"],
+                    marker=dict(color=trucks_i["color"]),
+                )
+            ],
+            traces=[2],
+        )
+    )
+
+print(f"Fotogramas: {len(truck_frames)}")
+```
+
+El atributo `ids` cumple aquí el papel de `animation_group`: Identifica a cada camión, de modo que la transición desplaza al `T03` desde su posición anterior y no desde la de otro camión. Definimos ahora las opciones de reproducción. Cada fotograma dura 250 ms, de modo que la hora completa se reproduce en unos 30 s, y la transición ocupa los mismos 250 ms con una interpolación lineal, para que el movimiento sea continuo:
+
+```{python}
+# Definimos las opciones de reproducción y de pausa.
+play_options = dict(
+    frame=dict(
+        duration=250,
+        redraw=False,
+    ),
+    transition=dict(
+        duration=250,
+        easing="linear",
+    ),
+    fromcurrent=True,
+    mode="immediate",
+)
+pause_options = dict(
+    frame=dict(
+        duration=0,
+        redraw=False,
+    ),
+    transition=dict(duration=0),
+    mode="immediate",
+)
+
+# Construimos un paso del deslizador por fotograma.
+truck_steps = [
+    dict(
+        label=frame_i.name,
+        method="animate",
+        args=[[frame_i.name], pause_options],
+    )
+    for frame_i in truck_frames
+]
+```
+
+Los pasos del deslizador usan las opciones de pausa: Al llevar la perilla a un instante, la figura salta a ese fotograma sin reproducir los siguientes. Con 121 pasos, <strong><font color='dodgerblue'>plotly.js</font></strong> sólo muestra algunos rótulos bajo el deslizador, para no amontonarlos, pero el rótulo del paso actual aparece completo sobre la perilla gracias a `currentvalue`. Finalmente, construimos la figura con las tres trazas iniciales, los fotogramas, los botones y el deslizador. Como la leyenda de una traza muestra un solo color, y el color de los camiones cambia con su fase, construimos la leyenda de las fases como una anotación cuyo texto colorea cada símbolo con una etiqueta `<span>`. Fijamos el rango de ambos ejes y la misma escala en ambas direcciones con `scaleanchor`, para que la red conserve su forma y los camiones no se salgan de la vista:
+
+```{python}
+#| label: fig-animacion-camiones
+#| fig-cap: "Una hora de la flota de camiones sobre la red de caminos, el 2 de septiembre entre las 10:00 y las 11:00, con un fotograma cada 30 s. El color de cada camión indica la fase de su ciclo. Los fotogramas sólo reemplazan la traza de los camiones (`traces=[2]`), de modo que la red y los rótulos no viajan en ellos; el atributo `ids` permite que cada camión se desplace desde su propia posición anterior. Los datos son sintéticos."
+# Recuperamos las posiciones del primer instante.
+first_trucks = truck_states.query("time == @frame_times[0]")
+
+# Creamos la figura con la red, los rótulos y los camiones del primer instante.
+fig = go.Figure(
+    data=[
+        go.Scatter(
+            x=road_x,
+            y=road_y,
+            mode="lines",
+            line=dict(
+                color="#b0bec5",
+                width=4,
+            ),
+            hoverinfo="skip",
+            showlegend=False,
+        ),
+        go.Scatter(
+            x=place_labels["x_m"],
+            y=place_labels["y_m"],
+            mode="markers+text",
+            text=place_labels["place"],
+            textposition="top center",
+            marker=dict(
+                color="#455a64",
+                size=9,
+                symbol="square",
+            ),
+            hoverinfo="skip",
+            showlegend=False,
+        ),
+        go.Scatter(
+            x=first_trucks["x_m"],
+            y=first_trucks["y_m"],
+            ids=first_trucks["machine"],
+            mode="markers+text",
+            text=first_trucks["machine"],
+            textposition="middle right",
+            customdata=first_trucks["phase"],
+            marker=dict(
+                color=first_trucks["color"],
+                size=15,
+                line=dict(
+                    color="white",
+                    width=1.5,
+                ),
+            ),
+            hovertemplate="%{text}<br>%{customdata}<extra></extra>",
+            showlegend=False,
+        ),
+    ],
+    frames=truck_frames,
+)
+
+# Agregamos la leyenda de las fases como una anotación.
+fig.add_annotation(
+    text=phase_legend,
+    x=0,
+    y=1.02,
+    xref="paper",
+    yref="paper",
+    xanchor="left",
+    yanchor="bottom",
+    showarrow=False,
+)
+
+# Declaramos los botones de reproducción y pausa, y el deslizador.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="buttons",
+            direction="left",
+            buttons=[
+                dict(
+                    label="▶ Reproducir",
+                    method="animate",
+                    args=[None, play_options],
+                ),
+                dict(
+                    label="❚❚ Pausa",
+                    method="animate",
+                    args=[[None], pause_options],
+                ),
+            ],
+            x=0,
+            y=0,
+            xanchor="left",
+            yanchor="top",
+            pad=dict(t=82),
+        )
+    ],
+    sliders=[
+        dict(
+            steps=truck_steps,
+            active=0,
+            currentvalue=dict(prefix="Hora: "),
+            x=0.38,
+            len=0.62,
+            y=0,
+            # Separamos la hora del deslizador del título del eje horizontal.
+            pad=dict(t=75),
+        )
+    ],
+    title_text="Una hora de la flota de camiones",
+    xaxis=dict(
+        title_text="Coordenada este (m)",
+        range=[x_min - 100, x_max + 150],
+    ),
+    yaxis=dict(
+        title_text="Coordenada norte (m)",
+        range=[y_min - 50, y_max + 80],
+        scaleanchor="x",
+    ),
+    showlegend=False,
+    margin=dict(b=184),
+    height=764,
+)
+
+show_plotly(fig, min_width=690)
+```
+
+Al reproducir la animación, los camiones recorren la red: Suben cargados (naranjo) desde los frentes hacia el chancador o el botadero, descargan (rojo) y vuelven vacíos (azul). De las 968 posiciones de la hora, 35% corresponden a viajes cargados, 31% a espera y carguío, 21% a viajes vacíos y 13% a descarga. La espera se lee en la animación como un grupo de marcadores dorados quietos junto a un frente mientras el resto de la flota se mueve: En 52 de los 121 fotogramas hay al menos dos camiones esperando o cargando a menos de 80 m uno del otro, es decir, una cola. Una tabla de ciclos registra esas esperas como duraciones; la animación muestra dónde se forman y cuándo se disuelven.
+
+Dos detalles de la construcción. El título de la figura es fijo, porque los fotogramas no modifican el layout: Con `redraw=False`, <strong><font color='dodgerblue'>plotly.js</font></strong> guarda los cambios de layout de un fotograma pero no los dibuja, y un título con la hora habría quedado congelado en las 10:00:00. La hora del fotograma actual la muestra, en cambio, el rótulo del deslizador. Además, la interpolación lineal entre reportes acorta las curvas de los caminos, aunque con reportes cada unos 20 s la diferencia es pequeña a esta escala. ◼︎
+
+¿Qué curva sigue un objeto entre dos fotogramas? Si la transición dura $T$ milisegundos, en el instante $t$ el objeto recorrió una fracción $f(t/T)$ de la distancia entre sus dos posiciones, donde $f$ es una función de $[0, 1]$ en $[0, 1]$ con $f(0) = 0$ y $f(1) = 1$, que se conoce como **función de easing**. Con `easing="linear"` es la identidad, $f(s) = s$, y el objeto avanza con velocidad constante. La función `"cubic-in-out"`, en cambio, es un polinomio cúbico por tramos:
+
+::: {.eq-scroll}
+$$
+f(s) = \begin{cases} 4s^{3} & \text{si } 0 \leq s < 1/2 \\ 1 - 4(1 - s)^{3} & \text{si } 1/2 \leq s \leq 1 \end{cases}
+\tag{9.2}
+$$
+:::
+
+que parte y termina con velocidad nula, de modo que el objeto acelera, alcanza su velocidad máxima a mitad de camino y frena antes de llegar. Notemos que ambas ramas valen $1/2$ en $s = 1/2$ y que sus derivadas, $12s^{2}$ y $12(1 - s)^{2}$, coinciden allí en el valor 3: La velocidad es continua. <strong><font color='dodgerblue'>plotly.js</font></strong> ofrece una docena de familias de funciones (`"quad"`, `"cubic"`, `"sin"`, `"exp"`, `"circle"`, `"elastic"`, `"back"` y `"bounce"`, entre otras), cada una en tres variantes: `-in`, que sólo acelera al comienzo; `-out`, que sólo frena al final; e `-in-out`, que hace ambas cosas.
+
+**Ejemplo 9.14 – El mismo avance con tres curvas de easing:** Comparemos el efecto de la función de easing en una animación de barras. Calculemos el tonelaje acumulado de las ocho palas de la Mina A que más mineral enviaron a chancado durante 2019, mes a mes:
+
+```{python}
+# Identificamos las ocho palas de la Mina A con mayor tonelaje en 2019.
+mine_a_2019 = mineralogy.loc[
+    (mineralogy["mine"] == "Mina A") & (mineralogy["date"].dt.year == 2019)
+]
+top_sources = (
+    mine_a_2019
+    .groupby("shovel")["tonnage_kt"]
+    .sum()
+    .nlargest(8)
+    .sort_values()
+    .index
+)
+
+# Calculamos el tonelaje acumulado de cada pala al cierre de cada mes.
+cumulative_sources = (
+    mine_a_2019
+    .query("shovel in @top_sources")
+    .pivot_table(
+        index=pd.Grouper(key="date", freq="MS"),
+        columns="shovel",
+        values="tonnage_kt",
+        aggfunc="sum",
+        fill_value=0,
+    )
+    .reindex(columns=top_sources)
+    .cumsum()
+)
+
+cumulative_sources.iloc[-1].round(0).to_frame("kt al cierre de 2019")
+```
+
+Construimos un fotograma por mes, con las barras horizontales en un orden fijo, el de su tonelaje anual. En un *bar chart race* típico las barras se reordenan en cada fotograma; aquí preferimos que cada pala conserve su fila, para que podamos seguirla con la vista:
+
+```{python}
+# Construimos un fotograma por mes con el tonelaje acumulado de cada pala.
+source_frames = [
+    go.Frame(
+        name=month_i.strftime("%m-%Y"),
+        data=[go.Bar(x=totals_i.to_numpy())],
+        layout=dict(title_text=f"Tonelaje acumulado de la Mina A al cierre de {month_i:%m-%Y}"),
+    )
+    for month_i, totals_i in cumulative_sources.iterrows()
+]
+
+# Construimos un botón de reproducción por cada curva de easing.
+easing_buttons = [
+    dict(
+        label=label_i,
+        method="animate",
+        args=[
+            None,
+            dict(
+                frame=dict(
+                    duration=700,
+                    redraw=True,
+                ),
+                transition=dict(
+                    duration=600,
+                    easing=easing_i,
+                ),
+                fromcurrent=False,
+                mode="immediate",
+            ),
+        ],
+    )
+    for label_i, easing_i in [
+        ("Lineal", "linear"),
+        ("Cúbica", "cubic-in-out"),
+        ("Elástica", "elastic-out"),
+    ]
+]
+```
+
+Cada botón reproduce la animación completa desde el primer mes (`fromcurrent=False`), con una transición distinta. Fijamos el rango del eje horizontal en el máximo acumulado, con un pequeño margen:
+
+```{python}
+#| label: fig-animacion-easing
+#| fig-cap: "Tonelaje acumulado de las ocho palas de la Mina A con mayor tonelaje en 2019, mes a mes. Cada botón reproduce la misma animación con una función de easing distinta: Lineal, cúbica (que acelera y frena) y elástica (que sobrepasa el valor final y oscila antes de detenerse)."
+# Creamos la figura con el tonelaje acumulado del primer mes.
+fig = go.Figure(
+    data=[
+        go.Bar(
+            x=cumulative_sources.iloc[0].to_numpy(),
+            y=top_sources,
+            orientation="h",
+            marker_color=COLOR_GOLD,
+            hovertemplate="%{y}<br>%{x:,.0f} kt<extra></extra>",
+        )
+    ],
+    frames=source_frames,
+)
+
+# Declaramos los botones y fijamos el eje horizontal.
+fig.update_layout(
+    updatemenus=[
+        dict(
+            type="buttons",
+            direction="right",
+            buttons=easing_buttons,
+            showactive=False,
+            x=0,
+            y=1.02,
+            xanchor="left",
+            yanchor="bottom",
+        )
+    ],
+    title_text=f"Tonelaje acumulado de la Mina A al cierre de {cumulative_sources.index[0]:%m-%Y}",
+    xaxis=dict(
+        title_text="Tonelaje acumulado (kt)",
+        range=[0, cumulative_sources.to_numpy().max() * 1.05],
+    ),
+    margin=dict(t=130),
+    height=500,
+)
+
+show_plotly(fig)
+```
+
+Cada botón reproduce los mismos doce fotogramas; sólo cambia la forma en que las barras viajan entre ellos. Con la transición lineal, las barras crecen a velocidad constante dentro de cada mes. Con la cúbica, cada mes se percibe como un paso separado, pues las barras arrancan y frenan. La elástica sobrepasa el valor de destino y vuelve: Es llamativa, pero durante un instante muestra un tonelaje acumulado mayor que el real, algo inaceptable en un informe. Al cierre de 2019, la Pala 010 acumula 9338 kt y la Pala 032, la octava, 3309 kt. Notemos que esta vez usamos `redraw=True`, porque cada fotograma también reescribe el título con su mes. Con `redraw=False`, el título habría quedado en enero durante toda la animación, como explicamos en el ejemplo (9.13). ◼︎
+
+::: {.callout-warning}
+## ¿Cuándo ayuda una animación?
+
+Una animación parece natural para mostrar un cambio en el tiempo, pero la evidencia experimental es más matizada. Tversky, Morrison y Bétrancourt (2002) revisaron decenas de estudios que comparaban animaciones con figuras estáticas y concluyeron que, cuando ambas versiones contienen la misma información, la animación rara vez enseña mejor: Avanza demasiado rápido para percibirla con precisión y obliga a recordar los fotogramas anteriores para compararlos. Robertson et al. (2008) llegaron a una conclusión parecida para series de tiempo: Al analizar tendencias, las personas cometieron menos errores con una grilla de pequeños múltiplos (las facetas de la clase de comparación) que con una animación, aunque declararon disfrutar más de la animación, que resultó útil para presentar resultados ya conocidos. Heer y Robertson (2007) mostraron, en cambio, que una transición animada entre dos vistas de los mismos datos ayuda a seguir a los objetos que cambian de lugar.
+
+De ahí tres criterios prácticos. Primero, una animación ayuda cuando lo que importa es el movimiento de objetos que conservan su identidad, como los camiones del ejemplo (9.13), y distrae cuando sólo reemplaza una comparación que cabe en una grilla, como los 27 perfiles del ejemplo (9.11), que el mapa de calor del ejemplo (9.5) muestra a la vez. Segundo, conviene ofrecer siempre la pausa y el deslizador, para que quien lee controle el ritmo. Y tercero, la conclusión debe estar escrita en el texto o en una figura estática: Quien recibe el informe impreso sólo verá el primer fotograma.
+:::
+
+## Introducción a <font color='darkmagenta'>Dash</font>
+
+Todos los controles y las animaciones que construimos hasta aquí comparten el límite que discutimos al cerrar la sección de controles: Sólo alternan entre estados que calculamos en Python antes de publicar la figura. La pregunta de la clase 1 no cabe en ese esquema. Al hacer clic en una semana de la carta de control queremos ver una tabla con sus registros diarios, y aunque en este caso podríamos incrustar las 106 tablas semanales, bastaría con permitir que quien lee escoja el período de referencia de la carta para que el número de estados se vuelva inabordable. Necesitamos un programa que reciba la selección y calcule la respuesta en ese momento.
+
+Una **aplicación web** es justamente eso: Un programa que se ejecuta en un **servidor**, es decir, en un computador que espera solicitudes, y que se usa desde un **navegador**, como <strong><font color='dodgerblue'>Chrome</font></strong> o <strong><font color='dodgerblue'>Firefox</font></strong>. Cada vez que hacemos algo en la página, el navegador envía al servidor una **petición HTTP**, un mensaje con una dirección y, opcionalmente, unos datos, y el servidor responde con otro mensaje. En una aplicación web típica, el servidor está escrito en un lenguaje y la página en otro: La interfaz se programa en <strong><font color='firebrick'>JavaScript</font></strong>, HTML y CSS, y el cálculo en Python, <strong><font color='firebrick'>Java</font></strong> o cualquier otro lenguaje.
+
+<strong><font color='darkmagenta'>Dash</font></strong> es un framework de la misma empresa que desarrolla <strong><font color='darkmagenta'>Plotly</font></strong> que permite escribir la aplicación completa en Python. Tras bambalinas combina tres piezas:
+
+- **<font color='darkmagenta'>Flask</font>:** Un framework de Python para construir servidores web. Recibe las peticiones del navegador y las entrega a nuestras funciones. (Las versiones recientes de <strong><font color='darkmagenta'>Dash</font></strong> también pueden montarse sobre otros servidores web de Python, pero <strong><font color='darkmagenta'>Flask</font></strong> sigue siendo el predeterminado.)
+- **<font color='dodgerblue'>React</font>:** Una librería de <strong><font color='firebrick'>JavaScript</font></strong> para construir interfaces a partir de **componentes**, piezas reutilizables como un menú, un botón o una tabla, que se vuelven a dibujar cuando cambian sus datos. <strong><font color='dodgerblue'>React</font></strong> arma la página en el navegador.
+- **<font color='dodgerblue'>plotly.js</font>:** La misma librería que dibuja todas las figuras de este módulo. Dentro de una aplicación, cada figura es un componente más.
+
+Nosotros sólo escribimos Python. Describimos la página como un árbol de componentes, el **layout**, y escribimos funciones, llamadas **callbacks**, que <strong><font color='darkmagenta'>Dash</font></strong> ejecuta cuando cambia alguna propiedad de un componente, como el valor de un menú o el punto en que hicimos clic. La @fig-arquitectura-dash resume el recorrido de una interacción:
+
+```{mermaid}
+%%| label: fig-arquitectura-dash
+%%| fig-cap: "Arquitectura de una aplicación de <strong><font color='darkmagenta'>Dash</font></strong>. En el navegador, <strong><font color='dodgerblue'>React</font></strong> dibuja los componentes y <strong><font color='dodgerblue'>plotly.js</font></strong> las figuras. Cuando cambia una propiedad declarada como entrada de un callback, el navegador envía una petición HTTP al servidor de <strong><font color='darkmagenta'>Flask</font></strong>, que ejecuta el callback en Python con los datos que tenga a mano y devuelve, en formato JSON, las nuevas propiedades de los componentes de salida. Los componentes y servidores se representan en gris, los datos en azul y el callback, que es el elemento que escribimos nosotros, en rojo."
+flowchart TB
+    subgraph NAV["Navegador"]
+        UI["Componentes<br/>de React"] --> FIG["Figuras de<br/>plotly.js"]
+    end
+    subgraph SRV["Servidor de Python"]
+        FL["Servidor<br/>de Flask"] --> CB("Callback<br/>de Dash")
+        DATA[("pi_data.csv")] --> CB
+    end
+    NAV -->|"Petición HTTP<br/>con las entradas"| SRV
+    SRV -->|"Respuesta JSON<br/>con las salidas"| NAV
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class UI,FIG,FL equipment
+    class DATA data
+    class CB mill
+    style NAV fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style SRV fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+Notemos la diferencia con los controles incrustados. Allí, el navegador tenía todo lo necesario para responder. Aquí, el navegador sólo sabe dibujar y pedir: Cada respuesta que requiere un cálculo viaja al servidor y vuelve. Esa es la fuente de toda la flexibilidad de <strong><font color='darkmagenta'>Dash</font></strong> (un callback puede leer un archivo, consultar una base de datos o ajustar un modelo) y también de sus costos: Alguien tiene que mantener encendido un servidor, y cada interacción demora lo que tarde el viaje de ida y vuelta.
+
+::: {.callout-warning}
+## Por qué el código de esta sección no se ejecuta en la página
+
+Este blog es un sitio estático: Sus páginas son archivos HTML que se generaron una vez y que <strong><font color='dodgerblue'>GitHub Pages</font></strong> entrega tal cual, sin un servidor de Python detrás. Las figuras de las secciones anteriores funcionan porque <strong><font color='dodgerblue'>plotly.js</font></strong> hace todo el trabajo en el navegador. Una aplicación de <strong><font color='darkmagenta'>Dash</font></strong>, en cambio, necesita un proceso de Python encendido que responda a cada callback, de modo que no podemos incrustarla aquí. Por eso los bloques de esta sección son archivos de Python que debemos guardar y ejecutar en nuestro computador, y en lugar de la aplicación interactiva mostramos capturas de pantalla de cada una funcionando. Todas fueron probadas con <strong><font color='darkmagenta'>Dash</font></strong> 4.5, <strong><font color='darkmagenta'>Pandas</font></strong> 3.1 y <strong><font color='darkmagenta'>Plotly</font></strong> 6.8.
+:::
+
+### Instalación y estructura del proyecto
+
+<strong><font color='darkmagenta'>Dash</font></strong> se instala con `pip` desde PyPI, igual que cualquier otra librería. Conviene hacerlo en un entorno virtual propio de la aplicación, separado del que usamos para analizar datos, porque una aplicación que se despliega en un servidor debería llevar sólo las dependencias que necesita. Creamos el entorno, lo activamos e instalamos <strong><font color='darkmagenta'>Dash</font></strong> y <strong><font color='darkmagenta'>Pandas</font></strong>, que a su vez instala <strong><font color='darkmagenta'>Plotly</font></strong> y <strong><font color='darkmagenta'>Flask</font></strong> como dependencias:
+
+```bash
+# Creamos un entorno virtual para las aplicaciones y lo activamos.
+python -m venv .venv-dash
+.venv-dash\Scripts\activate
+
+# Instalamos Dash y Pandas.
+pip install "dash>=4.5" pandas
+```
+
+En Linux o macOS, el entorno se activa con `source .venv-dash/bin/activate`. Organizaremos las aplicaciones de esta sección en una carpeta, `tablero_sag/`, con un módulo de datos compartido y un archivo por aplicación:
+
+```
+tablero_sag/
+├── sag_data.py             # Lectura de datos, cálculos y figura de la carta.
+├── app_signals.py          # Ejemplo 9.15: Una señal escogida en un menú.
+├── app_phase_one.py        # Ejemplo 9.16: Límites con una fase I a elección.
+├── app_control_chart.py    # Ejemplo 9.17: Carta de control y tabla diaria.
+├── app_live.py             # Ejemplo 9.18: Tablero que se actualiza solo.
+├── assets/
+│   └── tablero.css         # Estilo de la tabla, que Dash carga solo.
+└── datasets/
+    └── pi_data.csv
+```
+
+Separar los cálculos de las aplicaciones es la misma división de responsabilidades que seguimos en los bloques de código del blog. El módulo <strong><font color='forestgreen'>`sag_data.py`</font></strong> no sabe nada de <strong><font color='darkmagenta'>Dash</font></strong>: Lee el archivo, resume los días y las semanas, calcula los límites de la carta y construye su figura. Las aplicaciones sólo importan esas funciones y se ocupan de la interfaz. Así podemos probar los cálculos por separado, por ejemplo desde un notebook, y reutilizarlos en las cuatro aplicaciones.
+
+La primera mitad del módulo reproduce los cálculos de la carta de control de la [clase de <strong><font color='darkmagenta'>Seaborn</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/seaborn-y-librerias-sobre-matplotlib/). La función `load_signals()` lee las columnas que necesitamos y marca los registros en operación con el mismo criterio que usamos en esta entrada. La función `summarize_days()` resume cada día con la media de sus registros en operación y agrega la fracción del día en que el molino operó. La función `summarize_weeks()` conserva los días completos, con al menos 90% de operación, y calcula la energía específica de cada semana con al menos cinco días completos. Las semanas se cierran el domingo, con el código de frecuencia `"W-SUN"`. La función `control_limits()` aplica la ecuación (8.20) de aquella clase: La línea central es la media de la fase I, y la desviación estándar se estima con el rango móvil medio dividido por $d_{2} = 1.128$. Por último, `week_days()` devuelve los registros diarios de una semana, ya redondeados y con los nombres de columna que usará la tabla:
+
+```python
+"""Lectura de datos y cálculos de la carta de control del molino SAG."""
+
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+
+# Ubicamos el archivo de datos junto a este módulo.
+DATA_PATH = Path(__file__).parent / "datasets" / "pi_data.csv"
+
+# Definimos las constantes de la carta I-MR y los colores de la figura.
+D2 = 1.128
+COLOR_LINE = "#546e7a"
+COLOR_LIMIT = "#1e88e5"
+COLOR_ALARM = "#c62828"
+COLOR_SELECTED = "#f9a825"
+
+
+def load_signals(path=DATA_PATH):
+    """
+    Lee las señales de 15 minutos del molino y marca los registros en operación.
+
+    Parámetros:
+    -----------
+    path : Ruta del archivo pi_data.csv.
+
+    Retorna:
+    --------
+    DataFrame indexado por fecha y hora, con la columna Booleana running.
+    """
+    signals = pd.read_csv(
+        path,
+        usecols=["timestamp", "sag_power_kw", "sag_speed_rpm", "fresh_feed_tph"],
+        parse_dates=["timestamp"],
+        index_col="timestamp",
+    )
+    return signals.assign(
+        running=lambda df: df["sag_speed_rpm"].ge(1) & df["sag_power_kw"].gt(2000.5),
+    )
+
+
+def summarize_days(signals):
+    """
+    Resume cada día con la media de sus registros en operación.
+
+    Parámetros:
+    -----------
+    signals : DataFrame retornado por load_signals().
+
+    Retorna:
+    --------
+    DataFrame diario con la potencia, la alimentación fresca, la energía
+    específica y la fracción del día con el molino en operación.
+    """
+    running_fraction = signals["running"].resample("D").mean()
+    return (
+        signals.loc[signals["running"], ["sag_power_kw", "fresh_feed_tph"]]
+        .resample("D")
+        .mean()
+        .dropna()
+        .assign(
+            specific_energy_kwht=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+            running_fraction=running_fraction,
+        )
+    )
+
+
+def summarize_weeks(daily, min_running=0.9, min_days=5):
+    """
+    Calcula la energía específica de cada semana con suficientes días completos.
+
+    Parámetros:
+    -----------
+    daily : DataFrame retornado por summarize_days().
+    min_running : Fracción mínima de operación de un día completo.
+    min_days : Número mínimo de días completos de una semana.
+
+    Retorna:
+    --------
+    DataFrame semanal, indexado por el domingo que cierra cada semana.
+    """
+    return (
+        daily.loc[daily["running_fraction"] >= min_running]
+        .resample("W-SUN")
+        .agg(
+            power_kw=("sag_power_kw", "mean"),
+            feed_tph=("fresh_feed_tph", "mean"),
+            full_days=("sag_power_kw", "size"),
+        )
+        .query("full_days >= @min_days")
+        .assign(specific_energy_kwht=lambda df: df["power_kw"] / df["feed_tph"])
+    )
+
+
+def control_limits(weekly, start, end):
+    """
+    Calcula la línea central y los límites de la carta de individuos.
+
+    Parámetros:
+    -----------
+    weekly : DataFrame retornado por summarize_weeks().
+    start, end : Fechas de inicio y término de la fase I.
+
+    Retorna:
+    --------
+    Diccionario con la línea central, los límites, sigma y el número de semanas.
+    """
+    if not start or not end:
+        raise ValueError("Seleccione ambas fechas de la fase I.")
+    phase_one = weekly.loc[start:end, "specific_energy_kwht"].dropna()
+    if len(phase_one) < 2:
+        raise ValueError("La fase I requiere al menos dos semanas válidas.")
+    center = phase_one.mean()
+    sigma = phase_one.diff().abs().mean() / D2
+    return {
+        "center": center,
+        "lower": center - 3 * sigma,
+        "upper": center + 3 * sigma,
+        "sigma": sigma,
+        "weeks": len(phase_one),
+    }
+
+
+def week_days(daily, week_end):
+    """
+    Retorna los registros diarios de la semana que termina en week_end.
+
+    Parámetros:
+    -----------
+    daily : DataFrame retornado por summarize_days().
+    week_end : Domingo que cierra la semana, como texto o fecha.
+
+    Retorna:
+    --------
+    DataFrame con una fila por día, listo para mostrar en una tabla.
+    """
+    week_end = pd.Timestamp(week_end)
+    days = daily.loc[week_end - pd.Timedelta(days=6):week_end]
+    return pd.DataFrame(
+        {
+            "date": days.index.strftime("%Y-%m-%d"),
+            "power_mw": (days["sag_power_kw"] / 1000).round(2),
+            "feed_tph": days["fresh_feed_tph"].round(0),
+            "energy_kwht": days["specific_energy_kwht"].round(2),
+            "running_pct": (100 * days["running_fraction"]).round(0),
+            "full_day": (days["running_fraction"] >= 0.9).map({True: "Sí", False: "No"}),
+        }
+    )
+```
+
+La segunda mitad construye la figura de la carta. Es una figura de <strong><font color='darkmagenta'>Plotly</font></strong> como las de toda la entrada, con tres detalles que prepararán la interacción del ejemplo (9.17). El atributo `customdata` de la serie semanal guarda el domingo que cierra cada semana, de modo que, al hacer clic en un punto, sabremos de qué semana se trata sin depender de su posición. Los atributos `selected` y `unselected` fijan la apariencia de los puntos seleccionados y no seleccionados. Y `clickmode="event+select"` hace que un clic, además de avisar del evento, seleccione el punto:
+
+```python
+def control_chart_figure(weekly, limits, phase_start, phase_end):
+    """
+    Construye la carta de control de individuos de la energía específica.
+
+    Parámetros:
+    -----------
+    weekly : DataFrame retornado por summarize_weeks().
+    limits : Diccionario retornado por control_limits().
+    phase_start, phase_end : Fechas de la fase I, que se sombrea.
+
+    Retorna:
+    --------
+    Figura de Plotly con la carta y sus límites.
+    """
+    energy = weekly["specific_energy_kwht"]
+    alarms = energy[(energy > limits["upper"]) | (energy < limits["lower"])]
+
+    # Dibujamos la serie semanal; customdata guarda el domingo de cada semana.
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=energy.index,
+            y=energy,
+            mode="lines+markers",
+            name="Semana",
+            customdata=energy.index.strftime("%Y-%m-%d"),
+            line=dict(
+                color=COLOR_LINE,
+                width=1,
+            ),
+            marker=dict(size=7),
+            selected=dict(
+                marker=dict(
+                    color=COLOR_SELECTED,
+                    size=16,
+                ),
+            ),
+            unselected=dict(marker=dict(opacity=0.4)),
+            hovertemplate="Semana al %{customdata}<br>%{y:.2f} kWh/t<extra></extra>",
+        )
+    )
+
+    # Destacamos las semanas fuera de los límites.
+    fig.add_trace(
+        go.Scatter(
+            x=alarms.index,
+            y=alarms,
+            mode="markers",
+            name="Fuera de límites",
+            marker=dict(
+                color=COLOR_ALARM,
+                size=9,
+            ),
+            unselected=dict(marker=dict(opacity=1)),
+            hoverinfo="skip",
+        )
+    )
+    # Agregamos la línea central, los límites y la franja de la fase I.
+    for value_i, dash_i in [
+        (limits["center"], "solid"),
+        (limits["upper"], "dash"),
+        (limits["lower"], "dash"),
+    ]:
+        fig.add_hline(
+            y=value_i,
+            line=dict(
+                color=COLOR_LIMIT,
+                width=1.5,
+                dash=dash_i,
+            ),
+        )
+    fig.add_vrect(
+        x0=phase_start,
+        x1=phase_end,
+        fillcolor=COLOR_LIMIT,
+        opacity=0.08,
+        line_width=0,
+        annotation_text="Fase I",
+        annotation_position="top left",
+    )
+
+    # Rotulamos la figura; un clic selecciona la semana y atenúa las demás.
+    fig.update_layout(
+        template="plotly_white",
+        font=dict(family="Calibri, Arial, sans-serif"),
+        title=dict(
+            text="Carta de individuos de la energía específica semanal",
+            y=0.98,
+            yanchor="top",
+            x=0.04,
+            font=dict(
+                size=20,
+                weight="bold",
+            ),
+        ),
+        xaxis_title="Semana",
+        yaxis_title="Energía específica (kWh/t)",
+        clickmode="event+select",
+        legend=dict(
+            orientation="h",
+            x=1,
+            y=1.02,
+            xanchor="right",
+            yanchor="bottom",
+        ),
+        margin=dict(
+            l=70,
+            r=30,
+            t=116,
+            b=60,
+        ),
+    )
+    return fig
+```
+
+Notemos que en el módulo usamos la plantilla `"plotly_white"` y fijamos la fuente y el tamaño del título directamente en la figura, en lugar de recurrir a la plantilla que registramos al comienzo de la entrada. Una aplicación es un programa autónomo: No hereda la configuración de nuestro notebook.
+
+### Una primera aplicación: Layout y callbacks
+
+Una aplicación de <strong><font color='darkmagenta'>Dash</font></strong> tiene tres partes:
+
+1. **La instancia:** `app = Dash(__name__)` crea la aplicación. El argumento `__name__` le indica a <strong><font color='darkmagenta'>Dash</font></strong> dónde está el archivo, para que encuentre la carpeta `assets/`.
+2. **El layout:** El atributo `app.layout` recibe el árbol de componentes de la página. Los componentes vienen en dos módulos. `dash.html` tiene un componente por cada etiqueta de HTML, como `html.Div` (un contenedor), `html.H2` (un título), `html.P` (un párrafo) o `html.Button`; su primer argumento, `children`, es el contenido, que puede ser un texto o una lista de otros componentes. `dash.dcc` (*Dash Core Components*) reúne los componentes interactivos, como `dcc.Dropdown`, `dcc.DatePickerRange` o `dcc.Graph`, que muestra una figura de <strong><font color='darkmagenta'>Plotly</font></strong>. Cada componente que participe en un callback necesita un identificador único, su argumento `id`.
+3. **Los callbacks:** Funciones de Python decoradas con `@callback`. Un **decorador** es una función que recibe otra función y la registra o la modifica; aquí, `@callback(...)` le dice a <strong><font color='darkmagenta'>Dash</font></strong> que la función siguiente debe ejecutarse cada vez que cambie alguna de sus **entradas** (`Input`), y que lo que retorne debe asignarse a sus **salidas** (`Output`). Cada entrada y cada salida se identifica con un par: El `id` de un componente y el nombre de una de sus propiedades, como `Input("variable", "value")`.
+
+Al abrir la página, <strong><font color='darkmagenta'>Dash</font></strong> ejecuta cada callback una vez con los valores iniciales de sus entradas, para llenar las salidas. Después, cada cambio de una entrada dispara una petición al servidor, la ejecución de la función y la actualización de las salidas. Este estilo se llama **programación reactiva**: No escribimos “cuando el usuario presione aquí, haz esto”, sino “esta salida depende de estas entradas”, y <strong><font color='darkmagenta'>Dash</font></strong> se encarga de mantenerla al día.
+
+**Ejemplo 9.15 – Una señal diaria escogida en un menú:** Comencemos por una aplicación que reproduce, con un servidor, el menú del ejemplo (9.3): Un menú para escoger la potencia, la alimentación fresca o la energía específica, y un gráfico con la serie diaria de la variable escogida. Guardamos el siguiente código en el archivo <strong><font color='forestgreen'>`app_signals.py`</font></strong>:
+
+```python
+"""Primera aplicación: Una señal diaria del molino SAG escogida en un menú."""
+
+import plotly.express as px
+from dash import Dash, Input, Output, callback, dcc, html
+
+from sag_data import load_signals, summarize_days
+
+# Preparamos los datos una sola vez, al iniciar la aplicación.
+daily = summarize_days(load_signals())
+
+# Definimos las variables que ofrecerá el menú: Columna, rótulo y unidad.
+VARIABLES = {
+    "sag_power_kw": ("Potencia media", "kW"),
+    "fresh_feed_tph": ("Alimentación fresca media", "t/h"),
+    "specific_energy_kwht": ("Energía específica", "kWh/t"),
+}
+
+# Creamos la aplicación y describimos su layout.
+app = Dash(__name__)
+app.layout = html.Div(
+    [
+        html.H2("Señales diarias del molino SAG"),
+        dcc.Dropdown(
+            id="variable",
+            options=[
+                {"label": label_i, "value": column_i}
+                for column_i, (label_i, _) in VARIABLES.items()
+            ],
+            value="specific_energy_kwht",
+            clearable=False,
+            style={"width": "320px"},
+        ),
+        dcc.Graph(id="daily-graph"),
+    ],
+    style={
+        "fontFamily": "Calibri, Arial, sans-serif",
+        "maxWidth": "1100px",
+        "margin": "auto",
+    },
+)
+
+
+@callback(
+    Output("daily-graph", "figure"),
+    Input("variable", "value"),
+)
+def update_graph(column):
+    """Dibuja la serie diaria de la variable escogida en el menú."""
+    label, unit = VARIABLES[column]
+    fig = px.line(
+        daily,
+        y=column,
+        labels={"timestamp": "Fecha", column: f"{label} ({unit})"},
+        template="plotly_white",
+    )
+    fig.update_layout(title=f"{label} diaria del molino SAG")
+    return fig
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+```
+
+Recorramos el archivo. Los datos se preparan una sola vez, al importar el módulo, y quedan en la variable `daily`, que los callbacks leen pero nunca modifican. El layout es un `html.Div` con un título, un menú y un gráfico vacío; el diccionario `style` recibe propiedades de CSS con sus nombres escritos en *camelCase* (`fontFamily` en lugar de `font-family`). El callback `update_graph()` tiene una entrada, la propiedad `value` del menú, y una salida, la propiedad `figure` del gráfico. Su argumento `column` recibe el valor de la entrada, y la figura que retorna reemplaza a la anterior. La última línea inicia el servidor de desarrollo sólo si ejecutamos el archivo directamente, y no cuando otro módulo lo importa. Ejecutamos la aplicación desde la carpeta del proyecto:
+
+```bash
+# Iniciamos el servidor de desarrollo de la primera aplicación.
+cd tablero_sag
+python app_signals.py
+```
+
+La consola informa que la aplicación está disponible en `http://127.0.0.1:8050/`, una dirección que sólo es accesible desde nuestro propio computador. Al abrirla en el navegador vemos la @fig-dash-primera-aplicacion:
+
+![Primera aplicación de <strong><font color='darkmagenta'>Dash</font></strong>: Un menú escoge la variable y un callback dibuja su serie diaria. En la esquina inferior derecha aparece el menú de depuración que <strong><font color='darkmagenta'>Dash</font></strong> agrega cuando ejecutamos la aplicación con `debug=True`, con la versión de la librería, el estado del servidor y los accesos a los errores y al grafo de callbacks.](images/dash-primera-aplicacion.png){#fig-dash-primera-aplicacion}
+
+A primera vista no hay diferencia con el ejemplo (9.3), pero el mecanismo es otro. Allí, la figura contenía las tres series y el menú decidía cuál mostrar; aquí, la página no contiene ninguna serie hasta que el servidor la envía, y cada opción del menú ejecuta `update_graph()`, que construye una figura nueva con <strong><font color='darkmagenta'>Plotly Express</font></strong>. Si mañana agregamos una cuarta variable al diccionario `VARIABLES`, la página no crece: El servidor calculará esa serie sólo cuando alguien la pida.
+
+El argumento `debug=True` activa tres ayudas para el desarrollo, y conviene conocerlas desde la primera aplicación:
+
+- **Recarga automática:** Al guardar un cambio en el archivo, el servidor se reinicia solo y la página se actualiza.
+- **Errores en la página:** Si un callback lanza una excepción, el botón “Errors” del menú de depuración muestra el mensaje y la traza, en lugar de dejar el gráfico vacío sin explicación.
+- **Grafo de callbacks:** El botón “Callbacks” dibuja cada callback con sus entradas y salidas, y permite ver cuántas veces se ejecutó y cuánto tardó.
+
+El botón “Plotly Cloud” del mismo menú enlaza con el servicio de alojamiento de la empresa que desarrolla <strong><font color='darkmagenta'>Dash</font></strong>; no lo necesitamos para nada de lo que sigue. Veremos en la última sección por qué `debug=True` nunca debe quedar activo en una aplicación desplegada. ◼︎
+
+### Estado, botones y callbacks que comparten una salida
+
+En la primera aplicación, cada cambio del menú disparaba el cálculo de inmediato. A veces no queremos eso. Si una entrada tiene varias partes, como las dos fechas de un período, cada una dispararía un cálculo con un período a medio escoger. Si el cálculo es costoso, preferimos que quien usa la aplicación decida cuándo ejecutarlo. Para estos casos, <strong><font color='darkmagenta'>Dash</font></strong> distingue entre las **entradas** y el **estado** (`State`): Ambos llegan como argumentos al callback, pero sólo un cambio de las entradas lo dispara. El valor de un `State` se lee en el momento en que una entrada cambia.
+
+El botón es el compañero natural del estado. Un `html.Button` tiene la propiedad `n_clicks`, que cuenta cuántas veces lo presionamos. No nos interesa el número en sí, sino que cambie: Declarar `Input("recalculate", "n_clicks")` es la forma de decir “ejecuta este callback al presionar el botón”.
+
+**Ejemplo 9.16 – Recalcular los límites de la carta con una fase I a elección:** Los límites de una carta de control dependen del período de referencia, la fase I. En la clase de <strong><font color='darkmagenta'>Seaborn</font></strong> lo fijamos entre octubre de 2023 y junio de 2024. ¿Cómo cambiaría la carta con otro período? Esta es exactamente la pregunta que un control incrustado no puede responder, porque las combinaciones posibles de fechas son demasiadas para precalcularlas. Construyamos una aplicación con un selector de fechas, un botón para recalcular los límites y un aviso de que la fase I cambió pero los límites aún no se recalculan. Guardamos el siguiente código en <strong><font color='forestgreen'>`app_phase_one.py`</font></strong>:
+
+```python
+"""Segunda aplicación: Recalcular los límites de la carta con una fase I escogida."""
+
+from dash import Dash, Input, Output, State, callback, dcc, html, no_update
+
+from sag_data import (
+    control_chart_figure,
+    control_limits,
+    load_signals,
+    summarize_days,
+    summarize_weeks,
+)
+
+# Preparamos las tablas diaria y semanal una sola vez.
+daily = summarize_days(load_signals())
+weekly = summarize_weeks(daily)
+
+# Creamos la aplicación con un selector de fechas, un botón y la carta.
+app = Dash(__name__)
+app.layout = html.Div(
+    [
+        html.H2("Carta de control con una fase I a elección"),
+        html.Div(
+            [
+                dcc.DatePickerRange(
+                    id="phase-one",
+                    min_date_allowed=weekly.index.min().date(),
+                    max_date_allowed=weekly.index.max().date(),
+                    start_date="2023-10-01",
+                    end_date="2024-06-30",
+                    display_format="YYYY-MM-DD",
+                ),
+                html.Button("Recalcular límites", id="recalculate", n_clicks=0),
+                html.Span(id="pending", style={"color": "#c62828"}),
+            ],
+            style={
+                "display": "flex",
+                "gap": "16px",
+                "alignItems": "center",
+            },
+        ),
+        html.P(id="summary"),
+        dcc.Graph(id="chart"),
+    ],
+    style={
+        "fontFamily": "Calibri, Arial, sans-serif",
+        "maxWidth": "1100px",
+        "margin": "auto",
+    },
+)
+
+
+@callback(
+    Output("chart", "figure"),
+    Output("summary", "children"),
+    Output("pending", "children"),
+    Input("recalculate", "n_clicks"),
+    State("phase-one", "start_date"),
+    State("phase-one", "end_date"),
+)
+def recalculate(n_clicks, start, end):
+    """Recalcula los límites con la fase I escogida y redibuja la carta."""
+    try:
+        limits = control_limits(weekly, start, end)
+    except ValueError as error:
+        return no_update, no_update, f"{type(error).__name__}: {error}"
+    energy = weekly["specific_energy_kwht"]
+    alarms = int(((energy > limits["upper"]) | (energy < limits["lower"])).sum())
+    summary = (
+        f"Fase I: {limits['weeks']} semanas entre {start} y {end}. "
+        f"Línea central: {limits['center']:.2f} kWh/t, "
+        f"límites: [{limits['lower']:.2f}, {limits['upper']:.2f}] kWh/t. "
+        f"Semanas fuera de límites: {alarms} de {len(weekly)}."
+    )
+    fig = control_chart_figure(weekly, limits, start, end)
+    return fig, summary, ""
+
+
+@callback(
+    Output("pending", "children", allow_duplicate=True),
+    Input("phase-one", "start_date"),
+    Input("phase-one", "end_date"),
+    prevent_initial_call=True,
+)
+def warn_pending(start, end):
+    """Avisa que la fase I cambió y que los límites aún no se recalculan."""
+    return "La fase I cambió: Falta recalcular los límites."
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+```
+¿Qué ocurriría si escogiésemos un intervalo que contuviera una sola semana válida? Podríamos calcular la media, pero nos faltaría una segunda observación para obtener siquiera un rango móvil. En ese caso devolvemos `no_update` para la carta y su resumen. Ambos conservan los valores del último cálculo válido mientras corregimos las fechas. Dos semanas constituyen el mínimo para efectuar la resta. Para estimar límites representativos del proceso tendríamos que estudiar la estabilidad de un período bastante más extenso.
+
+La aplicación introduce tres ideas nuevas:
+
+- **Varias salidas:** El callback `recalculate()` actualiza tres componentes a la vez, la carta, el resumen y el aviso, y retorna una tupla con un valor por salida, en el mismo orden en que las declaramos.
+- **Estado:** Las fechas del selector entran como `State`, de modo que moverlas no recalcula nada. Sólo el botón dispara el callback, que entonces lee las fechas vigentes. Al abrir la página, el callback se ejecuta una vez con `n_clicks=0` y dibuja la carta con el período inicial.
+- **Dos callbacks que escriben la misma salida:** La propiedad `children` del aviso la escriben `recalculate()`, que la borra, y `warn_pending()`, que la llena cuando cambian las fechas. Por defecto, <strong><font color='darkmagenta'>Dash</font></strong> prohíbe que dos callbacks compartan una salida, porque el resultado dependería de cuál termine último. El argumento `allow_duplicate=True` levanta la prohibición, y exige a su vez `prevent_initial_call=True`, que evita que el callback se ejecute al abrir la página: Sin él, ambos callbacks escribirían el aviso al mismo tiempo, y el aviso aparecería antes de que hayamos tocado las fechas.
+
+Al cambiar las fechas, el aviso aparece en rojo junto al botón, mientras la carta sigue mostrando los límites anteriores, como muestra la @fig-dash-fase-uno-pendiente:
+
+![Aplicación de la fase I después de escoger un nuevo período, antes de presionar el botón. El callback `warn_pending()` muestra el aviso, pero la carta y el resumen todavía corresponden a la fase I inicial, entre octubre de 2023 y junio de 2024.](images/dash-fase-uno-pendiente.png){#fig-dash-fase-uno-pendiente}
+
+Al presionar “Recalcular límites”, el callback `recalculate()` lee las nuevas fechas, recalcula los límites y redibuja la carta, como muestra la @fig-dash-fase-uno-recalculada:
+
+![Aplicación de la fase I después de recalcular los límites con el período entre julio de 2024 y junio de 2025. La franja celeste marca la nueva fase I y los puntos rojos, las 11 semanas fuera de los nuevos límites.](images/dash-fase-uno-recalculada.png){#fig-dash-fase-uno-recalculada}
+
+Comparemos los dos resultados. Con la fase I original, de 36 semanas, la línea central es de 4.99 kWh/t y los límites son [4.25, 5.74] kWh/t; 12 de las 106 semanas quedan fuera de ellos. Con la fase I entre julio de 2024 y junio de 2025, de 49 semanas, la línea central baja a 4.85 kWh/t y los límites se estrechan a [4.22, 5.48] kWh/t; quedan 11 semanas fuera. El cambio de período no es inocuo. La energía específica media de 2025 fue de 4.53 kWh/t, contra 5.12 kWh/t en 2024, de modo que la nueva fase I incluye parte del descenso. Si ese descenso tiene una causa asignable, como un mineral más blando o un cambio en la operación, incorporarlo a la fase I equivale a declararlo normal, y la carta dejará de señalar las semanas de la segunda mitad de 2025 que la fase I original sí marcaba. La aplicación no decide cuál período es el correcto: Esa es una decisión del proceso, que exige saber qué ocurrió en la planta. Lo que sí hace es que las consecuencias de cada elección se vean en segundos. ◼︎
+
+### La carta de control con su tabla diaria
+
+Llegamos a la pregunta de la clase 1. Para responderla, necesitamos que un clic en la carta sea una entrada de un callback. El componente `dcc.Graph` expone varias propiedades que <strong><font color='dodgerblue'>plotly.js</font></strong> actualiza cuando interactuamos con la figura:
+
+- **`hoverData`:** Los puntos bajo el cursor, cada vez que éste se mueve.
+- **`clickData`:** El punto en que hicimos clic.
+- **`selectedData`:** Los puntos seleccionados con las herramientas de caja o de lazo de la barra de herramientas.
+- **`relayoutData`:** Los cambios del layout, como el nuevo rango de los ejes al acercarnos. Es la propiedad que permitiría reescalar el eje vertical según la ventana visible, como anticipamos en el ejemplo (9.8).
+
+Cada una contiene un diccionario con una lista `points`, y cada punto trae su posición (`x`, `y`), el índice de su traza (`curveNumber`), su posición en la traza (`pointIndex`) y su `customdata`, si la definimos. Por eso guardamos en `customdata` el domingo que cierra cada semana: Al recibir un clic, sabremos de qué semana se trata sin hacer cuentas con índices.
+
+Necesitaremos, además, tres herramientas más:
+
+- **`ctx.triggered_prop_ids`:** Cuando un callback tiene varias entradas, el objeto `ctx` (contexto) informa cuál de ellas disparó la ejecución actual. Lo usaremos para distinguir un clic de una selección con el lazo.
+- **`dcc.Store`:** Un componente invisible que guarda datos en el navegador, en su propiedad `data`. Sirve para compartir un resultado entre callbacks. Guardaremos en él las semanas escogidas, que leerán tanto la tabla como el botón de descarga.
+- **`dcc.Download`:** Un componente invisible que, al recibir datos en su propiedad `data`, hace que el navegador descargue un archivo. La función `dcc.send_data_frame()` prepara esos datos a partir de un DataFrame y de uno de sus métodos de escritura, como `to_csv()`.
+
+**Ejemplo 9.17 – La semana que hacemos clic, en una tabla:** Construyamos la aplicación que nos propusimos en la clase 1: La carta de control de la energía específica semanal, con la fase I original, y debajo una tabla con los registros diarios de la semana en que hagamos clic. Ya que estamos, permitiremos seleccionar varias semanas con el lazo y descargar sus registros como un archivo CSV. Guardamos el siguiente código en <strong><font color='forestgreen'>`app_control_chart.py`</font></strong>:
+
+```python
+"""Aplicación final: Carta de control semanal con la tabla diaria de la semana escogida."""
+
+import pandas as pd
+from dash import Dash, Input, Output, State, callback, ctx, dcc, html
+
+from sag_data import (
+    control_chart_figure,
+    control_limits,
+    load_signals,
+    summarize_days,
+    summarize_weeks,
+    week_days,
+)
+
+# Preparamos los datos y los límites de la fase I una sola vez.
+PHASE_START, PHASE_END = "2023-10-01", "2024-06-30"
+daily = summarize_days(load_signals())
+weekly = summarize_weeks(daily)
+limits = control_limits(weekly, PHASE_START, PHASE_END)
+
+# Definimos las columnas de la tabla diaria: Identificador, encabezado y formato.
+TABLE_COLUMNS = {
+    "date": ("Fecha", "{}"),
+    "power_mw": ("Potencia media (MW)", "{:.2f}"),
+    "feed_tph": ("Alimentación fresca (t/h)", "{:.0f}"),
+    "energy_kwht": ("Energía específica (kWh/t)", "{:.2f}"),
+    "running_pct": ("Operación (%)", "{:.0f}"),
+    "full_day": ("Día completo", "{}"),
+}
+
+
+def make_table(days):
+    """Construye una tabla HTML con los registros diarios, atenuando los días incompletos."""
+    header = html.Tr([html.Th(name_i) for name_i, _ in TABLE_COLUMNS.values()])
+    rows = [
+        html.Tr(
+            [
+                html.Td(format_j.format(row_i[column_j]))
+                for column_j, (_, format_j) in TABLE_COLUMNS.items()
+            ],
+            className="incomplete" if row_i["full_day"] == "No" else "",
+        )
+        for row_i in days.to_dict("records")
+    ]
+    return html.Table([html.Thead(header), html.Tbody(rows)])
+
+
+# Creamos la aplicación: La carta, un almacén para la selección, la tabla y la descarga.
+app = Dash(__name__)
+app.layout = html.Div(
+    [
+        html.H2("Energía específica semanal del molino SAG"),
+        html.P(
+            "Al hacer clic en una semana, o al seleccionar varias con el lazo, "
+            "la tabla muestra sus registros diarios."
+        ),
+        dcc.Graph(
+            id="chart",
+            figure=control_chart_figure(weekly, limits, PHASE_START, PHASE_END),
+        ),
+        dcc.Store(id="selected-weeks", data=[]),
+        html.H3(id="table-title"),
+        html.Div(id="days-table"),
+        html.Button("Descargar CSV", id="download-button", n_clicks=0),
+        dcc.Download(id="download"),
+    ],
+    style={
+        "fontFamily": "Calibri, Arial, sans-serif",
+        "maxWidth": "1100px",
+        "margin": "auto",
+    },
+)
+
+
+@callback(
+    Output("selected-weeks", "data"),
+    Input("chart", "clickData"),
+    Input("chart", "selectedData"),
+    prevent_initial_call=True,
+)
+def store_selection(click_data, selected_data):
+    """Guarda las semanas escogidas con un clic o con una selección de lazo."""
+    if "chart.selectedData" in ctx.triggered_prop_ids:
+        points = (selected_data or {}).get("points", [])
+    else:
+        points = (click_data or {}).get("points", [])
+    return sorted(
+        {point_i["customdata"] for point_i in points if "customdata" in point_i}
+    )
+
+
+@callback(
+    Output("days-table", "children"),
+    Output("table-title", "children"),
+    Input("selected-weeks", "data"),
+)
+def show_weeks(weeks):
+    """Actualiza la tabla con los registros diarios de las semanas escogidas."""
+    if not weeks:
+        return None, "Ninguna semana seleccionada"
+    days = pd.concat([week_days(daily, week_i) for week_i in weeks])
+    energy = weekly.loc[pd.to_datetime(weeks), "specific_energy_kwht"]
+    if len(weeks) == 1:
+        start = (energy.index[0] - pd.Timedelta(days=6)).strftime("%Y-%m-%d")
+        title = f"Semana del {start} al {weeks[0]}: {energy.iloc[0]:.2f} kWh/t"
+    else:
+        title = (
+            f"{len(weeks)} semanas, con energías específicas entre "
+            f"{energy.min():.2f} y {energy.max():.2f} kWh/t"
+        )
+    return make_table(days), title
+
+
+@callback(
+    Output("download", "data"),
+    Input("download-button", "n_clicks"),
+    State("selected-weeks", "data"),
+    prevent_initial_call=True,
+)
+def download_weeks(n_clicks, weeks):
+    """Entrega un archivo CSV con los registros diarios de las semanas escogidas."""
+    if not weeks:
+        return None
+    days = pd.concat([week_days(daily, week_i) for week_i in weeks])
+    return dcc.send_data_frame(days.to_csv, "registros_diarios.csv", index=False)
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+```
+
+El flujo de la aplicación tiene dos etapas, y conviene seguirlo en orden:
+
+1. **De la carta al almacén:** El callback `store_selection()` escucha dos propiedades de la carta, `clickData` y `selectedData`. Con `ctx.triggered_prop_ids` averigua cuál de las dos cambió, extrae el `customdata` de sus puntos y guarda en el `dcc.Store` la lista ordenada de domingos. El filtro `"customdata" in point_i` descarta los puntos de la traza de alarmas, que no definió `customdata`; los domingos se reúnen en un conjunto para que una semana seleccionada dos veces aparezca una sola vez.
+2. **Del almacén a la tabla y a la descarga:** El callback `show_weeks()` escucha el almacén. Para cada semana, `week_days()` recupera sus registros diarios; `make_table()` los convierte en una tabla HTML y el título resume la energía específica de la semana o el rango de las semanas escogidas. El callback `download_weeks()`, por su parte, se dispara con el botón, lee el almacén como `State` y entrega el archivo.
+
+El almacén desacopla la selección de sus consumidores. Sin él, la tabla y la descarga tendrían que repetir, cada una, la lógica que distingue un clic de una selección. La función `make_table()` construye la tabla con componentes `html.Table`, `html.Tr`, `html.Th` y `html.Td`, uno por etiqueta de HTML, y asigna la clase `"incomplete"` a las filas de los días incompletos. Su apariencia la define el archivo <strong><font color='forestgreen'>`assets/tablero.css`</font></strong>, que <strong><font color='darkmagenta'>Dash</font></strong> carga automáticamente porque está en la carpeta `assets/`, junto al archivo de la aplicación:
+
+```css
+/* Estilo de la tabla de registros diarios. */
+table {
+    border-collapse: collapse;
+    width: 100%;
+}
+
+th,
+td {
+    border-bottom: 1px solid #cfd8dc;
+    padding: 6px 10px;
+    text-align: right;
+}
+
+th {
+    background-color: #eceff1;
+}
+
+tr.incomplete {
+    color: #78909c;
+    font-style: italic;
+}
+```
+
+::: {.callout-note}
+## ¿Por qué no usamos `dash_table.DataTable`?
+
+<strong><font color='darkmagenta'>Dash</font></strong> incluye un componente de tablas interactivas, `dash_table.DataTable`, que permite ordenar, filtrar y editar celdas, y que aparece en muchos tutoriales. En la versión 4.5, sin embargo, importarlo emite una advertencia de obsolescencia que anuncia su eliminación en una versión futura y recomienda la librería <strong><font color='darkmagenta'>Dash AG Grid</font></strong>, que se instala aparte. Para una tabla de siete filas que sólo debemos leer, una tabla HTML con un poco de CSS es suficiente y no agrega dependencias.
+:::
+
+Hay un detalle de diseño que no es evidente y que costaría caro olvidar. Ningún callback redibuja la carta: Su figura se construye una sola vez, en el layout. ¿Por qué no resaltamos la semana escogida desde un callback, devolviendo una figura nueva? Porque al reemplazar la figura, <strong><font color='dodgerblue'>plotly.js</font></strong> descarta la selección vigente, `selectedData` vuelve a quedar vacío, el almacén se vacía con él y la tabla desaparece un instante después de aparecer. En su lugar, delegamos el resaltado en la propia figura: Con `clickmode="event+select"`, el clic selecciona el punto, y los atributos `selected` y `unselected` que definimos en `control_chart_figure()` lo pintan de dorado y atenúan los demás, sin que el servidor intervenga. Es una buena regla general: Lo que la figura puede hacer sola, que lo haga en el navegador, y lo que requiere datos que no tiene, que lo pida al servidor.
+
+Al hacer clic en la semana que termina el 23 de febrero de 2025, la carta la destaca y la tabla muestra sus siete días, como en la @fig-dash-carta-clic:
+
+![Carta de control de la energía específica semanal después de hacer clic en la semana del 17 al 23 de febrero de 2025, destacada en dorado. La tabla inferior muestra los siete registros diarios con que se calculó su energía específica, de 4.16 kWh/t, bajo el límite inferior de control.](images/dash-carta-clic.png){#fig-dash-carta-clic}
+
+La semana de febrero es una de las 12 alarmas de la carta: Su energía específica, de 4.16 kWh/t, quedó bajo el límite inferior de 4.25 kWh/t. La tabla muestra que no se debe a un día anómalo. Los siete días fueron completos, con al menos 91% de operación, y en todos la alimentación fresca estuvo entre 2896 y 3067 t/h, muy por encima de la media de 2735 t/h de 2024, mientras la potencia se mantuvo entre 11.63 y 13.38 MW. El molino trató más mineral con una potencia normal. Ahora bien, una energía específica baja puede significar un mineral más blando o un producto más grueso, y la tabla no permite distinguirlos: Para eso necesitaríamos el tamaño de finos de la descarga del circuito, que <strong><font color='forestgreen'>`pi_data.csv`</font></strong> no registra.
+
+Al escoger el lazo en la barra de herramientas y rodear las dos semanas más bajas de la carta, las que terminan el 31 de agosto y el 7 de septiembre de 2025, la tabla reúne sus 14 días, como en la @fig-dash-carta-seleccion:
+
+![Selección con el lazo de las semanas que terminan el 31 de agosto y el 7 de septiembre de 2025. La tabla muestra sus 14 registros diarios; los días 6 y 7 de septiembre, con menos de 90% de operación, aparecen en gris y en cursiva porque no intervinieron en el cálculo de la energía específica semanal.](images/dash-carta-seleccion.png){#fig-dash-carta-seleccion}
+
+En la semana que termina el 7 de septiembre obtuvimos 3.73 kWh/t. ¿Cuáles de las siete filas intervinieron en el cálculo? Fíjense en las dos últimas, destacadas en gris. El 6 y el 7 de septiembre el molino operó un 43% y un 18% del tiempo, respectivamente. Al exigir un mínimo de 90% por día nos quedamos con los cinco primeros días de la semana.
+
+Las energías específicas de los días excluidos fueron de 4.82 y 4.47 kWh/t. Para averiguar cuánto cambiaría el resultado al incluirlos tendríamos que volver a calcular la razón entre la potencia media y la alimentación media. Con el botón “Descargar CSV” podemos recuperar las 14 filas correspondientes a las dos semanas seleccionadas en <strong><font color='forestgreen'>`registros_diarios.csv`</font></strong>. ◼︎
+
+### Un tablero que se actualiza solo
+
+Hasta ahora, cada callback respondía a una acción de quien usa la aplicación. En una sala de control nos interesa lo contrario: Que el tablero se actualice solo a medida que llegan datos nuevos del historizador. El componente `dcc.Interval` es un reloj invisible. Cada `interval` milisegundos incrementa su propiedad `n_intervals`, y cualquier callback que la tenga como entrada se ejecuta. Su propiedad `disabled` detiene el reloj sin destruirlo.
+
+**Ejemplo 9.18 – Las últimas 24 horas del molino, como si llegaran en vivo:** No tenemos una conexión a un historizador, pero podemos simularla. Reproduciremos los registros de <strong><font color='forestgreen'>`pi_data.csv`</font></strong> desde el 26 de marzo de 2025, avanzando 15 minutos por cada segundo de reloj, y mostraremos una ventana móvil con las últimas 24 horas de potencia y alimentación fresca, junto con sus medias de la última hora. Un botón detendrá y reanudará la reproducción. Guardamos el siguiente código en <strong><font color='forestgreen'>`app_live.py`</font></strong>:
+
+```python
+"""Tablero que se actualiza solo: Reproduce las señales del molino como si llegaran en vivo."""
+
+import pandas as pd
+from dash import Dash, Input, Output, State, callback, dcc, html
+from plotly.subplots import make_subplots
+
+from sag_data import load_signals
+
+# Leemos las señales y fijamos el instante desde el que comienza la reproducción.
+signals = load_signals()
+REPLAY_START = pd.Timestamp("2025-03-26 00:00")
+WINDOW = pd.Timedelta(hours=24)
+STEP = pd.Timedelta(minutes=15)
+last_tick = int((signals.index.max() - REPLAY_START - WINDOW) // STEP)
+
+# Creamos la aplicación: Indicadores, gráfico, reloj y botón de pausa.
+app = Dash(__name__)
+app.layout = html.Div(
+    [
+        html.H2("Molino SAG en vivo (reproducción de datos históricos)"),
+        html.Div(
+            [
+                html.Button("Pausa", id="pause", n_clicks=0),
+                html.Span(id="clock", style={"fontWeight": "bold"}),
+                html.Span(id="kpis"),
+            ],
+            style={
+                "display": "flex",
+                "gap": "24px",
+                "alignItems": "center",
+            },
+        ),
+        dcc.Graph(id="live-graph"),
+        dcc.Interval(id="tick", interval=1000, max_intervals=last_tick),
+    ],
+    style={
+        "fontFamily": "Calibri, Arial, sans-serif",
+        "maxWidth": "1100px",
+        "margin": "auto",
+    },
+)
+
+
+@callback(
+    Output("tick", "disabled"),
+    Output("pause", "children"),
+    Input("pause", "n_clicks"),
+    State("tick", "disabled"),
+    prevent_initial_call=True,
+)
+def toggle_pause(n_clicks, disabled):
+    """Detiene o reanuda el reloj del tablero."""
+    return not disabled, "Pausa" if disabled else "Reanudar"
+
+
+@callback(
+    Output("live-graph", "figure"),
+    Output("clock", "children"),
+    Output("kpis", "children"),
+    Input("tick", "n_intervals"),
+)
+def refresh(n_intervals):
+    """Avanza 15 minutos por cada tic y redibuja las últimas 24 horas."""
+    now = REPLAY_START + WINDOW + STEP * (n_intervals or 0)
+    # Excluimos el extremo izquierdo e incluimos la medición de la hora actual.
+    window = signals.loc[(signals.index > now - WINDOW) & (signals.index <= now)]
+    shown = window[["sag_power_kw", "fresh_feed_tph"]].where(window["running"])
+    last_hour = shown.loc[shown.index > now - pd.Timedelta(hours=1)].dropna()
+
+    # Calculamos los indicadores de la última hora con el molino en operación.
+    if last_hour.empty:
+        kpis = "Molino detenido durante la última hora"
+    else:
+        power_kw = last_hour["sag_power_kw"].mean()
+        feed_tph = last_hour["fresh_feed_tph"].mean()
+        kpis = (
+            f"Última hora: {power_kw / 1000:.2f} MW, {feed_tph:.0f} t/h, "
+            f"{power_kw / feed_tph:.2f} kWh/t"
+        )
+
+    # Dibujamos la potencia y la alimentación de las últimas 24 horas; las
+    # detenciones quedan como NaN y cortan las curvas.
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+    )
+    fig.add_scatter(
+        x=shown.index,
+        y=shown["sag_power_kw"] / 1000,
+        mode="lines",
+        line_color="#1e88e5",
+        name="Potencia",
+        row=1,
+        col=1,
+    )
+    fig.add_scatter(
+        x=shown.index,
+        y=shown["fresh_feed_tph"],
+        mode="lines",
+        line_color="#f57c00",
+        name="Alimentación fresca",
+        row=2,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text="Potencia (MW)",
+        range=[8, 16],
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text="Alimentación (t/h)",
+        range=[1000, 3800],
+        row=2,
+        col=1,
+    )
+    fig.update_xaxes(range=[now - WINDOW, now])
+    fig.update_layout(
+        template="plotly_white",
+        font=dict(family="Calibri, Arial, sans-serif"),
+        showlegend=False,
+        height=520,
+        margin=dict(
+            l=70,
+            r=30,
+            t=30,
+            b=40,
+        ),
+    )
+    return fig, f"{now:%Y-%m-%d %H:%M}", kpis
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+```
+
+El callback `refresh()` traduce el número de tics en un instante de la reproducción, `now`, recorta la ventana de 24 horas que termina en él y calcula las medias de la última hora con el molino en operación. Con `.where(window["running"])`, los registros sin operación quedan como `NaN`, de modo que las curvas se cortan durante las detenciones en lugar de unir con una recta el último punto antes de la detención con el primero después de ella. El callback `toggle_pause()` lee el estado actual del reloj como `State` y lo invierte, junto con el rótulo del botón. Fijamos, además, el rango de los ejes verticales, por la misma razón que en el ejemplo (9.6): Si se recalcularan con cada tic, la escala saltaría cada segundo. La @fig-dash-tablero-en-vivo muestra el tablero después de 13 tics:
+
+![Tablero que se actualiza solo, a las 03:15 del 27 de marzo de 2025 en la reproducción. Cada segundo, un callback disparado por `dcc.Interval` avanza 15 minutos y redibuja las últimas 24 horas de potencia y alimentación fresca. El corte de ambas curvas entre las 19:00 y las 23:30 del 26 de marzo es una detención del molino.](images/dash-tablero-en-vivo.png){#fig-dash-tablero-en-vivo}
+
+En la ventana se ve una detención de unas cuatro horas y media en la noche del 26 de marzo, precedida por una caída de la alimentación a cerca de 2200 t/h. Al reanudar, el molino recupera su potencia en menos de una hora, y la media de la última hora, a las 03:15, es de 13.03 MW, 2879 t/h y 4.53 kWh/t. En una aplicación real, `refresh()` consultaría el historizador en lugar de recortar un archivo, y el intervalo sería del orden de un minuto, no de un segundo.
+
+Contemos los registros que intervienen en la última actualización de una hora cualquiera. Si el reloj marca las 10:00, consideramos las mediciones de las 09:15, 09:30, 09:45 y 10:00. Incluir también las 09:00 nos habría dejado cinco observaciones. Con el mismo criterio obtenemos 96 registros en 24 horas cuando no hay ausencias. El argumento `max_intervals` detiene la reproducción al agotar los datos disponibles.
+
+En cada actualización volvemos a enviar la figura completa. Para estudiar cuánto podríamos reducir el tráfico con series más largas conviene revisar la propiedad `extendData` de `dcc.Graph` y el objeto `Patch` de <strong><font color='darkmagenta'>Dash</font></strong>, que permite actualizar sólo parte de una propiedad. ◼︎
+
+### Ejecución y despliegue
+
+El servidor que inicia `app.run(debug=True)` es un **servidor de desarrollo**: Atiende una petición a la vez, recarga el código al guardarlo y muestra los errores en la página. Es perfecto mientras construimos la aplicación e inadecuado para compartirla. Llevarla a un servidor donde otras personas puedan usarla, lo que se conoce como **desplegarla**, exige algunos cambios:
+
+- **Un servidor de producción:** La aplicación de <strong><font color='darkmagenta'>Flask</font></strong> que <strong><font color='darkmagenta'>Dash</font></strong> crea por dentro está disponible en el atributo `app.server`. Basta con exponerla en el módulo, agregando la línea `server = app.server` después de crear la aplicación, para que un servidor de producción la sirva. En Linux, el habitual es <strong><font color='darkmagenta'>Gunicorn</font></strong>; en Windows, <strong><font color='darkmagenta'>Waitress</font></strong>. Ambos atienden varias peticiones a la vez.
+- **Sin modo de depuración:** Con `debug=True`, cualquier persona que use la aplicación puede ver las trazas de los errores, que revelan rutas de archivos y fragmentos de código. Un servidor de producción no ejecuta el bloque `if __name__ == "__main__":`, de modo que el modo de depuración no se activa, pero conviene no dejarlo escrito por costumbre en un archivo que se despliega.
+- **La dirección de escucha:** El servidor de desarrollo escucha en `127.0.0.1`, que sólo acepta conexiones desde el mismo computador. Para que otros equipos de la red se conecten, el servidor debe escuchar en `0.0.0.0` o en la dirección de la máquina, y esa decisión debería tomarla quien administra la red, junto con un mecanismo de autenticación si los datos no son públicos.
+
+Por ejemplo, con la línea `server = app.server` agregada al final de <strong><font color='forestgreen'>`app_control_chart.py`</font></strong>, el siguiente comando sirve la carta de control con <strong><font color='darkmagenta'>Waitress</font></strong> en el puerto 8050:
+
+```bash
+# Instalamos Waitress y servimos la aplicación de la carta de control.
+pip install waitress
+waitress-serve --listen=0.0.0.0:8050 app_control_chart:server
+```
+
+La expresión `app_control_chart:server` indica el módulo y la variable que contiene la aplicación. En Linux, el comando equivalente es `gunicorn --bind 0.0.0.0:8050 app_control_chart:server`.
+
+Un servidor de producción con varios procesos trae una consecuencia que conviene conocer desde ya. Cada proceso tiene su propia copia de las variables globales, y un mismo proceso atiende a varias personas a la vez. Por eso nuestras aplicaciones nunca modifican una variable global dentro de un callback: Si `show_weeks()` guardara la semana escogida en una variable global, una persona vería la semana que escogió otra. Todo lo que dependa de quien usa la aplicación debe viajar en las propiedades de los componentes, como hicimos con el `dcc.Store`.
+
+Para alojar la aplicación existen varias alternativas: Un servidor propio de la empresa, un servicio genérico de alojamiento de aplicaciones de Python o los servicios comerciales de la misma empresa que desarrolla <strong><font color='darkmagenta'>Dash</font></strong>. La guía [*Deploying Dash Apps*](https://dash.plotly.com/deployment) de la documentación describe las opciones y sus requisitos. En una operación minera, la elección suele estar condicionada por dónde viven los datos: Si el historizador sólo es accesible desde la red de la planta, el servidor de la aplicación también tendrá que estar allí.
+
+## Comentarios finales
+
+Volvamos al deslizador con que modificamos la ventana de la media móvil. Si cerramos el notebook y abrimos el HTML de la figura, todavía podemos consultar las medias que calculamos para los distintos anchos de ventana. ¿Dónde quedaron guardadas? Revisemos los argumentos que le entregamos a cada paso del deslizador.
+
+En la carta de control escogimos dos fechas y las entregamos a una función de Python al presionar el botón de recálculo. Utilizamos `State` para leer las fechas e `Input` para decidir cuándo recalcular los límites. De ahí que pudiésemos cambiar varias veces la selección y seguir viendo la misma carta.
+
+Fíjense en que la tabla de registros diarios y el archivo CSV dependen de la misma selección de semanas. Si tuviésemos que agregar una tercera salida, por ejemplo un gráfico de la alimentación diaria, podríamos utilizar nuevamente las fechas que guardamos en `dcc.Store`.
+
+Al comenzar el módulo nos propusimos consultar los registros que dieron origen a un punto de una carta de control. Una vez que tenemos esos registros, ¿cómo explicaríamos en un informe qué días excluimos del cálculo y por qué? En el bloque de [herramientas de diseño y comunicación visual](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/) comenzaremos por representar un procedimiento mediante [diagramas y grafos con <strong><font color='dodgerblue'>Mermaid</font></strong>](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/diagramas-y-grafos-con-mermaid/).

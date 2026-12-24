@@ -1,0 +1,3042 @@
+---
+title: "Principios de diseño visual: Percepción, color y jerarquía"
+subtitle: "Canales visuales, atributos preatentivos, Gestalt, razón datos–tinta, proporción de aspecto, espacios de color, daltonismo y jerarquía tipográfica"
+section_href: "/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+resources:
+  - datasets/pi_data.csv
+  - datasets/ciclos_de_acarreo.csv
+  - datasets/mineralogy_log.csv
+  - datasets/blocks_inventory_2d.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+¿Cuánto mineral trató el molino SAG el día del cambio de revestimientos? Si sumamos las toneladas alimentadas durante el día, la detención se va a notar de inmediato. Ahora bien, ¿qué ocurre si nos interesa averiguar a qué tasa trató mineral el molino durante las horas en que estuvo operando? Incluso antes de escoger los colores de la figura tenemos que decidir qué haremos con las horas en que el molino estuvo detenido.
+
+En esta entrada estudiaremos cómo leemos un gráfico. Revisaremos los experimentos de Cleveland y McGill, los atributos preatentivos y los principios de la Gestalt. También calcularemos la razón datos–tinta y veremos qué tiene que ver la proporción de aspecto de una figura con la pendiente que percibimos en una serie de tiempo.
+
+En el caso particular del color, emplearemos el espacio CIELAB para estudiar las bandas que aparecen al representar una variable continua con `jet`. Implementaremos con <strong><font color='darkmagenta'>Numpy</font></strong> una simulación del daltonismo y utilizaremos <strong><font color='darkmagenta'>Scikit-Image</font></strong> para calcular diferencias de color. Finalmente, aplicaremos lo estudiado al tratamiento horario y a la energía específica del molino.
+:::
+
+::: {.class-keywords}
+[Percepción gráfica]{.class-keyword}
+[Canales visuales]{.class-keyword}
+[Ley de Stevens]{.class-keyword}
+[Atributos preatentivos]{.class-keyword}
+[Gestalt]{.class-keyword}
+[Razón datos–tinta]{.class-keyword}
+[*Banking to 45°*]{.class-keyword}
+[CIELAB]{.class-keyword}
+[CIEDE2000]{.class-keyword}
+[Daltonismo]{.class-keyword}
+[Okabe e Ito]{.class-keyword}
+[Jerarquía visual]{.class-keyword}
+[Rótulos directos]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase anterior](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/diagramas-y-grafos-con-mermaid/) describimos procesos y arquitecturas con <strong><font color='dodgerblue'>Mermaid</font></strong> y, a propósito de la paleta oscura de los diagramas del blog, vimos que varias de sus convenciones no son caprichos estéticos sino decisiones de diseño: Asignar los colores por función, partir el texto a mano o evitar que una flecha atraviese el título de un subgrafo. Antes de eso recorrimos dos módulos completos de herramientas. Con <strong><font color='darkmagenta'>Matplotlib</font></strong> y <strong><font color='darkmagenta'>Seaborn</font></strong> aprendimos a construir casi cualquier figura estática y a controlar cada uno de sus artistas; con <strong><font color='darkmagenta'>Plotly</font></strong> y <strong><font color='darkmagenta'>Dash</font></strong>, a llevarlas a la interacción. Sabemos *cómo* dibujar. Esta clase trata sobre *qué* dibujar y por qué.
+
+La pregunta no es menor. Al preparar el informe mensual de una planta, la misma serie de tratamiento puede graficarse con barras o con una línea, con la grilla completa o sin ella, en un panel cuadrado o en uno alargado, con la paleta por defecto o con una elegida a propósito. Cada una de esas decisiones cambia lo que quien lee percibe primero, lo que puede comparar con precisión y lo que pasa por alto. Ninguna regla de diseño reemplaza el conocimiento del proceso, pero varias de ellas tienen respaldo experimental: Sabemos, por ejemplo, que juzgamos mejor una posición sobre una escala común que un ángulo, y que una escala de color cuya luminosidad sube y baja crea bordes que no existen en los datos.
+
+Recorreremos esos principios en cinco etapas, cada una con figuras construidas en una versión “antes” y otra “después” sobre los datos del blog:
+
+1. **La percepción gráfica:** Los canales visuales y su jerarquía según Cleveland y McGill (1984), la ley de potencias con que percibimos longitudes y áreas, los atributos preatentivos y los principios de agrupamiento de la Gestalt.
+2. **La densidad de información:** La razón datos–tinta de Tufte, que mediremos píxel a píxel, y los casos en que un elemento que no es dato ayuda a leer.
+3. **La proporción de aspecto:** Cómo el alto y el ancho de un panel deciden qué pendientes de una serie de tiempo podemos leer, con el criterio de *banking to 45°* de Cleveland.
+4. **El color:** Los espacios sRGB y CIELAB, la diferencia de color CIEDE2000, los mapas secuenciales, divergentes y cualitativos, la paleta de Okabe e Ito y una simulación del daltonismo con las matrices de Machado, Oliveira y Fernandes (2009).
+5. **La jerarquía visual:** Tamaños, pesos y posiciones del texto, títulos que afirman, rótulos directos y el énfasis de un solo elemento sobre un contexto gris.
+
+Al final reuniremos todo en el rediseño, decisión por decisión, de una figura del tratamiento y la energía específica del molino SAG. La clase siguiente, dedicada a los reportes técnicos, recogerá estos principios para estudiar los errores frecuentes que distorsionan la lectura de un gráfico, como los ejes truncados o los dobles ejes verticales; aquí sólo los mencionaremos cuando aparezcan en el camino.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+La sección de percepción gráfica se apoya en los experimentos de Cleveland y McGill (1984), en la ley de potencias de Stevens (1957), en la teoría de integración de características de Treisman y Gelade (1980), en la revisión sobre atención visual de Healey y Enns (2012) y en el tratamiento de la Gestalt de Ware (2021). La razón datos–tinta proviene de Tufte (2001), y la idea de mostrar los detalles bajo demanda, de Shneiderman (1996). El criterio de *banking to 45°* sigue a Cleveland, McGill y McGill (1988) y a Cleveland (1985), con la extensión a varias escalas de Heer y Agrawala (2006). La sección de color sigue la guía [*Choosing Colormaps in Matplotlib*](https://matplotlib.org/stable/users/explain/colors/colormaps.html), el artículo de Crameri, Shephard y Heron (2020), la crítica de las escalas arcoíris de Borland y Taylor (2007), la norma de colorimetría de la CIE (2004), la formulación de la diferencia de color CIEDE2000 de Sharma, Wu y Dalal (2005), el espacio uniforme de Luo, Cui y Li (2006), el diseño de `viridis` (Smith y van der Walt, 2015) y de `cividis` (Nuñez, Anderton y Renslow, 2018), la paleta de Okabe e Ito (2008) y el modelo de simulación del daltonismo de Machado, Oliveira y Fernandes (2009). Las conversiones de color usan el módulo [`skimage.color`](https://scikit-image.org/docs/stable/api/skimage.color.html) de <strong><font color='darkmagenta'>Scikit-Image</font></strong> (van der Walt et al., 2014), y la escala de colores de <strong><font color='darkmagenta'>Plotly</font></strong>, su guía [*Built-in Continuous Color Scales*](https://plotly.com/python/builtin-colorscales/). Para la jerarquía visual y los títulos que afirman tomamos ideas de Knaflic (2015) y de Wilke (2019). Todas las referencias están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Preparación del entorno
+
+Comencemos importando las librerías que usaremos a lo largo de la entrada. Además de <strong><font color='darkmagenta'>Numpy</font></strong>, <strong><font color='darkmagenta'>Pandas</font></strong>, <strong><font color='darkmagenta'>Matplotlib</font></strong> y <strong><font color='darkmagenta'>Plotly</font></strong>, importamos tres piezas nuevas. La clase `FigureCanvasAgg`, del módulo `matplotlib.backends.backend_agg`, es el lienzo de <strong><font color='darkmagenta'>Matplotlib</font></strong> que dibuja una figura como una imagen en memoria: La usaremos para contar los píxeles de tinta de una figura. Del módulo `skimage.color` de <strong><font color='darkmagenta'>Scikit-Image</font></strong>, una librería de procesamiento de imágenes, importamos las funciones `rgb2lab()` y `lab2rgb()`, que convierten colores entre los espacios sRGB y CIELAB, y `deltaE_ciede2000()`, que mide la diferencia perceptual entre dos colores. Del módulo `itertools` de la librería estándar usaremos la función `combinations()`, que recorre todos los pares de una lista:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+from itertools import combinations
+
+import numpy as np
+import pandas as pd
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+import plotly.express as px
+import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.subplots import make_subplots
+from IPython.display import HTML
+from skimage.color import rgb2lab, lab2rgb, deltaE_ciede2000
+```
+
+Fijamos la configuración visual de las figuras de <strong><font color='darkmagenta'>Matplotlib</font></strong>, igual que en las clases del bloque:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+plt.style.use("bmh")
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+Para <strong><font color='darkmagenta'>Plotly</font></strong> copiamos la configuración de las clases del módulo anterior. Primero, la tipografía y los colores que asignaremos según su función:
+
+```{python}
+# Definimos la tipografía y los colores que usaremos en las figuras.
+PLOTLY_FONT = "Calibri, Arial, sans-serif"
+COLOR_BLUE = "#1e88e5"
+COLOR_ORANGE = "#f57c00"
+COLOR_GREY = "#78909c"
+COLOR_RED = "#c62828"
+COLOR_GOLD = "#f9a825"
+COLOR_TEAL = "#00897b"
+```
+
+Luego, la plantilla `"nerdyminer"`, combinada con `"plotly_white"`:
+
+```{python}
+# Construimos una plantilla con nuestra tipografía y jerarquía de tamaños.
+pio.templates["nerdyminer"] = go.layout.Template(
+    layout=dict(
+        font=dict(
+            family=PLOTLY_FONT,
+            size=14,
+        ),
+        title=dict(
+            font=dict(
+                size=20,
+                weight="bold",
+            ),
+        ),
+        xaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        yaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        hoverlabel=dict(
+            font=dict(family=PLOTLY_FONT),
+        ),
+    )
+)
+
+# Combinamos la plantilla blanca de Plotly con la nuestra, por defecto.
+pio.templates.default = "plotly_white+nerdyminer"
+```
+
+A continuación, la función `show_plotly()`, que inserta cada figura en la página sin interferir con el <strong><font color='dodgerblue'>MathJax</font></strong> del sitio:
+
+```{python}
+# Registramos si plotly.js ya fue cargado en la página.
+_plotly_js_loaded = False
+
+
+def show_plotly(fig, config=None, *, min_width=540):
+    """
+    Inserta una figura de Plotly sin reemplazar el MathJax de Quarto.
+
+    Parámetros:
+    -----------
+    fig : Figura de Plotly que se desea mostrar.
+    config : Diccionario opcional con opciones de configuración adicionales.
+    min_width : Ancho mínimo, en píxeles, para leer los rótulos de la figura.
+    Retorna:
+    --------
+    Objeto HTML que el entorno de ejecución inserta en la página.
+    """
+    global _plotly_js_loaded
+
+    # Reservamos una franja para las herramientas y otra para el título.
+    # Trabajamos sobre una copia para conservar la figura del ejemplo.
+    fig = go.Figure(fig)
+    layout = fig.layout
+    margin = layout.margin
+    legend_above = layout.legend.orientation == "h" and (layout.legend.y or 0) >= 1
+    header = 108 if legend_above or layout.annotations else 78
+    top = max(margin.t or 0, header if layout.title.text else 45)
+    bottom = max(margin.b or 0, 78)
+    fig.update_layout(
+        title=dict(
+            x=0.04,
+            xanchor="left",
+            y=1,
+            yref="container",
+            yanchor="top",
+            pad=dict(t=30),
+        ),
+        margin=dict(
+            t=top,
+            b=bottom,
+            r=max(margin.r or 0, 48),
+        ),
+        height=(layout.height or 450) + max(0, top - (margin.t or 45)) + 30,
+    )
+
+    # Combinamos la configuración común con la que recibe la función.
+    full_config = {
+        "responsive": True,
+        "displaylogo": False,
+        **(config or {}),
+    }
+
+    # Convertimos la figura en un fragmento de HTML y cargamos plotly.js
+    # sólo la primera vez.
+    html = fig.to_html(
+        full_html=False,
+        include_plotlyjs=False if _plotly_js_loaded else "cdn",
+        include_mathjax=False,
+        config=full_config,
+    )
+    _plotly_js_loaded = True
+    # En una pantalla angosta podemos recorrer la figura sin comprimir los ejes.
+    return HTML(
+        '<div style="max-width:100%;overflow-x:auto">'
+        f'<div style="min-width:{min_width}px">{html}</div></div>'
+    )
+```
+
+Finalmente, copiamos de la clase de [gráficos de distribución con <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-distribucion-con-plotly/) la función que alinea los títulos de los paneles de `make_subplots()` con el borde izquierdo de cada panel, en 18 píxeles y en negrita. Como en esta entrada sólo usaremos paneles cartesianos, conservamos únicamente esa parte:
+
+```{python}
+def style_panel_titles(fig):
+    """
+    Alinea los títulos de los paneles de make_subplots() con el borde izquierdo
+    de cada panel, con 18 píxeles y en negrita.
+
+    Parámetros:
+    -----------
+    fig : Figura construida con make_subplots() y subplot_titles.
+
+    Retorna:
+    --------
+    La misma figura, con sus títulos de panel actualizados.
+    """
+    # Reunimos los dominios horizontales de los paneles cartesianos.
+    domains = [
+        tuple(axis_i.domain)
+        for axis_i in fig.select_xaxes()
+        if axis_i.domain is not None
+    ]
+
+    # Anclamos cada título en el borde izquierdo del panel que tiene debajo,
+    # ignorando las anotaciones ubicadas en coordenadas de los datos.
+    for annotation_i in fig.layout.annotations:
+        if annotation_i.xref != "paper":
+            continue
+        for x0_j, x1_j in domains:
+            if abs((x0_j + x1_j) / 2 - annotation_i.x) < 1e-6:
+                annotation_i.update(
+                    x=x0_j,
+                    xanchor="left",
+                    font=dict(
+                        size=18,
+                        weight="bold",
+                    ),
+                )
+                break
+    return fig
+```
+
+### Los datos que usaremos
+
+Usaremos cuatro conjuntos de datos del blog, todos disponibles para descarga. Tres de ellos describen eslabones distintos de la cadena que lleva el mineral desde la mina hasta la planta, representada en la @fig-mina-planta-diseno; el cuarto describe el yacimiento mismo. Conviene advertir que no provienen de una misma operación: Cada uno ilustra un eslabón genérico de la cadena.
+
+```{mermaid}
+%%| label: fig-mina-planta-diseno
+%%| fig-cap: "Cadena simplificada desde la mina hasta el molino SAG. El mineral (ocre) se extrae de fases y acopios con palas y se transporta en camiones (gris) al chancador primario, mientras el estéril (verde azulado) va al botadero. El registro <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong> describe el tramo de las palas al chancado, <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong> el de los camiones y sus destinos, y <strong><font color='forestgreen'>`pi_data.csv`</font></strong> el del molino (rojo)."
+flowchart TB
+    FA[("Fases y<br/>acopios")] -->|"Carguío"| PA["Palas<br/>pala_ext"]
+    PA --> CA["Camiones<br/>T01 a T08"]
+    CA -->|"Mineral"| CH["Chancador<br/>primario"]
+    CA -->|"Estéril"| BO[("Botadero<br/>sur")]
+    CH --> AC[("Acopio de<br/>mineral grueso")]
+    AC -->|"fresh_feed_tph"| SAG("Molino SAG<br/>sag_power_kw<br/>sag_speed_rpm")
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class FA,AC ore
+    class PA,CA,CH equipment
+    class BO waste
+    class SAG mill
+```
+
+El primero es el archivo <strong><font color='forestgreen'>`pi_data.csv`</font></strong>, con datos simulados que emulan la descarga de un historizador tipo PI para un molino SAG, con un registro cada 15 minutos entre agosto de 2023 y octubre de 2025. Usaremos la potencia del molino (`sag_power_kw`), su velocidad (`sag_speed_rpm`), el tratamiento de mineral fresco (`fresh_feed_tph`) y la edad de los revestimientos (`liner_age_min`), que, pese a su nombre, está medida en horas. Los **revestimientos** son las placas de acero que protegen el interior del molino y que, con sus levantadores, elevan la carga para que caiga y fracture el mineral; se desgastan con el uso y se reemplazan cada algunos meses en una detención programada. La @fig-circuito-sag-diseno muestra dónde se mide cada variable:
+
+```{mermaid}
+%%| label: fig-circuito-sag-diseno
+%%| fig-cap: "Esquema simplificado de la alimentación del molino SAG con las variables de <strong><font color='forestgreen'>`pi_data.csv`</font></strong>. La correa transporta el mineral fresco (ocre) y al chute ingresa también el agua de proceso (azul). En el molino (rojo) medimos la potencia, la velocidad y la edad de los revestimientos. Los demás equipos se representan en gris."
+flowchart TB
+    ST[("Acopio de<br/>mineral grueso")] --> CF["Alimentadores<br/>y correa"]
+    CF -->|"Mineral<br/>fresh_feed_tph"| CH["Chute de<br/>alimentación"]
+    AG[("Agua de<br/>proceso")] --> CH
+    CH --> SAG("Molino SAG<br/>sag_power_kw<br/>sag_speed_rpm<br/>liner_age_min")
+    SAG --> HD["Harnero de<br/>descarga"]
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ST,CF ore
+    class AG water
+    class CH,HD equipment
+    class SAG mill
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pi_data.csv" download="pi_data.csv">Descargar pi_data.csv</a>
+</div>
+
+Lo leemos usando la columna de tiempo como índice:
+
+```{python}
+# Leemos los datos del historizador, usando la columna de tiempo como índice.
+sag = pd.read_csv(
+    "datasets/pi_data.csv",
+    usecols=[
+        "timestamp",
+        "sag_power_kw",
+        "sag_speed_rpm",
+        "fresh_feed_tph",
+        "liner_age_min",
+    ],
+    parse_dates=["timestamp"],
+    index_col="timestamp",
+)
+
+sag.head()
+```
+
+Cuando el molino está detenido, el historizador registra valores “de piso” que no representan la operación, con la velocidad en 0 rpm. Igual que en las clases anteriores, definimos una máscara Booleana que identifica los registros en que el molino efectivamente gira:
+
+```{python}
+# Identificamos los registros en que el molino está operando.
+is_running = sag["sag_speed_rpm"].gt(1)
+
+print(f"Registros con el molino operando: {is_running.mean():.1%}")
+```
+
+El segundo es el archivo <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, con 1313 ciclos de acarreo de ocho camiones, de `T01` a `T08`, durante tres días de septiembre. Un **ciclo de acarreo** es el recorrido completo de un camión entre dos cargas consecutivas, y el sistema de gestión de flota (FMS, del inglés *fleet management system*) registra el instante en que comienza cada una de sus fases, como muestra la @fig-ciclo-de-acarreo-diseno. Los datos son sintéticos y emulan los registros de un FMS:
+
+```{mermaid}
+%%| label: fig-ciclo-de-acarreo-diseno
+%%| fig-cap: "Fases de un ciclo de acarreo y los instantes con que el FMS las delimita. El ciclo comienza con el viaje vacío hacia la pala, sigue con la espera y el carguío y con el viaje cargado hasta el destino, y termina con la descarga en el chancador primario (mineral, en ocre) o en el botadero (estéril, en verde azulado)."
+flowchart TB
+    A(["Inicio del ciclo<br/>t_empty_start"]) -->|"Viaje vacío"| B["Llegada a la pala<br/>t_load_start"]
+    B -->|"Espera y<br/>carguío"| C["Camión cargado<br/>t_full_start"]
+    C -->|"Viaje cargado"| D{"Llegada al destino<br/>t_dump_start"}
+    D -->|"Mineral"| E[("Chancador<br/>primario")]
+    D -->|"Estéril"| F[("Botadero<br/>sur")]
+    E -->|"Descarga"| G(["Fin del ciclo<br/>t_cycle_end"])
+    F -->|"Descarga"| G
+    classDef event fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef boundary fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class A,G boundary
+    class B,C,D event
+    class E ore
+    class F waste
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+</div>
+
+Además de los cinco instantes, cada ciclo informa el camión (`machine`), el destino (`sink`), la cota del punto de carguío (`source_z`, en metros), la distancia del viaje cargado (`leg_length_m`) y la carga útil (`payload_t`, en toneladas). Leemos el archivo y calculamos tres magnitudes que usaremos en varios ejemplos: La duración del ciclo completo, la duración de la espera y el carguío, ambas en minutos, y el turno en que el camión terminó de cargarse, considerando un turno de día entre las 08:00 y las 20:00:
+
+```{python}
+# Definimos las columnas de tiempo del registro de ciclos.
+cycle_time_columns = [
+    "t_empty_start",
+    "t_load_start",
+    "t_full_start",
+    "t_dump_start",
+    "t_cycle_end",
+]
+
+# Leemos los ciclos y calculamos sus duraciones y su turno.
+haul = (
+    pd.read_csv(
+        "datasets/ciclos_de_acarreo.csv",
+        parse_dates=cycle_time_columns,
+    )
+    .assign(
+        cycle_min=lambda df: (
+            (df["t_cycle_end"] - df["t_empty_start"])
+            .dt.total_seconds()
+            .div(60)
+        ),
+        load_min=lambda df: (
+            (df["t_full_start"] - df["t_load_start"])
+            .dt.total_seconds()
+            .div(60)
+        ),
+        shift=lambda df: np.where(
+            df["t_full_start"].dt.hour.between(8, 19),
+            "Día",
+            "Noche",
+        ),
+    )
+)
+
+haul[["leg_length_m", "payload_t", "cycle_min", "load_min"]].describe().round(1)
+```
+
+El tercero es el archivo <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, que reúne 14537 registros de mineral enviado desde cuatro minas a chancado primario entre enero de 2017 y agosto de 2021. Cada registro informa su fecha (`fecha`), la mina de origen (`mine`), la fase o el acopio desde donde se extrajo (`pushback`), la pala que lo cargó (`pala_ext`) y su tonelaje en miles de toneladas (`kth`):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+</div>
+
+Leemos sólo las columnas que necesitamos y descartamos la Mina C, que sólo tiene tres registros sin tonelaje:
+
+```{python}
+# Leemos el registro de mineral enviado a chancado, conservando sólo las columnas útiles.
+mineralogy = (
+    pd.read_csv(
+        "datasets/mineralogy_log.csv",
+        usecols=["fecha", "mine", "pushback", "pala_ext", "kth"],
+        parse_dates=["fecha"],
+    )
+    .query("mine != 'Mina C'")
+    .rename(
+        columns={
+            "fecha": "date",
+            "pala_ext": "shovel",
+            "kth": "tonnage_kt",
+        }
+    )
+)
+
+mineralogy.groupby("mine")["shovel"].nunique()
+```
+
+Notemos que la Mina A opera con 97 palas distintas, mientras que las minas B y D aparecen, cada una, con un único código de pala (`Pala 099` y `Pala 100`). Lo más probable es que esos códigos agrupen toda la producción de cada mina y no correspondan a una pala física, de modo que los trataremos como lo que son: El aporte de una mina completa.
+
+El cuarto es el archivo <strong><font color='forestgreen'>`blocks_inventory_2d.csv`</font></strong>, un inventario bidimensional de leyes de cobre que ya usamos en la clase de [estilos de <strong><font color='darkmagenta'>Matplotlib</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/): Una sección vertical de un modelo de bloques con 62 niveles y 74 bloques por nivel, en la que cada celda es la ley de cobre de un bloque, en porcentaje. Un **modelo de bloques** divide el yacimiento en paralelepípedos regulares y asigna a cada uno las propiedades estimadas de la roca que contiene. La @fig-modelo-de-bloques-diseno resume cómo se construye:
+
+```{mermaid}
+%%| label: fig-modelo-de-bloques-diseno
+%%| fig-cap: "Construcción de la sección de <strong><font color='forestgreen'>`blocks_inventory_2d.csv`</font></strong>. Las leyes medidas en los testigos de los sondajes (ocre) se usan para estimar la ley de cada bloque de una grilla regular (gris). Un corte vertical de esa grilla produce la sección del archivo (azul), con 62 niveles y 74 bloques por nivel."
+flowchart TB
+    S["Testigos de<br/>sondajes con<br/>leyes medidas"] --> E["Estimación de la<br/>ley en cada bloque"]
+    G["Grilla regular<br/>de bloques"] --> E
+    E --> M["Modelo de<br/>bloques 3D"]
+    M -->|"Corte vertical"| B[("blocks_inventory_2d.csv")]
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    class S ore
+    class G,E,M step
+    class B data
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/blocks_inventory_2d.csv" download="blocks_inventory_2d.csv">Descargar blocks_inventory_2d.csv</a>
+</div>
+
+El archivo viene separado por punto y coma, con los niveles en las filas y los bloques en las columnas. Lo leemos como un arreglo de <strong><font color='darkmagenta'>Numpy</font></strong> y revisamos cómo se reparten sus leyes:
+
+```{python}
+# Leemos la sección del modelo de bloques y la convertimos en un arreglo.
+block_grades = (
+    pd.read_csv(
+        "datasets/blocks_inventory_2d.csv",
+        sep=";",
+        index_col=0,
+    )
+    .to_numpy()
+)
+
+# Contamos los bloques en algunos intervalos de ley.
+grade_counts = (
+    pd.Series(block_grades.ravel())
+    .pipe(pd.cut, bins=[0, 0.2, 0.5, 1.0, 1.5, 3.0])
+    .value_counts(sort=False)
+)
+
+print(f"Dimensiones de la sección: {block_grades.shape}")
+print(grade_counts)
+```
+
+La sección es claramente bimodal: Unos 3300 bloques tienen leyes bajo 0.2%, es decir, son estéril o mineral de muy baja ley, y el resto se reparte entre 0.5% y 3%, con casi nada entre ambos grupos. Volveremos sobre esta forma cuando elijamos una escala de color. Con los cuatro conjuntos cargados, podemos comenzar.
+
+## Percepción gráfica
+
+Una figura es un código. Quien la construye traduce números a propiedades visuales, como posiciones, longitudes o colores, y quien la lee debe hacer el camino inverso: Mirar esas propiedades y reconstruir los números. Cada propiedad visual que usamos para representar una variable se llama **canal visual** (o canal de codificación). En un gráfico de barras, el canal es la longitud de cada barra; en una torta, el ángulo de cada sector; en un mapa de calor, el color de cada celda. Las marcas sobre las que actúan esos canales (puntos, barras, líneas o áreas) son las **marcas gráficas**.
+
+La traducción inversa no es igual de precisa para todos los canales. Esta sección reúne lo que sabemos sobre esa precisión y sobre los mecanismos de la visión que deciden qué vemos primero y cómo agrupamos lo que vemos.
+
+### Canales visuales y la jerarquía de Cleveland y McGill
+
+Cleveland y McGill (1984) pidieron a un grupo de personas que estimaran qué porcentaje representaba una magnitud de otra, cuando ambas se mostraban con distintos canales: Posiciones sobre una escala común, longitudes, ángulos, áreas o tonos de gris. Midieron el error de cada estimación y, combinándolo con resultados previos de la psicofísica, propusieron un orden de los canales según la precisión con que los decodificamos. La @tbl-canales-cleveland-mcgill lo resume, del canal más preciso al menos preciso:
+
+| Orden | Canal | Ejemplo minero |
+|---|---|---|
+| 1 | Posición sobre una escala común | Tratamiento diario como puntos sobre un mismo eje |
+| 2 | Posición sobre escalas no alineadas | El mismo tratamiento en paneles distintos con ejes iguales |
+| 3 | Longitud, dirección y ángulo | Barras de tonelaje, pendiente de una tendencia, sectores de una torta |
+| 4 | Área | Burbujas cuyo tamaño representa el tonelaje de una pala |
+| 5 | Volumen y curvatura | Cubos de una barra tridimensional |
+| 6 | Sombreado y saturación de color | Ley de cobre como intensidad de color en un mapa de calor |
+
+: Canales visuales ordenados según la precisión con que se decodifican, siguiendo a Cleveland y McGill (1984). {#tbl-canales-cleveland-mcgill}
+
+Esta jerarquía no prohíbe los canales de abajo, pero sí sugiere una regla de asignación: **La comparación más importante de una figura debe ir en el canal más preciso disponible**. Por eso, en la clase de [gráficos de comparación con <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-comparacion-con-plotly/), las barras y los gráficos de puntos fueron el punto de partida de casi cualquier comparación entre pocos ítems, y el color de un mapa de calor quedó reservado para cuando las posiciones ya estaban ocupadas por otras dos variables.
+
+**Ejemplo 2.1 – Un mismo tonelaje en cuatro canales:** Consideremos el mineral que cinco palas de la Mina A enviaron a chancado durante 2020. Si el informe anual debe ordenar las palas según su aporte, ¿qué canal visual nos conviene? Primero seleccionamos las cinco palas de la Mina A con mayor tonelaje en ese año, y las ordenamos según su código, no según su tonelaje, para que la figura no nos regale el orden:
+
+```{python}
+# Seleccionamos las cinco palas de la Mina A con mayor tonelaje en 2020.
+shovel_tonnage_kt = (
+    mineralogy
+    .query("mine == 'Mina A' and date.dt.year == 2020")
+    .groupby("shovel")["tonnage_kt"]
+    .sum()
+    .nlargest(5)
+    .sort_index()
+)
+
+# Calculamos la participación de cada pala en el total de las cinco.
+shovel_share_pct = shovel_tonnage_kt.div(shovel_tonnage_kt.sum()).mul(100)
+
+# Preparamos rótulos breves y un gris para cada pala, más oscuro cuanto mayor su aporte.
+shovel_labels = shovel_tonnage_kt.index.str.replace("Pala ", "P")
+gray_shades = plt.get_cmap("Greys")(
+    0.15 + 0.8 * shovel_share_pct / shovel_share_pct.max()
+)
+
+shovel_share_pct.round(1)
+```
+
+Ahora dibujamos los mismos cinco números con cuatro canales distintos: La posición de un punto sobre una escala común, el ángulo de un sector, el área de un círculo y la luminosidad de un cuadrado. Sólo el primer panel tiene un eje con valores, porque los otros tres canales no suelen acompañarse de uno:
+
+```{python}
+#| label: fig-cuatro-canales
+#| fig-cap: "Tonelaje enviado a chancado en 2020 por las cinco palas de la Mina A con mayor aporte, codificado con cuatro canales visuales: (a) posición sobre una escala común, (b) ángulo, (c) área y (d) luminosidad. Las palas aparecen en el mismo orden en los cuatro paneles. Ordenarlas según su aporte es inmediato en el primer panel y casi imposible en el último."
+# Creamos una grilla de 2 x 2 paneles.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=2,
+    figsize=(9, 6.4),
+    layout="constrained",
+)
+
+# Panel (a): Posición sobre una escala común.
+axes[0, 0].scatter(
+    shovel_share_pct,
+    shovel_labels,
+    color="#0072B2",
+    s=60,
+    zorder=3,
+)
+axes[0, 0].set_xlim(0, 32)
+axes[0, 0].invert_yaxis()
+axes[0, 0].set_xlabel("Participación (%)")
+axes[0, 0].set_title("(a) Posición", loc="left", fontweight="bold")
+
+# Panel (b): Ángulo de los sectores de una torta.
+axes[0, 1].pie(
+    shovel_share_pct,
+    labels=shovel_labels,
+    colors=["#0072B2"] * 5,
+    startangle=90,
+    counterclock=False,
+    wedgeprops=dict(edgecolor="white", linewidth=2),
+)
+axes[0, 1].set_title("(b) Ángulo", loc="left", fontweight="bold")
+
+# Panel (c): Área de círculos cuyo área es proporcional a la participación.
+axes[1, 0].scatter(
+    range(5),
+    [0] * 5,
+    s=shovel_share_pct * 60,
+    color="#0072B2",
+)
+axes[1, 0].set_xticks(range(5), shovel_labels)
+axes[1, 0].set_xlim(-0.7, 4.7)
+axes[1, 0].set_yticks([])
+axes[1, 0].grid(False)
+axes[1, 0].set_title("(c) Área", loc="left", fontweight="bold")
+
+# Panel (d): Luminosidad de cuadrados en escala de grises.
+axes[1, 1].scatter(
+    range(5),
+    [0] * 5,
+    s=1500,
+    marker="s",
+    color=gray_shades,
+)
+axes[1, 1].set_xticks(range(5), shovel_labels)
+axes[1, 1].set_xlim(-0.7, 4.7)
+axes[1, 1].set_yticks([])
+axes[1, 1].grid(False)
+axes[1, 1].set_title("(d) Luminosidad", loc="left", fontweight="bold")
+
+plt.show()
+```
+
+Hagamos el ejercicio honestamente: Ordenemos las cinco palas en cada panel antes de leer los valores. En el panel (a) el orden es inmediato y además podemos estimar cuánto aporta cada pala. En la torta del panel (b) distinguimos el sector mayor, el de la pala `P008`, pero los otros cuatro se parecen demasiado. Los valores reales son 28.6% para `P008`, 21.7% para `P005`, 17.9% para `P032`, 16.6% para `P003` y 15.3% para `P023`, de modo que tres de los sectores difieren en apenas un punto porcentual, es decir, en unos 4° de un arco de 360°. En los círculos del panel (c) y en los grises del panel (d) la tarea es todavía más difícil, aun cuando los cuatro paneles contienen exactamente los mismos números. ◼︎
+
+::: {.callout-note}
+## ¿Y las tortas, entonces?
+
+La jerarquía no condena a las tortas, sino a usarlas para comparar partes parecidas entre sí. Una torta responde bien una pregunta muy acotada: Qué fracción del total representa una parte, sobre todo si esa fracción es cercana a un cuarto, a la mitad o a tres cuartos, ángulos que reconocemos con facilidad. Para ordenar o comparar partes, la posición sobre una escala común es casi siempre mejor.
+:::
+
+La jerarquía tiene una explicación psicofísica. Stevens (1957) mostró que la magnitud percibida $\psi$ de un estímulo crece como una potencia de su magnitud física $\phi$:
+
+::: {.eq-scroll}
+$$
+\psi = k\,\phi^{\beta}
+\tag{2.1}
+$$
+:::
+
+donde $k$ es una constante de escala y $\beta$ es un exponente propio de cada tipo de estímulo. Para la longitud de una línea, $\beta$ es cercano a $1$: Una barra del doble de largo se percibe aproximadamente del doble. Para el área, en cambio, Stevens reportó exponentes del orden de $0.7$, y para el volumen, del orden de $0.6$. Un exponente menor que $1$ significa que **subestimamos las razones**: Si un círculo tiene el doble de área que otro, lo percibimos sólo $2^{0.7} \approx 1.6$ veces mayor.
+
+**Ejemplo 2.2 – Las áreas se perciben menores de lo que son:** Comparemos el tonelaje que cada mina envió a chancado durante 2020, primero con círculos de área proporcional al tonelaje y después con barras. Calculamos el tonelaje de cada mina, su razón respecto de la Mina A y la razón que percibiríamos si el exponente de la ecuación (2.1) fuese $\beta = 0.7$:
+
+```{python}
+# Calculamos el tonelaje de cada mina en 2020, en millones de toneladas.
+mine_tonnage_mt = (
+    mineralogy
+    .query("date.dt.year == 2020")
+    .groupby("mine")["tonnage_kt"]
+    .sum()
+    .div(1000)
+)
+
+# Comparamos la razón real con la que percibiríamos en un área.
+stevens_beta_area = 0.7
+mine_ratios = pd.DataFrame(
+    {
+        "tonnage_mt": mine_tonnage_mt,
+        "true_ratio": mine_tonnage_mt["Mina A"] / mine_tonnage_mt,
+        "perceived_area_ratio": (
+            (mine_tonnage_mt["Mina A"] / mine_tonnage_mt) ** stevens_beta_area
+        ),
+    }
+)
+
+mine_ratios.round(2)
+```
+
+La Mina A envió 7.9 veces más mineral que la Mina B, pero, dibujadas como círculos de área proporcional, esa razón se percibiría como de 4.3 veces. Veámoslo:
+
+```{python}
+#| label: fig-areas-versus-barras
+#| fig-cap: "Tonelaje enviado a chancado en 2020 por cada mina, representado (a) con círculos de área proporcional al tonelaje y (b) con barras. Los círculos son correctos, pero la diferencia entre la Mina A y las otras dos parece mucho menor que en las barras, porque percibimos las áreas con un exponente menor que 1."
+# Creamos dos paneles lado a lado.
+fig, axes = plt.subplots(
+    ncols=2,
+    figsize=(9, 3.6),
+    layout="constrained",
+)
+
+# Panel (a): Círculos con área proporcional al tonelaje.
+axes[0].scatter(
+    range(3),
+    [0] * 3,
+    s=mine_ratios["tonnage_mt"] * 80,
+    color="#0072B2",
+)
+axes[0].set_xticks(range(3), mine_ratios.index)
+axes[0].set_xlim(-0.8, 2.8)
+axes[0].set_ylim(-1, 1)
+axes[0].set_yticks([])
+axes[0].set_title("(a) Área", loc="left", fontweight="bold")
+
+# Panel (b): Barras con origen en cero.
+axes[1].bar(
+    mine_ratios.index,
+    mine_ratios["tonnage_mt"],
+    color="#0072B2",
+    width=0.6,
+)
+axes[1].set_ylabel("Tonelaje (Mt)")
+axes[1].set_title("(b) Longitud", loc="left", fontweight="bold")
+
+plt.show()
+```
+
+Notemos que el panel (a) no tiene ningún error de construcción: El área de cada círculo es exactamente proporcional al tonelaje. El problema está en quien lee, que subestima la razón. En el panel (b), en cambio, la Mina A domina la figura como domina la producción. Si además hubiésemos escalado el radio, y no el área, la distorsión sería otra, y mucho más grave: La estudiaremos entre los errores frecuentes de la [próxima clase](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/reportes-tecnicos-y-errores-frecuentes/). ◼︎
+
+::: {.callout-warning}
+## Los exponentes son promedios
+
+Los exponentes de Stevens describen el promedio de muchas personas en condiciones de laboratorio, y varían con el procedimiento experimental y con la forma de las marcas. No conviene “corregir” los círculos elevando el tonelaje a un exponente para compensar la percepción: Quien lee no sabe que la figura está corregida, y quien sí sabe medirá mal. Si la comparación es importante, la solución es cambiar de canal.
+:::
+
+### Atributos preatentivos
+
+Antes de que leamos conscientemente una figura, nuestro sistema visual ya la ha procesado en paralelo durante unos 200 a 250 milisegundos. En ese tiempo detecta ciertas propiedades simples sin necesidad de buscarlas, como un punto de otro color entre muchos grises o una línea inclinada entre muchas verticales. Esas propiedades se llaman **atributos preatentivos** (Healey y Enns, 2012). Entre los más robustos están el color (tono y luminosidad), el tamaño, la orientación, la forma, el movimiento y la posición espacial.
+
+La teoría de integración de características de Treisman y Gelade (1980) explica una consecuencia muy práctica. Si el elemento que buscamos difiere de los demás en un solo atributo, por ejemplo es el único naranjo, lo encontramos en un tiempo casi independiente del número de elementos: Salta a la vista. Pero si sólo lo distingue una **conjunción** de atributos, por ejemplo es el único naranjo *y* triangular entre elementos naranjos circulares y azules triangulares, debemos revisar los elementos uno a uno, y el tiempo de búsqueda crece con su número. Además, no todos los atributos son igual de fuertes: En una nube densa de puntos, el color se detecta mucho mejor que la forma.
+
+**Ejemplo 2.3 – Encontrar los ciclos con espera larga en la pala:** En un ciclo de acarreo, la fase entre la llegada a la pala y la salida cargado incluye la espera en cola y el carguío propiamente tal. Una espera larga es una señal de que la pala no da abasto o de que llegaron demasiados camiones a la vez. Supongamos que el despachador quiere ver, en un gráfico de la duración del ciclo versus la distancia del viaje cargado, cuáles ciclos tuvieron más de 12 minutos de espera y carguío. Identificamos esos ciclos y, para la tercera versión de la figura, también los que descargaron en el chancador:
+
+```{python}
+# Identificamos los ciclos con espera y carguío de más de 12 minutos.
+long_wait_threshold_min = 12
+is_long_wait = haul["load_min"].gt(long_wait_threshold_min)
+is_crusher = haul["sink"].eq("Chancador primario")
+
+# Expresamos la distancia del viaje cargado en kilómetros.
+distance_km = haul["leg_length_m"].div(1000)
+
+print(f"Ciclos con espera larga: {is_long_wait.sum()} de {len(haul)}")
+print(f"Ciclos con espera larga al chancador: {(is_long_wait & is_crusher).sum()}")
+```
+
+Construimos ahora tres versiones de la misma nube de puntos. En la primera, los ciclos con espera larga se distinguen sólo por su forma; en la segunda, sólo por su color. En la tercera, el color identifica el destino y la forma identifica la espera larga, de modo que los ciclos con espera larga que descargaron en el chancador quedan definidos por una conjunción de los dos atributos:
+
+```{python}
+#| label: fig-atributos-preatentivos
+#| fig-cap: "Duración de los 1313 ciclos de acarreo versus la distancia del viaje cargado. Los ciclos con más de 12 minutos de espera y carguío se distinguen (a) sólo por su forma, (b) sólo por su color y (c) por la conjunción de forma triangular y color naranjo, en un panel donde el color identifica además el destino. Los objetivos saltan a la vista en el panel (b), mientras que en los paneles (a) y (c) hay que buscarlos."
+# Creamos tres paneles que comparten ambos ejes.
+fig, axes = plt.subplots(
+    ncols=3,
+    figsize=(9, 3.6),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+
+# Panel (a): Los objetivos se distinguen sólo por su forma.
+axes[0].scatter(
+    distance_km[~is_long_wait],
+    haul.loc[~is_long_wait, "cycle_min"],
+    s=10,
+    color="0.45",
+)
+axes[0].scatter(
+    distance_km[is_long_wait],
+    haul.loc[is_long_wait, "cycle_min"],
+    s=18,
+    marker="^",
+    color="0.45",
+)
+axes[0].set_title("(a) Forma", loc="left", fontweight="bold")
+
+# Panel (b): Los objetivos se distinguen sólo por su color.
+axes[1].scatter(
+    distance_km[~is_long_wait],
+    haul.loc[~is_long_wait, "cycle_min"],
+    s=10,
+    color="0.75",
+)
+axes[1].scatter(
+    distance_km[is_long_wait],
+    haul.loc[is_long_wait, "cycle_min"],
+    s=18,
+    color="#D55E00",
+)
+axes[1].set_title("(b) Color", loc="left", fontweight="bold")
+
+# Panel (c): El color indica el destino y la forma, la espera larga.
+for sink_mask_i, color_i in [(is_crusher, "#D55E00"), (~is_crusher, "#0072B2")]:
+    for wait_mask_j, marker_j in [(~is_long_wait, "o"), (is_long_wait, "^")]:
+        mask_ij = sink_mask_i & wait_mask_j
+        axes[2].scatter(
+            distance_km[mask_ij],
+            haul.loc[mask_ij, "cycle_min"],
+            s=10 if marker_j == "o" else 18,
+            marker=marker_j,
+            color=color_i,
+        )
+axes[2].set_title("(c) Conjunción", loc="left", fontweight="bold")
+
+fig.supxlabel("Distancia del viaje cargado (km)")
+axes[0].set_ylabel("Duración del ciclo (min)")
+
+plt.show()
+```
+
+Los 100 ciclos con espera larga son los mismos en los tres paneles. En el panel (b), el color naranjo sobre un fondo gris los hace visibles de inmediato: Se reparten a lo largo de todas las distancias y se ubican, como era de esperar, en la parte alta de cada franja de distancia, porque la espera alarga el ciclo completo. En el panel (a), los triángulos grises se confunden con los círculos grises, sobre todo donde la nube es densa, y en el panel (c) los 64 triángulos naranjos que descargaron en el chancador sólo se encuentran recorriendo la figura con la vista. La lección para el diseño es directa: **Si queremos que algo salte a la vista, hay que distinguirlo con un único atributo fuerte, de preferencia el color, y dejar el resto en un tono neutro**. ◼︎
+
+::: {.callout-tip}
+## Un atributo preatentivo por mensaje
+
+Los atributos preatentivos funcionan porque son escasos en la figura. Si destacamos en naranjo los ciclos con espera larga, en rojo los que superan la duración planificada y en negrita los del turno de noche, ninguno salta a la vista. Por eso conviene reservar el color fuerte para la única observación que la figura debe comunicar y dejar el contexto en gris, una idea que retomaremos en la sección de jerarquía visual.
+:::
+
+### Principios de Gestalt
+
+La psicología de la Gestalt, desarrollada en Alemania a comienzos del siglo XX, estudió cómo organizamos lo que vemos en grupos y figuras completas antes de analizar sus partes. Sus principios, de los cuales Ware (2021) ofrece una revisión orientada a la visualización, describen cuándo percibimos que varios elementos “van juntos”:
+
+- **Proximidad:** Los elementos cercanos entre sí se perciben como un grupo.
+- **Semejanza:** Los elementos que comparten color, forma o tamaño se perciben como un grupo, aunque estén separados.
+- **Cerramiento:** Los elementos encerrados por un contorno o una región sombreada se perciben como un grupo.
+- **Continuidad:** Tendemos a seguir líneas y curvas suaves, y a percibir como continuos los elementos alineados.
+- **Conexión:** Los elementos unidos por una línea se perciben como un grupo, y este principio suele dominar a la proximidad y a la semejanza.
+
+En una figura, estos principios deciden qué comparación resulta fácil. Diseñar consiste, en buena parte, en hacer que los grupos que el ojo forma por sí solo coincidan con la comparación que queremos comunicar.
+
+**Ejemplo 2.4 – La proximidad decide qué se compara:** Supongamos que queremos comparar la duración mediana de los ciclos de cada camión según su destino. Con un gráfico de barras agrupadas podemos agrupar las barras por camión, con los dos destinos uno junto al otro, o por destino, con los ocho camiones uno junto al otro. Calculamos las medianas:
+
+```{python}
+# Calculamos la duración mediana del ciclo por camión y destino.
+median_cycle_min = (
+    haul
+    .groupby(["machine", "sink"])["cycle_min"]
+    .median()
+    .unstack()
+)
+
+# Definimos los colores de cada destino y las posiciones de las barras.
+sink_colors = {"Chancador primario": "#D55E00", "Botadero sur": "#0072B2"}
+truck_positions = np.arange(len(median_cycle_min))
+group_offset = len(truck_positions) + 1.5
+group_ticks = np.concatenate([truck_positions + i * group_offset for i in range(2)])
+
+median_cycle_min.round(1)
+```
+
+Construimos las dos versiones del gráfico de barras, con los mismos datos y los mismos colores. En la segunda separamos los dos grupos con un espacio de una barra y media:
+
+```{python}
+#| label: fig-proximidad-barras
+#| fig-cap: "Duración mediana del ciclo de acarreo por camión y destino, con las barras agrupadas (a) por camión y (b) por destino. En el panel (a) la proximidad facilita comparar los dos destinos de cada camión; en el panel (b), comparar los ocho camiones en un mismo destino."
+# Creamos dos paneles, uno sobre otro.
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 5.6),
+    sharey=True,
+    layout="constrained",
+)
+
+# Panel (a): Barras agrupadas por camión.
+for i, (sink_i, color_i) in enumerate(sink_colors.items()):
+    axes[0].bar(
+        truck_positions + (i - 0.5) * 0.38,
+        median_cycle_min[sink_i],
+        width=0.38,
+        color=color_i,
+        label=sink_i,
+    )
+axes[0].set_xticks(truck_positions, median_cycle_min.index)
+axes[0].set_title("(a) Agrupadas por camión", loc="left", fontweight="bold")
+axes[0].legend(loc="upper left", ncols=2, frameon=False)
+
+# Panel (b): Barras agrupadas por destino, con un espacio entre los grupos.
+for i, (sink_i, color_i) in enumerate(sink_colors.items()):
+    positions_i = truck_positions + i * group_offset
+    axes[1].bar(
+        positions_i,
+        median_cycle_min[sink_i],
+        width=0.8,
+        color=color_i,
+    )
+    axes[1].text(
+        positions_i.mean(),
+        31,
+        sink_i,
+        ha="center",
+        color=color_i,
+        fontweight="bold",
+    )
+axes[1].set_xticks(group_ticks, list(median_cycle_min.index) * 2)
+axes[1].set_ylim(0, 34)
+axes[1].set_title("(b) Agrupadas por destino", loc="left", fontweight="bold")
+
+fig.supylabel("Duración mediana (min)")
+
+plt.show()
+```
+
+En el panel (a) leemos de inmediato, camión por camión, cuál destino toma más tiempo: Para el `T01` el ciclo al chancador dura 3.7 minutos más que al botadero, y para el `T05`, 2.1 minutos más, mientras que para el `T02`, el `T06` y el `T08` ocurre lo contrario, por menos de un minuto. En el panel (b) esa comparación exige saltar entre dos grupos separados, pero se vuelve fácil otra: Dentro del grupo del chancador, el camión `T05` es el más lento, con una mediana de 28.5 minutos, y dentro del botadero, el `T01` es claramente el más rápido, con 22.1 minutos. Ninguna de las dos figuras es mejor en abstracto. La pregunta del informe decide la agrupación, y la proximidad es la herramienta para responderla. ◼︎
+
+**Ejemplo 2.5 – Semejanza y conexión en los turnos:** Comparemos ahora la duración mediana del ciclo de cada camión en el turno de día y en el de noche. Calculamos las medianas por turno y la diferencia entre ellos, que usaremos para ordenar los camiones en la segunda versión:
+
+```{python}
+# Calculamos la duración mediana del ciclo por camión y turno.
+shift_cycle_min = (
+    haul
+    .groupby(["machine", "shift"])["cycle_min"]
+    .median()
+    .unstack()
+    .assign(night_minus_day=lambda df: df["Noche"] - df["Día"])
+)
+
+# Ordenamos los camiones según la diferencia entre turnos.
+shift_cycle_sorted = shift_cycle_min.sort_values("night_minus_day")
+
+shift_cycle_sorted.round(1)
+```
+
+En la primera versión dibujamos los dos turnos como puntos de distinto color, agrupados sólo por semejanza. En la segunda unimos con un segmento los dos puntos de cada camión, una figura conocida como gráfico de mancuernas, y ordenamos los camiones según la diferencia entre turnos:
+
+```{python}
+#| label: fig-semejanza-conexion
+#| fig-cap: "Duración mediana del ciclo de acarreo de cada camión en el turno de día y en el de noche. En el panel (a) los puntos se agrupan por semejanza de color, de modo que el ojo compara los turnos entre sí. En el panel (b) un segmento conecta los dos puntos de cada camión, y el orden según la diferencia entre turnos revela que cuatro camiones son más lentos de noche y cuatro más rápidos."
+# Creamos dos paneles lado a lado que comparten el eje horizontal.
+fig, axes = plt.subplots(
+    ncols=2,
+    figsize=(9, 3.8),
+    sharex=True,
+    layout="constrained",
+)
+shift_colors = {"Día": "#E69F00", "Noche": "#0072B2"}
+
+# Panel (a): Puntos agrupados sólo por semejanza de color.
+for shift_i, color_i in shift_colors.items():
+    axes[0].scatter(
+        shift_cycle_min[shift_i],
+        shift_cycle_min.index,
+        color=color_i,
+        s=40,
+        label=shift_i,
+        zorder=3,
+    )
+axes[0].invert_yaxis()
+axes[0].legend(loc="lower right", frameon=False)
+axes[0].set_title("(a) Semejanza", loc="left", fontweight="bold")
+
+# Panel (b): Segmentos que conectan los dos turnos de cada camión.
+axes[1].hlines(
+    shift_cycle_sorted.index,
+    shift_cycle_sorted[["Día", "Noche"]].min(axis=1),
+    shift_cycle_sorted[["Día", "Noche"]].max(axis=1),
+    color="0.6",
+    linewidth=2.5,
+)
+for shift_i, color_i in shift_colors.items():
+    axes[1].scatter(
+        shift_cycle_sorted[shift_i],
+        shift_cycle_sorted.index,
+        color=color_i,
+        s=40,
+        zorder=3,
+    )
+    axes[1].annotate(
+        shift_i,
+        xy=(shift_cycle_sorted[shift_i].iloc[0], shift_cycle_sorted.index[0]),
+        xytext=(0, 7),
+        textcoords="offset points",
+        ha="center",
+        color=color_i,
+        fontweight="bold",
+    )
+axes[1].invert_yaxis()
+axes[1].set_title("(b) Conexión y orden", loc="left", fontweight="bold")
+
+fig.supxlabel("Duración mediana del ciclo (min)")
+
+plt.show()
+```
+
+En el panel (a), el color agrupa todos los puntos naranjos por un lado y todos los azules por otro, de modo que el ojo tiende a comparar la nube del día con la de la noche, una comparación que aquí no dice mucho porque ambas se superponen. En el panel (b), la conexión domina a la semejanza: Cada segmento se lee como una unidad, el camión, y su longitud es la diferencia entre turnos. Con el orden, el patrón aparece: Los camiones `T05`, `T01`, `T07` y `T03` son entre 1.1 y 1.5 minutos más rápidos de noche, mientras que `T02` es 1.9 minutos más lento. En este panel rotulamos directamente los dos turnos sobre el primer camión, en vez de repetir la leyenda. Ojo con la interpretación: Cada mediana resume entre 76 y 87 ciclos de sólo tres días, y una diferencia de un minuto y medio puede deberse a la pala o al destino que le tocó a cada camión en cada turno más que al turno mismo. Para afirmar un efecto del turno habría que comparar ciclos con el mismo origen y destino. ◼︎
+
+**Ejemplo 2.6 – Cerramiento y continuidad en una detención:** Consideremos la potencia del molino SAG durante la semana del 13 al 19 de mayo de 2024, que incluye una detención de varias horas. Una práctica frecuente al limpiar una serie es descartar los registros con el molino detenido, por ejemplo con `dropna()`, y dibujar lo que queda. Preparemos los datos de la semana, con la potencia en megawatts y `NaN` en los registros de detención. La semana tiene más de un tramo sin operación, de modo que numeramos los tramos consecutivos de registros detenidos, comparando cada registro con el anterior, y nos quedamos con el más largo:
+
+```{python}
+# Seleccionamos la potencia de la semana, en MW, con NaN cuando el molino está detenido.
+week_power_mw = (
+    sag
+    .loc["2024-05-13":"2024-05-19", "sag_power_kw"]
+    .where(is_running)
+    .div(1000)
+)
+
+# Numeramos los tramos consecutivos de registros detenidos.
+is_stopped = week_power_mw.isna()
+stop_runs = is_stopped.ne(is_stopped.shift()).cumsum()[is_stopped]
+
+# Identificamos el tramo más largo, es decir, la detención principal.
+longest_run = stop_runs.value_counts().idxmax()
+stop_index = stop_runs.index[stop_runs.eq(longest_run)]
+stop_start, stop_end = stop_index.min(), stop_index.max()
+
+print(f"Registros sin operación en la semana: {is_stopped.sum()}")
+print(f"Detención principal entre {stop_start:%d-%m %H:%M} y {stop_end:%d-%m %H:%M}")
+```
+
+De los 31 registros sin operación de la semana, 29 forman la detención principal, entre las 20:00 del 15 de mayo y las 03:00 del día siguiente; los otros dos son un tramo breve de media hora.
+
+En la primera versión dibujamos la serie tras eliminar los `NaN`; en la segunda conservamos los `NaN`, que cortan la línea, y encerramos la detención en una franja sombreada con su rótulo:
+
+```{python}
+#| label: fig-cerramiento-continuidad
+#| fig-cap: "Potencia del molino SAG durante la semana del 13 al 19 de mayo de 2024. En el panel (a) se eliminaron los registros de la detención y la línea une el último registro antes de la detención con el primero después de ella, sugiriendo un descenso gradual de la potencia. En el panel (b) la línea se interrumpe y la franja gris encierra la detención."
+# Creamos dos paneles que comparten ambos ejes.
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 4.8),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+
+# Panel (a): La serie sin los registros de detención, unida por una línea continua.
+axes[0].plot(
+    week_power_mw.dropna(),
+    color="#0072B2",
+    linewidth=1.2,
+)
+axes[0].set_title("(a) Registros eliminados", loc="left", fontweight="bold")
+
+# Panel (b): La serie con NaN y la detención encerrada en una franja.
+axes[1].plot(
+    week_power_mw,
+    color="#0072B2",
+    linewidth=1.2,
+)
+axes[1].axvspan(
+    stop_start,
+    stop_end,
+    color="0.55",
+    alpha=0.25,
+    linewidth=0,
+)
+axes[1].text(
+    stop_start + (stop_end - stop_start) / 2,
+    0.5,
+    "Molino\ndetenido",
+    ha="center",
+    va="bottom",
+    color="0.3",
+)
+axes[1].set_title("(b) Línea interrumpida y franja", loc="left", fontweight="bold")
+axes[1].set_ylim(0, 16)
+axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%d-%m"))
+
+fig.supylabel("Potencia (MW)")
+
+plt.show()
+```
+
+El panel (a) es un ejemplo de continuidad mal aprovechada: El ojo sigue la línea recta que une las 19:45 del 15 de mayo, con 10.2 MW, y las 03:15 del día siguiente, con 4.0 MW, y la lee como un descenso gradual de la potencia a lo largo de siete horas y media, cuando en realidad el molino estuvo detenido más de siete horas y el historizador registró una potencia residual de unos 2 MW. Ninguno de los registros intermedios que la línea sugiere existió. La línea afirma algo que los datos no dicen. En el panel (b), el corte de la línea respeta la continuidad sólo donde existe, y la franja sombreada aplica el principio de cerramiento: Agrupa visualmente el intervalo sin registros de operación en un único evento, la detención, que además lleva su nombre. Notemos que la franja usa un gris tenue, sin borde, para que encierre sin competir con la serie. ◼︎
+
+::: {.callout-warning}
+## Las líneas afirman continuidad
+
+Una línea entre dos puntos le dice a quien lee que los valores intermedios existen y se parecen a una interpolación. Eso es razonable en una serie muestreada con regularidad, pero no entre dos registros separados por una detención, ni entre categorías sin orden, como las palas de una mina. En esos casos conviene interrumpir la línea con `NaN`, como en el panel (b), o usar marcas aisladas, como puntos o barras.
+:::
+
+## Densidad de información y razón datos–tinta
+
+Una figura impresa gasta tinta, y una figura en pantalla gasta píxeles. Tufte (2001) propuso distinguir la **tinta de datos**, la parte del dibujo que no podríamos borrar sin perder información sobre los datos, del resto: Bordes, fondos, grillas, sombras, marcos y decoraciones. A partir de esa distinción definió la **razón datos–tinta**:
+
+::: {.eq-scroll}
+$$
+\text{Razón datos–tinta} = \frac{\text{tinta usada para representar los datos}}{\text{tinta total usada en la figura}}
+\tag{2.2}
+$$
+:::
+
+La razón vale $1$ cuando todo lo dibujado representa datos y se acerca a $0$ cuando los datos se pierden entre elementos que no lo son. El consejo de Tufte es maximizarla, dentro de lo razonable: Borrar la tinta que no aporta y también la tinta de datos redundante, como un valor escrito sobre una barra que ya muestra ese valor con su longitud.
+
+El consejo tiene una lectura dogmática que conviene evitar. Algunos elementos que no son datos ayudan a leerlos: Una grilla tenue permite estimar un valor sin trazar con la vista una línea hasta el eje, un rótulo directo evita ir y volver desde una leyenda y una línea de referencia convierte un número en un cumplimiento. La pregunta útil no es “¿esto es dato?”, sino “¿esto ayuda a leer los datos o compite con ellos?”. Un elemento de apoyo debe ser visible para quien lo busca e invisible para quien no lo necesita, lo que en la práctica significa colores tenues, líneas delgadas y nada de negrita.
+
+**Ejemplo 2.7 – Tres versiones del tratamiento mensual:** Preparemos el tratamiento medio mensual del molino, considerando sólo los registros con el molino operando, para dibujarlo en tres versiones: Una recargada, con los elementos que a menudo trae por defecto una planilla de cálculo; una depurada, y una sobredepurada, en la que borramos incluso lo que sí ayudaba a leer:
+
+```{python}
+# Calculamos el tratamiento medio mensual con el molino operando.
+monthly_feed_tph = (
+    sag["fresh_feed_tph"]
+    .where(is_running)
+    .resample("MS")
+    .mean()
+)
+
+# Rotulamos cada mes con su mes y año y fijamos la posición de cada barra.
+month_labels = monthly_feed_tph.index.strftime("%m-%y")
+month_positions = np.arange(len(monthly_feed_tph))
+
+monthly_feed_tph.describe().round(0)
+```
+
+Construimos las tres versiones en una misma figura, con un panel para cada una. Guardamos en una lista las barras de cada panel, porque después mediremos cuánta tinta corresponde a ellas:
+
+```{python}
+#| label: fig-razon-datos-tinta
+#| fig-cap: "Tratamiento medio mensual del molino SAG entre agosto de 2023 y octubre de 2025 en tres versiones. (a) Recargada: Fondo gris, grilla oscura en ambos ejes, bordes negros, leyenda y valores repetidos sobre cada barra. (b) Depurada: Fondo blanco, grilla horizontal tenue y un rótulo de eje con su unidad. (c) Sobredepurada: Sólo las barras, sin forma de leer valores ni fechas."
+# Creamos tres paneles, uno sobre otro.
+fig, axes = plt.subplots(
+    nrows=3,
+    figsize=(9, 8.4),
+    layout="constrained",
+)
+bar_containers = []
+
+# Panel (a): Versión recargada.
+bars_a = axes[0].bar(
+    month_positions,
+    monthly_feed_tph,
+    color="#4C72B0",
+    edgecolor="black",
+    linewidth=1.2,
+    label="Tratamiento",
+)
+axes[0].bar_label(
+    bars_a,
+    fmt="%.0f",
+    rotation=90,
+    padding=3,
+)
+axes[0].grid(
+    axis="both",
+    color="0.3",
+    linewidth=1,
+)
+axes[0].set_axisbelow(True)
+axes[0].set_xticks(month_positions, month_labels, rotation=90)
+axes[0].set_ylim(0, 4800)
+axes[0].set_ylabel("fresh_feed_tph")
+axes[0].legend(loc="upper left")
+axes[0].set_title("(a) Recargada", loc="left", fontweight="bold")
+bar_containers.append(bars_a)
+
+# Panel (b): Versión depurada.
+bars_b = axes[1].bar(
+    month_positions,
+    monthly_feed_tph,
+    color="#0072B2",
+    width=0.7,
+)
+axes[1].set_facecolor("white")
+axes[1].grid(axis="x", visible=False)
+axes[1].grid(axis="y", color="0.88", linewidth=0.8)
+axes[1].set_axisbelow(True)
+for spine_i in ["top", "right", "left"]:
+    axes[1].spines[spine_i].set_visible(False)
+axes[1].set_xticks(month_positions[::3], month_labels[::3])
+axes[1].set_ylabel("Tratamiento (t/h)")
+axes[1].set_title("(b) Depurada", loc="left", fontweight="bold")
+bar_containers.append(bars_b)
+
+# Panel (c): Versión sobredepurada.
+bars_c = axes[2].bar(
+    month_positions,
+    monthly_feed_tph,
+    color="#0072B2",
+    width=0.7,
+)
+axes[2].set_axis_off()
+axes[2].set_title("(c) Sobredepurada", loc="left", fontweight="bold")
+bar_containers.append(bars_c)
+
+plt.show()
+```
+
+Para medir la razón de la ecuación (2.2) contaremos píxeles. Definimos tres funciones. La primera dibuja la figura en memoria con `FigureCanvasAgg` y retorna una máscara Booleana con los píxeles que difieren del color de fondo de la figura, es decir, los píxeles “entintados”. La segunda calcula la región rectangular de la imagen que ocupa cada panel, incluidos sus títulos y rótulos, a partir de `get_tightbbox()`, que retorna el rectángulo que encierra a un artista y a todos sus hijos, en píxeles medidos desde la esquina inferior izquierda. La tercera oculta en un panel todo lo que no pertenece a una lista de artistas de datos:
+
+```{python}
+def ink_mask(fig, tolerance=10):
+    """
+    Dibuja la figura en memoria y marca los píxeles que difieren del fondo.
+
+    Parámetros:
+    -----------
+    fig : Figura de Matplotlib.
+    tolerance : Diferencia mínima, en niveles de 0 a 255, para contar un píxel.
+
+    Retorna:
+    --------
+    Arreglo Booleano con una fila por fila de píxeles de la imagen.
+    """
+    canvas = FigureCanvasAgg(fig)
+    canvas.draw()
+    image = np.asarray(canvas.buffer_rgba())[..., :3].astype(int)
+    background = np.array(mpl.colors.to_rgb(fig.get_facecolor())) * 255
+    return np.abs(image - background).max(axis=-1) > tolerance
+
+
+def panel_regions(fig, axes):
+    """
+    Calcula la región de la imagen que ocupa cada panel, con sus textos.
+
+    Parámetros:
+    -----------
+    fig : Figura de Matplotlib.
+    axes : Paneles cuya región se desea conocer.
+
+    Retorna:
+    --------
+    Lista de pares de objetos slice (filas, columnas), uno por panel.
+    """
+    canvas = FigureCanvasAgg(fig)
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    image_height = int(canvas.get_width_height()[1])
+    regions = []
+    for ax_i in axes:
+        bbox_i = ax_i.get_tightbbox(renderer)
+        rows_i = slice(
+            max(0, int(image_height - bbox_i.y1)),
+            int(image_height - bbox_i.y0),
+        )
+        cols_i = slice(max(0, int(bbox_i.x0)), int(bbox_i.x1))
+        regions.append((rows_i, cols_i))
+    return regions
+
+
+def hide_non_data(ax, data_artists):
+    """
+    Oculta todos los artistas de un panel salvo los que representan datos.
+
+    Parámetros:
+    -----------
+    ax : Panel de Matplotlib.
+    data_artists : Artistas que deben permanecer visibles.
+    """
+    for child_i in ax.get_children():
+        if child_i not in data_artists:
+            child_i.set_visible(False)
+```
+
+Ahora aplicamos las funciones. Primero calculamos las regiones de los paneles con la figura completa y contamos su tinta total. Antes de ocultar nada, desactivamos el motor de diseño con `set_layout_engine("none")`: De lo contrario, al desaparecer los rótulos, el diseño restringido agrandaría los paneles para ocupar el espacio liberado, y las barras ya no estarían en la misma posición. Después ocultamos todo salvo las barras, volvemos a contar con las mismas regiones y calculamos la razón datos–tinta de cada versión:
+
+```{python}
+# Calculamos la región de cada panel y su tinta total.
+regions = panel_regions(fig, axes)
+total_mask = ink_mask(fig)
+total_ink = [total_mask[region_i].sum() for region_i in regions]
+
+# Congelamos la posición de los paneles y ocultamos todo salvo las barras.
+fig.set_layout_engine("none")
+for ax_i, bars_i in zip(axes, bar_containers):
+    hide_non_data(ax_i, list(bars_i.patches))
+
+# Contamos la tinta de datos con las mismas regiones.
+data_mask = ink_mask(fig)
+data_ink = [data_mask[region_i].sum() for region_i in regions]
+
+# Reunimos los resultados en una tabla.
+ink_table = pd.DataFrame(
+    {
+        "total_ink_px": total_ink,
+        "data_ink_px": data_ink,
+    },
+    index=["(a) Recargada", "(b) Depurada", "(c) Sobredepurada"],
+).assign(data_ink_ratio=lambda df: df["data_ink_px"] / df["total_ink_px"])
+
+ink_table.round(2)
+```
+
+La versión recargada dedica a los datos sólo el 45% de su tinta: El fondo gris del estilo `bmh` por sí solo cubre todo el panel, y a él se suman la grilla oscura, los bordes negros de las barras, la leyenda y los 27 valores escritos. La versión depurada sube la razón a 0.93, y la sobredepurada llega a 0.99, casi $1$, como era de esperar, pues no dibujó nada más que las barras (el pequeño resto corresponde a los píxeles de borde suavizados por el *antialiasing*).
+
+Ahora bien, el número no lo es todo. La versión (c) maximiza la razón datos–tinta y, sin embargo, es la peor de las tres para un informe: No sabemos de qué meses se trata ni cuánto se trató. La versión (b) gasta algo de tinta en una grilla tenue, unos pocos meses rotulados y un eje con su unidad, y esa tinta es la que permite leer, por ejemplo, que el tratamiento mensual osciló casi siempre entre 2600 t/h y 3000 t/h. Los valores escritos sobre las barras del panel (a) tampoco son un error en sí mismos: Si quien lee necesitara los números exactos, una tabla los entregaría mejor que 27 rótulos verticales. ◼︎
+
+::: {.callout-note}
+## Una medición aproximada
+
+Contar píxeles es una forma operacional, no la única, de aplicar la definición de Tufte. El resultado depende de la resolución, del suavizado de los bordes y de la tolerancia con que decidimos que un píxel difiere del fondo, y no distingue tinta tenue de tinta intensa: Un píxel de la grilla gris clara pesa lo mismo que uno de una barra azul. Para comparar versiones de una misma figura, como aquí, es suficiente.
+:::
+
+En una figura interactiva, la cuenta cambia, porque parte de la información puede quedar fuera de la vista y aparecer sólo cuando se pide. Shneiderman (1996) resumió esta idea en un lema que ha guiado el diseño de interfaces de visualización: “Primero una vista general, después acercamiento y filtrado, y detalles bajo demanda”. La etiqueta emergente de <strong><font color='darkmagenta'>Plotly</font></strong> es exactamente un detalle bajo demanda: Permite retirar de la vista estática los valores exactos sin quitárselos a quien los necesita.
+
+**Ejemplo 2.8 – Detalles bajo demanda en <font color='darkmagenta'>Plotly</font>:** Preparemos el tratamiento diario del molino durante 2025, considerando sólo los días con al menos un 50% del tiempo en operación, y su media móvil de 30 días, que usaremos en la versión depurada para destacar la tendencia:
+
+```{python}
+# Calculamos la fracción del día con el molino operando.
+daily_running_fraction = is_running.resample("D").mean()
+
+# Calculamos el tratamiento diario de los días con al menos un 50% de operación.
+daily_feed_tph = (
+    sag["fresh_feed_tph"]
+    .where(is_running)
+    .resample("D")
+    .mean()
+    .where(daily_running_fraction.ge(0.5))
+)
+
+# Seleccionamos 2025 y calculamos la media móvil de 30 días.
+feed_2025 = (
+    daily_feed_tph
+    .loc["2025"]
+    .to_frame("feed_tph")
+    .assign(
+        feed_30d_tph=lambda df: (
+            df["feed_tph"]
+            .rolling(30, min_periods=20)
+            .mean()
+        ),
+    )
+)
+
+print(f"Días de 2025 con al menos 50% de operación: {feed_2025['feed_tph'].notna().sum()}")
+```
+
+La primera versión imita lo que obtenemos con <strong><font color='darkmagenta'>Plotly Express</font></strong> cuando no tocamos nada: La plantilla `"plotly"` con su fondo gris, marcadores en cada día, los nombres de las columnas como rótulos y una leyenda para una sola serie:
+
+```{python}
+#| label: fig-plotly-por-defecto
+#| fig-cap: "Tratamiento diario del molino SAG durante 2025 con la configuración por defecto de Plotly Express: Fondo gris, marcadores en cada día, los nombres de las columnas como rótulos de los ejes y una leyenda para una única serie."
+# Construimos la figura con la plantilla y las opciones por defecto.
+fig = px.line(
+    feed_2025.reset_index(),
+    x="timestamp",
+    y="feed_tph",
+    markers=True,
+    template="plotly",
+    title="feed_tph",
+)
+fig.update_traces(
+    name="feed_tph",
+    showlegend=True,
+)
+fig.update_layout(height=380)
+
+show_plotly(fig)
+```
+
+La segunda versión aplica lo que hemos discutido. Dibujamos el dato diario como una línea delgada y gris, que da contexto, y la media móvil como una línea azul más gruesa, que es lo que queremos que se lea primero. Retiramos la leyenda y rotulamos cada línea directamente al final, con anotaciones. Los valores exactos quedan en la etiqueta emergente, con su unidad y la fecha en formato legible, y la opción `hovermode="x unified"` muestra en una sola etiqueta las dos series del día que está bajo el cursor:
+
+```{python}
+#| label: fig-plotly-depurada
+#| fig-cap: "Tratamiento diario del molino SAG durante 2025 en una versión depurada. La línea gris muestra el dato diario y la azul, la media móvil de 30 días; ambas se rotulan directamente al final. Los valores exactos aparecen en la etiqueta emergente al recorrer la figura con el cursor."
+# Creamos la figura con el dato diario como contexto.
+fig = go.Figure()
+fig.add_trace(
+    go.Scatter(
+        x=feed_2025.index,
+        y=feed_2025["feed_tph"],
+        mode="lines",
+        name="Diario",
+        line=dict(
+            color="#b0bec5",
+            width=1,
+        ),
+        hovertemplate="Diario: %{y:,.0f} t/h<extra></extra>",
+    )
+)
+
+# Agregamos la media móvil de 30 días, que es la serie que destacamos.
+fig.add_trace(
+    go.Scatter(
+        x=feed_2025.index,
+        y=feed_2025["feed_30d_tph"],
+        mode="lines",
+        name="Media de 30 días",
+        line=dict(
+            color="#0072B2",
+            width=3,
+        ),
+        hovertemplate="Media de 30 días: %{y:,.0f} t/h<extra></extra>",
+    )
+)
+
+# Rotulamos cada línea directamente al final de la serie.
+last_day = feed_2025["feed_30d_tph"].last_valid_index()
+for label_i, y_i, color_i in [
+    ("Media de 30 días", feed_2025.loc[last_day, "feed_30d_tph"], "#0072B2"),
+    ("Diario", feed_2025["feed_tph"].min(), "#78909c"),
+]:
+    fig.add_annotation(
+        x=last_day,
+        y=y_i,
+        text=f"<b>{label_i}</b>",
+        showarrow=False,
+        xanchor="left",
+        xshift=6,
+        font=dict(color=color_i),
+    )
+
+# Ajustamos ejes, grilla y etiqueta emergente.
+fig.update_layout(
+    title_text="Tratamiento diario del molino SAG, 2025",
+    showlegend=False,
+    hovermode="x unified",
+    height=380,
+    margin=dict(r=150),
+    xaxis=dict(
+        showgrid=False,
+        hoverformat="%d-%m-%Y",
+    ),
+    yaxis=dict(
+        title_text="Tratamiento (t/h)",
+        gridcolor="#eceff1",
+        separatethousands=True,
+    ),
+)
+
+show_plotly(fig)
+```
+
+Las dos figuras contienen los mismos datos diarios, pero en la primera los 279 marcadores dominan la vista y la tendencia queda escondida en el ruido, mientras que en la segunda la media móvil hace visible el ritmo del año: Sube de unas 2700 t/h en enero a cerca de 2950 t/h en marzo, retrocede hacia 2800 t/h entre abril y junio y vuelve a subir hasta unas 2970 t/h en septiembre. Notemos que la versión depurada no perdió información: Cada valor diario sigue en la etiqueta emergente. Lo que cambió es la jerarquía, es decir, qué se ve primero y qué se consulta después. ◼︎
+
+::: {.callout-warning}
+## La interacción no reemplaza a la figura estática
+
+Los detalles bajo demanda sólo existen para quien interactúa con la figura. Un informe en PDF, una diapositiva o una captura de pantalla enviada por correo conservan sólo la vista estática. Si un valor es imprescindible para el mensaje, debe estar visible sin necesidad de pasar el cursor.
+:::
+
+## Proporción de aspecto
+
+La **proporción de aspecto** de un panel es la razón entre su alto y su ancho físicos, y en una serie de tiempo decide algo fundamental: Las pendientes que vemos. Si estiramos un panel hacia arriba, todas las subidas y bajadas se vuelven más empinadas; si lo aplastamos, se vuelven casi horizontales. Ambas figuras muestran los mismos datos, pero el ojo no lee igual una pendiente de 80° que una de 10°: Las diferencias entre dos pendientes se perciben mejor cuando las orientaciones de los segmentos rondan los 45° (Cleveland, McGill y McGill, 1988).
+
+Para formular el criterio, consideremos una serie dibujada como una línea poligonal con segmentos entre puntos consecutivos. Sea $s_{i} = \triangle y_{i} / \triangle x_{i}$ la pendiente del segmento $i$ en unidades de los datos, por ejemplo en toneladas por hora por día. Si el panel muestra un rango $R_{x}$ en el eje horizontal y un rango $R_{y}$ en el vertical, y su proporción de aspecto es $\alpha = H/W$, con $H$ y $W$ el alto y el ancho físicos del panel, entonces el ángulo con que vemos el segmento es:
+
+::: {.eq-scroll}
+$$
+\theta_{i} = \arctan\left(\alpha\, s_{i}\, \frac{R_{x}}{R_{y}}\right)
+\tag{2.3}
+$$
+:::
+
+En efecto, una unidad de $x$ mide $W/R_{x}$ en el papel y una unidad de $y$ mide $H/R_{y}$, de modo que la pendiente física del segmento es $s_{i}\,(H/R_{y})/(W/R_{x})$. El criterio de *banking to 45°* de Cleveland elige $\alpha$ de modo que la mediana de los ángulos absolutos sea $45°$, es decir, que la mediana de $|\tan\theta_{i}|$ sea $1$:
+
+::: {.eq-scroll}
+$$
+\alpha^{\ast} = \frac{R_{y}}{R_{x}\,\operatorname{mediana}_{i}\,|s_{i}|}
+\tag{2.4}
+$$
+:::
+
+La ecuación (2.4) tiene una consecuencia que conviene anticipar. El resultado depende de qué segmentos estemos mirando: Las pendientes de una serie diaria están dominadas por el ruido de un día al siguiente, que es grande, mientras que las de su media móvil reflejan la tendencia, que cambia lentamente. Por eso no existe una única proporción correcta para una serie, sino una para cada escala de variación que queramos leer, una idea que Heer y Agrawala (2006) desarrollaron con el nombre de *banking* multiescala.
+
+**Ejemplo 2.9 – El *banking* del tratamiento diario:** Usemos la serie de tratamiento diario del ejemplo anterior, ahora para el período completo. Definimos dos funciones: Una calcula la proporción $\alpha^{\ast}$ de la ecuación (2.4) y otra la mediana de los ángulos absolutos de la ecuación (2.3) para una proporción dada. En ambas medimos $x$ en días y usamos sólo los segmentos entre días consecutivos con dato, que son los que efectivamente se dibujan:
+
+```{python}
+def daily_slopes(series):
+    """
+    Calcula las pendientes entre días consecutivos de una serie diaria.
+
+    Parámetros:
+    -----------
+    series : Serie con un índice diario, que puede contener NaN.
+
+    Retorna:
+    --------
+    Arreglo con las pendientes de los segmentos dibujados, por día.
+    """
+    return series.diff().dropna().to_numpy()
+
+
+def banking_aspect(series):
+    """
+    Calcula la proporción de aspecto que lleva la mediana de los ángulos a 45°.
+
+    Parámetros:
+    -----------
+    series : Serie con un índice diario, que puede contener NaN.
+
+    Retorna:
+    --------
+    Proporción de aspecto alto/ancho según la ecuación (2.4).
+    """
+    valid = series.dropna()
+    range_x_days = (valid.index.max() - valid.index.min()).days
+    range_y = valid.max() - valid.min()
+    return range_y / (range_x_days * np.median(np.abs(daily_slopes(series))))
+
+
+def median_orientation_deg(series, aspect):
+    """
+    Calcula la mediana de los ángulos absolutos de los segmentos de una serie.
+
+    Parámetros:
+    -----------
+    series : Serie con un índice diario, que puede contener NaN.
+    aspect : Proporción de aspecto alto/ancho del panel.
+
+    Retorna:
+    --------
+    Mediana de los ángulos absolutos, en grados, según la ecuación (2.3).
+    """
+    valid = series.dropna()
+    range_x_days = (valid.index.max() - valid.index.min()).days
+    range_y = valid.max() - valid.min()
+    slopes = daily_slopes(series) * aspect * range_x_days / range_y
+    return np.degrees(np.median(np.arctan(np.abs(slopes))))
+```
+
+Aplicamos las funciones a tres versiones de la serie: El dato diario del período completo, su media móvil de 30 días y el dato diario de un solo mes, mayo de 2024. Para comparar, calculamos también la mediana de los ángulos que tendría el dato diario en un panel típico con proporción $1/3$, por ejemplo de 9 $\times$ 3 pulgadas:
+
+```{python}
+# Construimos las tres versiones de la serie.
+feed_30d_tph = daily_feed_tph.rolling(30, center=True, min_periods=20).mean()
+feed_may_2024 = daily_feed_tph.loc["2024-05"]
+banking_series = {
+    "Diario, período completo": daily_feed_tph,
+    "Media móvil de 30 días": feed_30d_tph,
+    "Diario, mayo de 2024": feed_may_2024,
+}
+
+# Calculamos la proporción de banking y la mediana de los ángulos que produce.
+banking_table = pd.DataFrame(
+    {
+        "banking_aspect": {
+            name_i: banking_aspect(series_i)
+            for name_i, series_i in banking_series.items()
+        },
+        "height_for_9_in": {
+            name_i: 9 * banking_aspect(series_i)
+            for name_i, series_i in banking_series.items()
+        },
+    }
+)
+typical_angle_deg = median_orientation_deg(daily_feed_tph, 1 / 3)
+
+print(banking_table.round(3))
+print(f"Mediana de los ángulos del dato diario con aspecto 1/3: {typical_angle_deg:.0f}°")
+```
+
+Los números cuentan una historia clara. En un panel típico de proporción $1/3$, la mediana de los ángulos del dato diario es de 87°: Casi todos los segmentos son prácticamente verticales, y lo único que el ojo percibe es una franja de ruido. Para llevar esos segmentos a 45°, el panel tendría que medir unas 0.17 pulgadas de alto por 9 de ancho, algo que ninguna página admite. La media móvil de 30 días, en cambio, pide un panel de unas 1.04 pulgadas de alto, y el dato diario de un solo mes, uno de unas 2.5 pulgadas. Usamos las dos últimas proporciones para construir una figura de dos escalas, junto al panel típico. Guardamos las proporciones de los tres paneles en una lista:
+
+```{python}
+# Definimos la proporción de cada panel: típica, banking de la tendencia y banking del mes.
+panel_aspects = [
+    1 / 3,
+    banking_table.loc["Media móvil de 30 días", "banking_aspect"],
+    banking_table.loc["Diario, mayo de 2024", "banking_aspect"],
+]
+
+[round(aspect_i, 3) for aspect_i in panel_aspects]
+```
+
+Fijamos la proporción física de cada panel con el método `set_box_aspect()`, que recibe la razón alto/ancho de la caja del panel, y repartimos la altura de la figura entre los paneles en esas mismas proporciones con `height_ratios`, para que ninguno tenga que angostarse:
+
+```{python}
+#| label: fig-banking-tratamiento
+#| fig-cap: "Tratamiento diario del molino SAG en tres paneles con distinta proporción de aspecto. (a) El dato diario del período completo en un panel típico de proporción 1/3: La mediana de los ángulos es de 87° y sólo se percibe ruido. (b) La media móvil de 30 días con la proporción de banking: Se lee la tendencia. (c) El dato diario de mayo de 2024 con su propia proporción de banking: Se leen las variaciones de un día al siguiente."
+# Creamos tres paneles con alturas proporcionales a sus proporciones de aspecto.
+fig, axes = plt.subplots(
+    nrows=3,
+    figsize=(9, 7),
+    gridspec_kw={"height_ratios": panel_aspects},
+    layout="constrained",
+)
+
+# Panel (a): El dato diario del período completo, con proporción típica.
+axes[0].plot(
+    daily_feed_tph,
+    color="#0072B2",
+    linewidth=0.8,
+)
+axes[0].set_title("(a) Diario, proporción 1/3", loc="left", fontweight="bold")
+
+# Panel (b): La media móvil de 30 días, con su proporción de banking.
+axes[1].plot(
+    feed_30d_tph,
+    color="#0072B2",
+    linewidth=1.5,
+)
+axes[1].set_title("(b) Media móvil de 30 días, banking", loc="left", fontweight="bold")
+
+# Panel (c): El dato diario de mayo de 2024, con su proporción de banking.
+axes[2].plot(
+    feed_may_2024,
+    color="#0072B2",
+    linewidth=1.2,
+    marker="o",
+    markersize=3,
+)
+axes[2].xaxis.set_major_formatter(mdates.DateFormatter("%d-%m"))
+axes[2].set_title("(c) Diario, mayo de 2024, banking", loc="left", fontweight="bold")
+
+# Fijamos la proporción física de cada panel.
+for ax_i, aspect_i in zip(axes, panel_aspects):
+    ax_i.set_box_aspect(aspect_i)
+
+fig.supylabel("Tratamiento (t/h)")
+
+plt.show()
+```
+
+El panel (a) es el que solemos dibujar por defecto, y es el menos informativo de los tres: El ruido diario lo cubre todo. En el panel (b), aplastado según el *banking* de la tendencia, aparece la forma del período: Un tratamiento que baja hasta unas 2450 t/h en septiembre de 2023, se recupera, oscila en torno a 2700 t/h durante 2024, sube a comienzos de 2025 y se mantiene cerca de 2900 t/h hasta el final del registro. En el panel (c), con la escala de un mes, vemos las variaciones de un día al siguiente, incluida la caída del 6 de mayo y el corte de fines de mes, cuando un cambio de revestimientos dejó varios días con menos de 50% de operación. Ninguno de los tres paneles es “el correcto”: Cada uno responde a una escala de variación distinta, y juntos responden mejor que cualquiera por separado. ◼︎
+
+::: {.callout-tip}
+## El banking como guía, no como receta
+
+En un informe rara vez podemos dar a cada figura la proporción exacta de la ecuación (2.4), porque el ancho de la página y la altura disponible mandan. El criterio sigue siendo útil como diagnóstico: Si la mediana de los ángulos de nuestra figura está muy lejos de 45°, conviene cambiar algo. Las alternativas habituales son suavizar la serie para mostrar la tendencia, como en el panel (b); cortarla en intervalos y apilarlos en varios paneles con la misma escala, una técnica conocida como cortar y apilar (*cut-and-stack*), o mostrar dos escalas a la vez, como en esta figura.
+:::
+
+## Color
+
+El color es el canal visual más usado y, a la vez, el más fácil de usar mal. En la jerarquía de Cleveland y McGill ocupa el último lugar para leer magnitudes, pero es el atributo preatentivo más fuerte para destacar un elemento y el recurso más directo para distinguir categorías. En la clase de [gráficos en 2D con <strong><font color='darkmagenta'>Matplotlib</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/graficos-en-2d-con-matplotlib/) estudiamos la luminancia relativa, la luminosidad $L^{\ast}$ y los cuatro tipos de escalas de color, y vimos por qué `jet` crea bordes que no existen en los datos. En la clase de [estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) construimos escalas propias e incorporamos la paleta de Okabe e Ito. En esta sección completaremos ese recorrido con las herramientas que nos faltan para tomar decisiones de color con números en la mano: El espacio CIELAB completo, una medida de la diferencia perceptual entre dos colores y un modelo de cómo ve los colores una persona con daltonismo.
+
+### Espacios de color
+
+Un **espacio de color** es una forma de describir cada color mediante números. El que usan casi todas las pantallas, los archivos de imagen y las librerías de graficación es **sRGB**: Cada color se describe con tres componentes, rojo, verde y azul, entre $0$ y $1$ (o entre $0$ y $255$). Un código como `#0072B2` es simplemente esa tripleta escrita en hexadecimal. El espacio sRGB es cómodo para las máquinas, pero no para el ojo, por dos razones.
+
+La primera es que sus componentes no son proporcionales a la luz emitida. El estándar sRGB aplica una **corrección gamma**, una transformación no lineal que reparte mejor los niveles disponibles entre los tonos oscuros, donde el ojo es más sensible. Para operar con la luz física hay que deshacerla, componente a componente, y obtener los valores **lineales** $c_{\text{lin}}$ a partir de los codificados $c$:
+
+::: {.eq-scroll}
+$$
+c_{\text{lin}} = \begin{cases} \dfrac{c}{12.92} & \text{si } c \leq 0.04045 \\[6pt] \left(\dfrac{c + 0.055}{1.055}\right)^{2.4} & \text{en otro caso} \end{cases}
+\tag{2.5}
+$$
+:::
+
+La segunda razón es más profunda: Aun en su versión lineal, distancias iguales en sRGB no se perciben como diferencias iguales. Para resolverlo, la Comisión Internacional de la Iluminación (CIE, por su nombre en francés) definió en 1976 el espacio **CIELAB** (CIE, 2004). Sus tres coordenadas se calculan a partir de los valores triestímulo $X$, $Y$ y $Z$, que se obtienen de los componentes lineales mediante una matriz fija y miden la respuesta del ojo promedio a la luz, divididos por los de un blanco de referencia, $X_{n}$, $Y_{n}$ y $Z_{n}$:
+
+::: {.eq-scroll}
+$$
+L^{\ast} = 116\, f\!\left(\frac{Y}{Y_{n}}\right) - 16 \quad ;\quad a^{\ast} = 500\left[f\!\left(\frac{X}{X_{n}}\right) - f\!\left(\frac{Y}{Y_{n}}\right)\right] \quad ;\quad b^{\ast} = 200\left[f\!\left(\frac{Y}{Y_{n}}\right) - f\!\left(\frac{Z}{Z_{n}}\right)\right]
+\tag{2.6}
+$$
+:::
+
+donde $f(t) = t^{1/3}$ para $t > (6/29)^{3}$, con un tramo lineal para valores muy pequeños, la misma raíz cúbica que usamos para la luminosidad en la clase de gráficos en 2D. Cada coordenada tiene un significado perceptual:
+
+- **$L^{\ast}$, la luminosidad:** Va de $0$ (negro) a $100$ (blanco).
+- **$a^{\ast}$, el eje verde–rojo:** Negativo hacia el verde y positivo hacia el rojo.
+- **$b^{\ast}$, el eje azul–amarillo:** Negativo hacia el azul y positivo hacia el amarillo.
+
+Estos dos ejes reproducen la forma en que el sistema visual codifica el color después de la retina: Como oposiciones entre rojo y verde y entre azul y amarillo. A partir de ellos se definen el **croma** $C^{\ast} = \sqrt{(a^{\ast})^{2} + (b^{\ast})^{2}}$, que mide qué tan intenso o “colorido” es un color, y el **tono** $h = \operatorname{atan2}(b^{\ast}, a^{\ast})$, el ángulo que lo ubica en el círculo cromático. Un gris tiene croma nulo, cualquiera sea su luminosidad.
+
+La virtud de CIELAB es que la distancia Euclidiana entre dos colores aproxima la diferencia que percibimos entre ellos. Esa distancia se llama $\triangle E^{\ast}_{ab}$:
+
+::: {.eq-scroll}
+$$
+\triangle E^{\ast}_{ab} = \sqrt{(\triangle L^{\ast})^{2} + (\triangle a^{\ast})^{2} + (\triangle b^{\ast})^{2}}
+\tag{2.7}
+$$
+:::
+
+La aproximación es buena, pero no perfecta: CIELAB exagera las diferencias entre colores muy saturados y subestima algunas en la región de los azules. La fórmula **CIEDE2000** corrige esos defectos ponderando por separado las diferencias de luminosidad, croma y tono, con pesos que dependen de la región del espacio, y agregando un término de rotación para los azules (Sharma, Wu y Dalal, 2005). Su expresión es larga y no aporta a nuestro argumento escribirla aquí; la función `deltaE_ciede2000()` de <strong><font color='darkmagenta'>Scikit-Image</font></strong> la implementa, y la función `rgb2lab()` aplica la ecuación (2.5), la matriz de los valores triestímulo y la ecuación (2.6) por nosotros. Como referencia, una diferencia CIEDE2000 del orden de $1$ corresponde aproximadamente a la menor diferencia que se distingue entre dos parches grandes ubicados uno junto al otro. Para distinguir marcas pequeñas y separadas en una figura, como puntos o líneas delgadas, hacen falta diferencias bastante mayores.
+
+::: {.callout-note}
+## Más allá de CIELAB: CIECAM02 y CAM02-UCS
+
+CIELAB supone condiciones de observación fijas. Los **modelos de apariencia del color**, como CIECAM02, incorporan además la luminosidad del entorno, el fondo y la adaptación del ojo, y a partir de ellos Luo, Cui y Li (2006) definieron el espacio **CAM02-UCS**, todavía más uniforme que CIELAB. Las escalas `viridis` y `cividis` de <strong><font color='darkmagenta'>Matplotlib</font></strong> fueron diseñadas en ese espacio (Smith y van der Walt, 2015; Nuñez, Anderton y Renslow, 2018), con ayuda de la librería <strong><font color='darkmagenta'>Colorspacious</font></strong>, que lo implementa. En esta clase nos bastará con CIELAB y CIEDE2000, disponibles en <strong><font color='darkmagenta'>Scikit-Image</font></strong>.
+:::
+
+Antes de los ejemplos, revisemos las coordenadas CIELAB de algunos colores que ya conocemos, entre ellos dos de la paleta de Okabe e Ito y el verde y el rojo de un semáforo. La función `rgb2lab()` espera una imagen, es decir, un arreglo con los colores en su última dimensión, de modo que agregamos una dimensión inicial con `[None]` y la retiramos después con `[0]`:
+
+```{python}
+# Definimos algunos colores conocidos en formato hexadecimal.
+reference_colors = {
+    "Azul Okabe e Ito": "#0072B2",
+    "Naranjo Okabe e Ito": "#E69F00",
+    "Verde semáforo": "#2E7D32",
+    "Rojo semáforo": "#C62828",
+    "Gris medio": "#808080",
+}
+
+# Convertimos los colores a CIELAB y calculamos su croma y su tono.
+reference_rgb = np.array([mpl.colors.to_rgb(hex_i) for hex_i in reference_colors.values()])
+reference_lab = rgb2lab(reference_rgb[None])[0]
+reference_table = pd.DataFrame(
+    reference_lab,
+    index=reference_colors.keys(),
+    columns=["L*", "a*", "b*"],
+).assign(
+    chroma=lambda df: np.hypot(df["a*"], df["b*"]),
+    hue_deg=lambda df: np.degrees(np.arctan2(df["b*"], df["a*"])) % 360,
+)
+
+reference_table.round(1)
+```
+
+El gris medio tiene, como esperábamos, croma prácticamente nulo. Notemos también que el verde y el rojo del semáforo tienen luminosidades muy parecidas, de 46.3 y 43.8: Se distinguen casi sólo por el signo de $a^{\ast}$, es decir, por el eje verde–rojo, que es justamente el que se pierde en la forma más común de daltonismo. Volveremos sobre ellos.
+
+**Ejemplo 2.10 – Interpolar en sRGB o en CIELAB:** Supongamos que queremos construir una escala secuencial propia entre un azul violáceo oscuro, `#0D0887`, y un amarillo intenso, `#F0F921`, por ejemplo para colorear la ley de un modelo de bloques. La forma ingenua es interpolar linealmente las componentes sRGB; la alternativa es interpolar las coordenadas CIELAB y volver a sRGB con `lab2rgb()`. Como referencia agregamos una tercera escala: `plasma`, de <strong><font color='darkmagenta'>Matplotlib</font></strong>, que une exactamente esos mismos extremos, pero fue diseñada en el espacio CAM02-UCS siguiendo un recorrido curvo, que pasa por el magenta y el naranjo. Construimos las tres escalas con 64 colores y medimos, para cada una, la luminosidad de cada color y la diferencia CIEDE2000 entre colores consecutivos:
+
+```{python}
+# Definimos los extremos de la escala y las posiciones de interpolación.
+ramp_start_rgb = np.array(mpl.colors.to_rgb("#0D0887"))
+ramp_end_rgb = np.array(mpl.colors.to_rgb("#F0F921"))
+ramp_t = np.linspace(0, 1, 64)[:, None]
+
+# Interpolamos en sRGB y en CIELAB, volvemos a sRGB en el segundo caso y agregamos plasma.
+ramp_start_lab, ramp_end_lab = rgb2lab(np.array([[ramp_start_rgb, ramp_end_rgb]]))[0]
+ramps_rgb = {
+    "sRGB": (1 - ramp_t) * ramp_start_rgb + ramp_t * ramp_end_rgb,
+    "CIELAB": lab2rgb(((1 - ramp_t) * ramp_start_lab + ramp_t * ramp_end_lab)[None])[0],
+    "plasma": mpl.colormaps["plasma"](ramp_t[:, 0])[:, :3],
+}
+
+# Medimos la luminosidad y la diferencia entre colores consecutivos de cada escala.
+ramps_lab = {name_i: rgb2lab(rgb_i[None])[0] for name_i, rgb_i in ramps_rgb.items()}
+ramps_step_de = {
+    name_i: deltaE_ciede2000(lab_i[:-1], lab_i[1:])
+    for name_i, lab_i in ramps_lab.items()
+}
+
+for name_i, step_de_i in ramps_step_de.items():
+    print(
+        f"{name_i:>6}: paso mínimo {step_de_i.min():.2f}, "
+        f"paso máximo {step_de_i.max():.2f}, "
+        f"razón {step_de_i.max() / step_de_i.min():.1f}"
+    )
+```
+
+Dibujamos las tres escalas, su luminosidad y la diferencia entre colores consecutivos. Identificamos cada escala con un estilo de línea, porque sus colores son justamente lo que estamos comparando:
+
+```{python}
+#| label: fig-interpolacion-srgb-cielab
+#| fig-cap: "Tres escalas de 64 colores entre los mismos extremos: (a) interpolada en sRGB, (b) interpolada en CIELAB y (c) la escala plasma de Matplotlib. El panel (d) muestra la luminosidad L* de cada color y el panel (e), la diferencia CIEDE2000 entre colores consecutivos. La escala interpolada en sRGB tiene una luminosidad curva y pasos muy desiguales; la interpolada en CIELAB, una luminosidad lineal y pasos más parejos, y plasma, los pasos más parejos de las tres."
+# Creamos una grilla con tres franjas de color arriba y dos paneles de perfiles abajo.
+fig = plt.figure(figsize=(9, 6), layout="constrained")
+grid = fig.add_gridspec(
+    nrows=4,
+    ncols=2,
+    height_ratios=[0.3, 0.3, 0.3, 2],
+)
+strip_axes = [fig.add_subplot(grid[row_i, :]) for row_i in range(3)]
+profile_axes = [fig.add_subplot(grid[3, 0]), fig.add_subplot(grid[3, 1])]
+ramp_styles = {"sRGB": "--", "CIELAB": "-", "plasma": ":"}
+
+# Dibujamos cada escala como una franja de colores.
+for ax_i, letter_i, (name_i, rgb_i) in zip(strip_axes, "abc", ramps_rgb.items()):
+    ax_i.imshow(rgb_i[None], aspect="auto")
+    ax_i.set_axis_off()
+    ax_i.set_title(f"({letter_i}) {name_i}", loc="left", fontweight="bold")
+
+# Dibujamos la luminosidad y la diferencia entre colores consecutivos.
+for name_i, lab_i in ramps_lab.items():
+    profile_axes[0].plot(
+        ramp_t[:, 0],
+        lab_i[:, 0],
+        color="0.2",
+        linestyle=ramp_styles[name_i],
+        label=name_i,
+    )
+    profile_axes[1].plot(
+        ramp_t[1:, 0],
+        ramps_step_de[name_i],
+        color="0.2",
+        linestyle=ramp_styles[name_i],
+        label=name_i,
+    )
+profile_axes[0].set(xlabel="Posición en la escala", ylabel="Luminosidad L*")
+profile_axes[0].set_title("(d) Luminosidad", loc="left", fontweight="bold")
+profile_axes[0].legend(frameon=False)
+profile_axes[1].set(xlabel="Posición en la escala", ylabel="CIEDE2000 entre pasos")
+profile_axes[1].set_title("(e) Velocidad perceptual", loc="left", fontweight="bold")
+profile_axes[1].set_ylim(bottom=0)
+
+plt.show()
+```
+
+Al panel (e) lo llamaremos **velocidad perceptual**: Es la rapidez con que cambia el color percibido al avanzar por la escala, y una escala bien diseñada la mantiene constante, de modo que dos leyes que difieren en lo mismo se vean igual de distintas en cualquier parte de la escala. La escala interpolada en sRGB está lejos de ese ideal: Su paso más largo es 6.4 veces el más corto, y su luminosidad se curva. La interpolada en CIELAB tiene una luminosidad que crece en línea recta, como pide una escala secuencial, y una razón entre pasos de 2.8. No llega a ser constante porque CIEDE2000 corrige las distancias de CIELAB, sobre todo en la región de los azules, donde parte esta escala: Una recta en CIELAB tiene pasos iguales según la ecuación (2.7), pero no según CIEDE2000. `plasma`, diseñada en CAM02-UCS con un recorrido elegido para evitar esos problemas, logra la velocidad más pareja de las tres, con una razón de 3.3. La lección práctica es doble: Nunca interpolar colores en sRGB para representar datos ordenados, y, antes de diseñar una escala propia, revisar si alguna de las escalas perceptualmente uniformes ya disponibles resuelve el problema. ◼︎
+
+### Mapas secuenciales, divergentes y cualitativos
+
+Recordemos la clasificación de las escalas de color. Las **secuenciales** sirven para datos ordenados, como una ley o un esfuerzo, y su luminosidad debe variar de forma monótona. Las **divergentes** sirven para datos con un valor central significativo, como una ley de corte o una desviación respecto de un plan, y tienen dos ramas que se oscurecen desde un centro claro. Las **cualitativas** sirven para categorías sin orden, como minas o palas, y sus colores deben distinguirse entre sí sin sugerir un orden. Crameri, Shephard y Heron (2020) resumen los requisitos de una buena escala científica: Debe ser perceptualmente uniforme, perceptualmente ordenada (cuando los datos lo son), legible para personas con daltonismo y legible en escala de grises.
+
+La velocidad perceptual del ejemplo anterior nos da una forma precisa de explicar por qué `jet` inventa fronteras, que en la clase de gráficos en 2D vimos a través de su luminosidad. Una frontera aparente es un lugar donde el color percibido cambia mucho más rápido que en sus alrededores, aunque los datos cambien al mismo ritmo.
+
+**Ejemplo 2.11 – Por qué `jet` inventa fronteras:** Comparemos cuatro escalas: `jet`, la antigua escala por defecto de <strong><font color='dodgerblue'>MATLAB</font></strong>; `turbo`, una versión mejorada del arcoíris publicada por Google en 2019 e incluida en <strong><font color='darkmagenta'>Matplotlib</font></strong>; `viridis`, la escala por defecto de <strong><font color='darkmagenta'>Matplotlib</font></strong>, y `cividis`, diseñada para el daltonismo. Para cada una calculamos la luminosidad de 256 colores con `rgb2lab()` y la diferencia CIEDE2000 entre colores consecutivos, y resumimos tres indicadores: Si la luminosidad es monótona, la **longitud perceptual** total de la escala, que es la suma de los pasos, y la razón entre el paso máximo y el paso medio, que mide qué tan desigual es su velocidad:
+
+```{python}
+# Calculamos la luminosidad y la velocidad perceptual de cuatro escalas de color.
+colormap_names = ["jet", "turbo", "viridis", "cividis"]
+colormap_positions = np.linspace(0, 1, 256)
+colormap_lab = {
+    name_i: rgb2lab(mpl.colormaps[name_i](colormap_positions)[None, :, :3])[0]
+    for name_i in colormap_names
+}
+colormap_step_de = {
+    name_i: deltaE_ciede2000(lab_i[:-1], lab_i[1:])
+    for name_i, lab_i in colormap_lab.items()
+}
+
+# Resumimos los indicadores de cada escala.
+colormap_table = pd.DataFrame(
+    {
+        "monotonic_lightness": {
+            name_i: bool(
+                np.all(np.diff(lab_i[:, 0]) >= 0) or np.all(np.diff(lab_i[:, 0]) <= 0)
+            )
+            for name_i, lab_i in colormap_lab.items()
+        },
+        "perceptual_length": {
+            name_i: step_de_i.sum()
+            for name_i, step_de_i in colormap_step_de.items()
+        },
+        "max_to_mean_step": {
+            name_i: step_de_i.max() / step_de_i.mean()
+            for name_i, step_de_i in colormap_step_de.items()
+        },
+    }
+)
+
+colormap_table.round(2)
+```
+
+Dibujamos los perfiles de luminosidad en la fila superior y la velocidad perceptual en la inferior, coloreando cada punto con su propio color:
+
+```{python}
+#| label: fig-velocidad-perceptual-escalas
+#| fig-cap: "Luminosidad L* (fila superior) y velocidad perceptual, medida como la diferencia CIEDE2000 entre colores consecutivos (fila inferior), a lo largo de cuatro escalas de color. Las escalas viridis y cividis tienen una luminosidad monótona y una velocidad casi constante. La escala jet sube y baja en luminosidad y su velocidad tiene peaks agudos en el cian y el amarillo, donde aparecen fronteras que no existen en los datos; turbo suaviza esos peaks, pero conserva una luminosidad que sube y baja."
+# Creamos una grilla de 2 x 4 paneles que comparten los ejes de cada fila.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=4,
+    figsize=(9, 4.8),
+    sharex=True,
+    sharey="row",
+    layout="constrained",
+)
+
+# Dibujamos la luminosidad y la velocidad perceptual de cada escala.
+for i, name_i in enumerate(colormap_names):
+    colors_i = mpl.colormaps[name_i](colormap_positions)
+    axes[0, i].scatter(
+        colormap_positions,
+        colormap_lab[name_i][:, 0],
+        c=colors_i,
+        s=6,
+    )
+    axes[1, i].scatter(
+        colormap_positions[1:],
+        colormap_step_de[name_i],
+        c=colors_i[1:],
+        s=6,
+    )
+    axes[0, i].set_title(name_i, loc="left", fontweight="bold", family="monospace")
+    axes[1, i].set_xticks([0, 0.5, 1])
+
+axes[0, 0].set_ylabel("Luminosidad L*")
+axes[0, 0].set_ylim(0, 100)
+axes[1, 0].set_ylabel("CIEDE2000\nentre pasos")
+axes[1, 0].set_ylim(bottom=0)
+fig.supxlabel("Posición en la escala")
+
+plt.show()
+```
+
+La fila inferior es la explicación cuantitativa de las fronteras de `jet`. Su velocidad perceptual tiene peaks agudos, de casi tres veces su paso medio, justo donde la escala atraviesa el cian y el amarillo: En esas posiciones, una pequeña diferencia en los datos produce un gran salto de color, y el ojo lo lee como un borde. Entre los peaks, en los tramos azul y verde, la velocidad cae y valores distintos se ven parecidos. Notemos además que la longitud perceptual de `jet` es casi el doble que la de `viridis`. Eso explica su atractivo, porque recorre muchos colores, y también su problema, porque esos colores no se reparten de forma pareja. `turbo` reduce la razón entre el paso máximo y el medio, pero su luminosidad sigue subiendo y bajando, de modo que sus dos extremos son oscuros y se confunden en escala de grises. `viridis` y `cividis` cumplen las dos condiciones a la vez. ◼︎
+
+**Ejemplo 2.12 – La sección del modelo de bloques en <font color='darkmagenta'>Plotly</font>:** Llevemos la discusión a los datos. Dibujemos la sección del modelo de bloques con tres escalas: `Jet`, `Cividis` y una escala divergente centrada en una ley de corte. La **ley de corte** es la ley mínima que debe tener un bloque para que convenga procesarlo como mineral en vez de enviarlo al botadero; usaremos un valor ilustrativo de 0.3% de cobre. Como la sección es bimodal, con casi todos los bloques bajo 0.2% o sobre 0.5%, la pregunta que más interesa a un planificador es qué bloques quedan sobre la ley de corte, y eso es exactamente lo que una escala divergente centrada en ella permite leer.
+
+En <strong><font color='darkmagenta'>Plotly</font></strong>, una escala de color propia es una lista de pares `[posición, color]`, donde la posición va de 0 a 1 sobre el rango entre `zmin` y `zmax`. Fijamos ese rango entre 0% y 3% para las tres versiones y calculamos la posición que corresponde a la ley de corte. A la izquierda de ella, un azul que se aclara hasta un gris casi blanco; a la derecha, un naranjo que se oscurece hasta un café. Calculamos también la mediana de las leyes del mineral y la ley que corresponde al peak de velocidad perceptual de `jet` que encontramos en el ejemplo anterior, porque nos ayudarán a interpretar la figura:
+
+```{python}
+# Fijamos la ley de corte y el rango común de las escalas, en % de cobre.
+cutoff_grade_pct = 0.3
+grade_range_pct = (0, 3)
+
+# Calculamos la posición de la ley de corte en la escala y construimos la escala divergente.
+cutoff_position = (cutoff_grade_pct - grade_range_pct[0]) / (
+    grade_range_pct[1] - grade_range_pct[0]
+)
+cutoff_colorscale = [
+    [0, "#08519c"],
+    [cutoff_position, "#f2f2f2"],
+    [cutoff_position + 0.15, "#fdae6b"],
+    [1, "#7f2704"],
+]
+
+# Contamos los bloques sobre la ley de corte y calculamos la mediana de sus leyes.
+above_cutoff_fraction = (block_grades > cutoff_grade_pct).mean()
+ore_median_pct = np.median(block_grades[block_grades > cutoff_grade_pct])
+
+# Ubicamos la ley que coincide con el peak de velocidad perceptual de jet.
+jet_peak_position = colormap_positions[1:][colormap_step_de["jet"].argmax()]
+jet_peak_grade_pct = grade_range_pct[0] + jet_peak_position * (
+    grade_range_pct[1] - grade_range_pct[0]
+)
+
+print(f"Posición de la ley de corte en la escala: {cutoff_position:.2f}")
+print(f"Bloques sobre la ley de corte: {above_cutoff_fraction:.1%}")
+print(f"Mediana de las leyes sobre la ley de corte: {ore_median_pct:.2f}%")
+print(f"Ley en el peak de velocidad perceptual de jet: {jet_peak_grade_pct:.2f}%")
+```
+
+Construimos ahora la figura con tres paneles, uno sobre otro, cada uno con su propia barra de color. Para ubicar cada barra junto a su panel leemos el dominio vertical del panel, el intervalo de la figura entre 0 y 1 que ocupa, con `get_subplot()`. La etiqueta emergente muestra el nivel, el bloque y la ley:
+
+```{python}
+#| label: fig-modelo-de-bloques-escalas
+#| fig-cap: "Sección vertical del modelo de bloques con tres escalas de color, todas entre 0% y 3% de cobre. Con Jet, el mineral se divide en celdas cian y verdes según queden a uno u otro lado de la ley en que la escala cambia de color más rápido, una frontera que no corresponde a ninguna ley especial. Con Cividis, la ley crece de forma pareja del azul oscuro al amarillo. La escala divergente, centrada en una ley de corte ilustrativa de 0.3%, separa de inmediato el mineral (naranjo) del estéril (azul)."
+# Creamos tres paneles, uno sobre otro, que comparten ambos ejes.
+fig = make_subplots(
+    rows=3,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.07,
+    subplot_titles=[
+        "Jet",
+        "Cividis",
+        "Divergente centrada en la ley de corte",
+    ],
+)
+
+# Agregamos la sección con cada escala y una barra de color junto a cada panel.
+for row_i, colorscale_i in enumerate(["Jet", "Cividis", cutoff_colorscale], start=1):
+    domain_i = fig.get_subplot(row_i, 1).yaxis.domain
+    fig.add_trace(
+        go.Heatmap(
+            z=block_grades,
+            zmin=grade_range_pct[0],
+            zmax=grade_range_pct[1],
+            colorscale=colorscale_i,
+            colorbar=dict(
+                title=dict(text="Cu (%)"),
+                y=(domain_i[0] + domain_i[1]) / 2,
+                len=(domain_i[1] - domain_i[0]),
+                thickness=14,
+            ),
+            hovertemplate=(
+                "Nivel %{y}<br>Bloque %{x}<br>Ley: %{z:.2f}% Cu<extra></extra>"
+            ),
+        ),
+        row=row_i,
+        col=1,
+    )
+
+# Invertimos el eje vertical para que el nivel superior quede arriba y fijamos la escala.
+fig.update_yaxes(
+    autorange="reversed",
+    scaleanchor="x",
+    showgrid=False,
+)
+fig.update_xaxes(showgrid=False)
+fig.update_xaxes(title_text="Bloque", row=3, col=1)
+fig.update_yaxes(title_text="Nivel", row=2, col=1)
+fig.update_layout(
+    title_text="Ley de cobre en una sección del modelo de bloques",
+    height=980,
+)
+style_panel_titles(fig)
+
+show_plotly(fig)
+```
+
+Las tres versiones muestran los mismos 4588 bloques y, sin embargo, no se leen igual. La sección tiene un fondo de estéril y un cuerpo mineralizado irregular, en el que las leyes varían mucho de un bloque al vecino. Con `Jet`, ese cuerpo se ve como un mosaico de celdas cian y celdas verdes, con algunos amarillos y rojos aislados, y la división entre cian y verde llama la atención como si separara dos tipos de mineral. No los separa: Según el ejemplo anterior, la velocidad perceptual de `jet` tiene su peak más agudo cerca de la posición 0.36, que con nuestro rango corresponde a una ley de 1.07%, prácticamente la mediana de las leyes del mineral, de 1.11%. La escala pone su frontera más visible justo en el centro de la distribución, de modo que la mitad del mineral queda de un color y la otra mitad de otro. Además, los bloques más ricos, en rojo oscuro, tienen una luminosidad más cercana a la del estéril, en azul oscuro, que a la de las leyes medias, porque los dos extremos de `Jet` son oscuros.
+
+Con `Cividis`, la ley crece de forma pareja desde el azul oscuro del estéril hasta el amarillo de los pocos bloques más ricos, y el mineral se ve como lo que es: Un cuerpo de leyes intermedias con variaciones locales, sin fronteras internas. La escala divergente responde una pregunta distinta y muy concreta: El 27.1% de los bloques queda sobre la ley de corte, y su contorno se lee de inmediato. Notemos que esta última escala es adecuada sólo porque la ley de corte es un valor significativo para quien lee; si cambiara la ley de corte, habría que mover el centro de la escala. La etiqueta emergente, por su parte, entrega la ley exacta de cada bloque, de modo que ninguna de las tres escalas necesita resolver diferencias finas por sí sola. ◼︎
+
+### Simulación del daltonismo
+
+La retina humana tiene tres tipos de conos, las células que perciben el color, con sensibilidades máximas en longitudes de onda largas, medias y cortas: Los conos L, M y S, que de forma aproximada responden al rojo, al verde y al azul. En el **daltonismo**, o deficiencia de la visión del color, uno de esos tipos falta o tiene su sensibilidad desplazada. Si falta por completo, hablamos de **dicromacia**: **Protanopía** si faltan los conos L, **deuteranopía** si faltan los M y **tritanopía** si faltan los S. Si están presentes pero desplazados, hablamos de **tricromacia anómala**, con los nombres correspondientes de protanomalía, deuteranomalía y tritanomalía, cuya **severidad** varía de una persona a otra. Las deficiencias rojo–verde, las de los conos L y M, afectan a cerca de un 8% de los hombres y a un 0.5% de las mujeres de ascendencia europea; la deuteranomalía es la más frecuente, y la tritanopía es muy rara.
+
+Machado, Oliveira y Fernandes (2009) propusieron un modelo fisiológico que simula cada una de estas condiciones. Su resultado práctico es una matriz $\mathbf{M}$ de 3 $\times$ 3 para cada tipo y cada severidad, que actúa sobre los componentes **lineales** de cada color, los de la ecuación (2.5):
+
+::: {.eq-scroll}
+$$
+\mathbf{c}_{\text{sim}} = \mathbf{M}\,\mathbf{c}_{\text{lin}} \quad ;\quad \mathbf{c}_{\text{lin}} = \begin{bmatrix} R_{\text{lin}} \\ G_{\text{lin}} \\ B_{\text{lin}} \end{bmatrix}
+\tag{2.8}
+$$
+:::
+
+El resultado $\mathbf{c}_{\text{sim}}$ se recorta al intervalo $[0, 1]$ y se vuelve a codificar en sRGB invirtiendo la ecuación (2.5). Cada fila de las matrices suma $1$, de modo que los grises, cuyos tres componentes son iguales, no cambian: Una persona con daltonismo ve los grises igual que cualquiera. Los autores publican las matrices para severidades entre 0 y 1, en pasos de 0.1. Usaremos las de severidad 1, que corresponden a la dicromacia y representan el caso más exigente; una persona con tricromacia anómala verá algo intermedio entre la figura original y la simulada.
+
+::: {.callout-note}
+## Librerías que ya lo hacen
+
+La librería <strong><font color='darkmagenta'>Colorspacious</font></strong> implementa el modelo de Machado y otros con todas las severidades, y las librerías <strong><font color='darkmagenta'>Colorcet</font></strong> y <strong><font color='darkmagenta'>Cmcrameri</font></strong> ofrecen escalas perceptualmente uniformes listas para usar, las segundas diseñadas por Crameri. No las necesitamos: La simulación de severidad 1 son tres matrices y dos conversiones, y escribirlas nos permite entender exactamente qué hacen.
+:::
+
+Escribimos las tres matrices de severidad 1 publicadas por Machado, Oliveira y Fernandes (2009) en un diccionario:
+
+```{python}
+# Definimos las matrices de simulación de severidad 1 de Machado, Oliveira y Fernandes (2009).
+CVD_MATRICES = {
+    "Protanopía": np.array(
+        [
+            [0.152286, 1.052583, -0.204868],
+            [0.114503, 0.786281, 0.099216],
+            [-0.003882, -0.048116, 1.051998],
+        ]
+    ),
+    "Deuteranopía": np.array(
+        [
+            [0.367322, 0.860646, -0.227968],
+            [0.280085, 0.672501, 0.047413],
+            [-0.011820, 0.042940, 0.968881],
+        ]
+    ),
+    "Tritanopía": np.array(
+        [
+            [1.255528, -0.076749, -0.178779],
+            [-0.078411, 0.930809, 0.147602],
+            [0.004733, 0.691367, 0.303900],
+        ]
+    ),
+}
+```
+
+Ahora definimos tres funciones: Las dos conversiones entre componentes codificados y lineales de la ecuación (2.5) y la simulación de la ecuación (2.8). Escribimos la simulación de modo que acepte cualquier arreglo cuya última dimensión tenga los tres componentes, sea una lista de colores o una imagen completa; por eso multiplicamos por la traspuesta de la matriz, que aplica la ecuación (2.8) a cada color sin recorrerlos uno a uno:
+
+```{python}
+def srgb_to_linear(rgb):
+    """
+    Deshace la corrección gamma de sRGB, según la ecuación (2.5).
+
+    Parámetros:
+    -----------
+    rgb : Arreglo con componentes sRGB entre 0 y 1 en su última dimensión.
+
+    Retorna:
+    --------
+    Arreglo con los componentes lineales.
+    """
+    rgb = np.asarray(rgb, dtype=float)
+    return np.where(
+        rgb <= 0.04045,
+        rgb / 12.92,
+        ((rgb + 0.055) / 1.055) ** 2.4,
+    )
+
+
+def linear_to_srgb(linear):
+    """
+    Aplica la corrección gamma de sRGB, la inversa de la ecuación (2.5).
+
+    Parámetros:
+    -----------
+    linear : Arreglo con componentes lineales entre 0 y 1.
+
+    Retorna:
+    --------
+    Arreglo con los componentes sRGB.
+    """
+    return np.where(
+        linear <= 0.0031308,
+        12.92 * linear,
+        1.055 * linear ** (1 / 2.4) - 0.055,
+    )
+
+
+def simulate_cvd(rgb, deficiency):
+    """
+    Simula cómo ve los colores una persona con dicromacia, según la ecuación (2.8).
+
+    Parámetros:
+    -----------
+    rgb : Arreglo con componentes sRGB entre 0 y 1 en su última dimensión.
+    deficiency : Nombre de la deficiencia, una de las claves de CVD_MATRICES.
+
+    Retorna:
+    --------
+    Arreglo de la misma forma con los colores simulados, en sRGB.
+    """
+    rgb = np.asarray(rgb, dtype=float)[..., :3]
+    linear = srgb_to_linear(rgb) @ CVD_MATRICES[deficiency].T
+    return linear_to_srgb(np.clip(linear, 0, 1))
+```
+
+Comprobemos dos propiedades antes de usar las funciones: Que un gris no cambia y que el verde y el rojo del semáforo se acercan mucho en la simulación de deuteranopía:
+
+```{python}
+# Comprobamos que un gris no cambia con ninguna simulación.
+gray_rgb = np.array([0.5, 0.5, 0.5])
+for deficiency_i in CVD_MATRICES:
+    print(f"{deficiency_i:>13}: {simulate_cvd(gray_rgb, deficiency_i).round(4)}")
+
+# Medimos la diferencia entre el verde y el rojo del semáforo, con y sin simulación.
+semaphore_rgb = np.array([mpl.colors.to_rgb("#2E7D32"), mpl.colors.to_rgb("#C62828")])
+for deficiency_i in [None, *CVD_MATRICES]:
+    rgb_i = semaphore_rgb if deficiency_i is None else simulate_cvd(semaphore_rgb, deficiency_i)
+    lab_i = rgb2lab(rgb_i[None])[0]
+    print(
+        f"{deficiency_i or 'Visión típica':>13}: "
+        f"CIEDE2000 entre verde y rojo = {deltaE_ciede2000(lab_i[0], lab_i[1]):.1f}"
+    )
+```
+
+El gris sale intacto de las tres simulaciones. El verde y el rojo del semáforo, en cambio, pasan de una diferencia CIEDE2000 de 63.5 con visión típica a una de sólo 6.6 con deuteranopía: Dos colores que se distinguen sin esfuerzo se vuelven dos tonos de un mismo ocre, con luminosidades casi iguales.
+
+**Ejemplo 2.13 – Cómo se ve la sección del modelo de bloques:** Apliquemos la simulación a la sección del modelo de bloques pintada con `jet` y con `cividis`. Primero convertimos las leyes en imágenes RGB con cada escala, normalizando entre 0% y 3%, y después simulamos la deuteranopía y la protanopía sobre cada imagen completa:
+
+```{python}
+# Normalizamos las leyes y las pintamos con cada escala de color.
+grade_norm = mpl.colors.Normalize(*grade_range_pct)
+section_rgb = {
+    name_i: mpl.colormaps[name_i](grade_norm(block_grades))[..., :3]
+    for name_i in ["jet", "cividis"]
+}
+
+# Simulamos la deuteranopía y la protanopía sobre cada imagen.
+section_views = {
+    (name_i, view_j): (
+        rgb_i if view_j == "Visión típica" else simulate_cvd(rgb_i, view_j)
+    )
+    for name_i, rgb_i in section_rgb.items()
+    for view_j in ["Visión típica", "Deuteranopía", "Protanopía"]
+}
+
+print(f"Imágenes simuladas: {len(section_views)}, de forma {section_views[('jet', 'Deuteranopía')].shape}")
+```
+
+Para cuantificar lo que veremos, mediremos la longitud perceptual de cada escala bajo cada simulación, ahora incluida la tritanopía, con la misma suma de pasos CIEDE2000 del ejemplo (2.11). Definimos una función que la calcula para cualquier lista de colores:
+
+```{python}
+def perceptual_length(rgb):
+    """
+    Suma las diferencias CIEDE2000 entre colores consecutivos de una escala.
+
+    Parámetros:
+    -----------
+    rgb : Arreglo de colores sRGB de forma (n, 3).
+
+    Retorna:
+    --------
+    Longitud perceptual de la escala.
+    """
+    lab = rgb2lab(np.asarray(rgb)[None])[0]
+    return deltaE_ciede2000(lab[:-1], lab[1:]).sum()
+```
+
+Aplicamos la función en dos tramos de cada escala: La escala completa y el tramo que ocupan las leyes del mineral en esta sección, entre los percentiles 5 y 95 de las leyes sobre la ley de corte. El segundo tramo es el que decide si podemos distinguir zonas más ricas y más pobres dentro del cuerpo mineralizado:
+
+```{python}
+# Definimos el tramo de la escala que ocupan las leyes del mineral, entre sus percentiles 5 y 95.
+ore_grades_pct = block_grades[block_grades > cutoff_grade_pct]
+ore_low_pct, ore_high_pct = np.percentile(ore_grades_pct, [5, 95])
+scale_ranges = {
+    "Escala completa": colormap_positions,
+    "Tramo del mineral": np.linspace(grade_norm(ore_low_pct), grade_norm(ore_high_pct), 128),
+}
+
+# Calculamos la longitud perceptual de jet y cividis en cada tramo y con cada forma de visión.
+length_table = pd.DataFrame(
+    {
+        view_i: {
+            (name_j, range_k): perceptual_length(
+                mpl.colormaps[name_j](positions_k)[:, :3]
+                if view_i == "Visión típica"
+                else simulate_cvd(mpl.colormaps[name_j](positions_k), view_i)
+            )
+            for name_j in ["jet", "cividis"]
+            for range_k, positions_k in scale_ranges.items()
+        }
+        for view_i in ["Visión típica", *CVD_MATRICES]
+    }
+)
+
+print(f"Tramo del mineral: {ore_low_pct:.2f}% a {ore_high_pct:.2f}% de cobre")
+length_table.round(1)
+```
+
+Dibujamos las seis imágenes en una grilla, con una fila por escala y una columna por forma de visión:
+
+```{python}
+#| label: fig-modelo-de-bloques-daltonismo
+#| fig-cap: "Sección del modelo de bloques pintada con jet (fila superior) y cividis (fila inferior), tal como la ve una persona con visión típica y como la verían personas con deuteranopía y protanopía, según el modelo de Machado, Oliveira y Fernandes (2009). Con jet, los cian y verdes del mineral se vuelven grises y cremas, y los rojos, ocres oscuros; cividis se ve prácticamente igual en las tres columnas."
+# Creamos una grilla de 2 x 3 paneles sin ejes.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=3,
+    figsize=(9, 5.4),
+    layout="constrained",
+)
+
+# Dibujamos cada combinación de escala y forma de visión.
+for (name_i, view_i), ax_i in zip(section_views, axes.flat):
+    ax_i.imshow(
+        section_views[(name_i, view_i)],
+        interpolation="nearest",
+    )
+    ax_i.set_axis_off()
+    ax_i.set_title(f"{name_i}, {view_i.lower()}", loc="left", fontweight="bold")
+
+plt.show()
+```
+
+La tabla matiza la primera impresión. Con deuteranopía, la longitud perceptual de `jet` en la escala completa cae de 234.5 a 177.7, cerca de un 24%, y en el tramo del mineral, entre 0.64% y 1.81% de cobre, de 106.1 a 90.6. Aun simulada, `jet` conserva más contraste total que `cividis`, cuya longitud apenas cambia, de 87.3 a 88.4. ¿Dónde está, entonces, el problema? En dos lugares que la longitud total no captura.
+
+El primero son los nombres de los colores. En la fila superior de la @fig-modelo-de-bloques-daltonismo, los cian y los verdes que con visión típica marcan las leyes medias del mineral se ven, con deuteranopía y protanopía, como grises y cremas, y los rojos de las leyes más altas, como ocres oscuros. Un informe que hable de “las zonas verdes” o de “los bloques rojos” deja de tener referente para quien no distingue esos colores. El segundo es el orden: Como vimos en el ejemplo (2.11), la luminosidad de `jet` sube y baja, y lo sigue haciendo en las versiones simuladas, de modo que, con cualquier forma de visión, el color no permite ordenar las leyes sin consultar la barra de color. `cividis`, en cambio, se ve prácticamente igual en las tres columnas, porque fue diseñada para variar sobre todo en luminosidad y en el eje azul–amarillo, que las deficiencias rojo–verde conservan. Con tritanopía, la deficiencia más rara, ambas escalas pierden contraste, `cividis` de 87.3 a 76.2, pero conserva su luminosidad monótona y, con ella, el orden de las leyes. ◼︎
+
+**Ejemplo 2.14 – ¿Se distinguen los colores de una paleta?:** Para una paleta cualitativa, la pregunta relevante no es la longitud de un recorrido sino si cada color se distingue de todos los demás. Un buen resumen es la **diferencia mínima** entre todos los pares de colores de la paleta: Si dos colores se confunden, la paleta falla para esas dos categorías, aunque las demás se distingan bien. Comparemos tres paletas: `tab10`, la paleta cualitativa por defecto de <strong><font color='darkmagenta'>Matplotlib</font></strong>; la de <strong><font color='darkmagenta'>Plotly</font></strong>, que usamos por defecto en todo el módulo anterior, y la de Okabe e Ito. Definimos una función que calcula la diferencia CIEDE2000 mínima entre pares y retorna también cuál es el par más parecido:
+
+```{python}
+def min_pairwise_difference(hex_colors, deficiency=None):
+    """
+    Calcula la menor diferencia CIEDE2000 entre los pares de colores de una paleta.
+
+    Parámetros:
+    -----------
+    hex_colors : Lista de colores en formato hexadecimal.
+    deficiency : Deficiencia por simular, o None para la visión típica.
+
+    Retorna:
+    --------
+    Tupla con la diferencia mínima y el par de colores más parecido.
+    """
+    rgb = np.array([mpl.colors.to_rgb(hex_i) for hex_i in hex_colors])
+    if deficiency is not None:
+        rgb = simulate_cvd(rgb, deficiency)
+    lab = rgb2lab(rgb[None])[0]
+    pairs = list(combinations(range(len(hex_colors)), 2))
+    differences = [deltaE_ciede2000(lab[i], lab[j]) for i, j in pairs]
+    closest_i, closest_j = pairs[int(np.argmin(differences))]
+    return min(differences), (hex_colors[closest_i], hex_colors[closest_j])
+```
+
+Definimos las paletas y calculamos la diferencia mínima con visión típica y con cada simulación:
+
+```{python}
+# Definimos las tres paletas cualitativas que compararemos.
+qualitative_palettes = {
+    "tab10": [mpl.colors.to_hex(color_i) for color_i in mpl.colormaps["tab10"].colors],
+    "Plotly": px.colors.qualitative.Plotly,
+    "Okabe e Ito": [
+        "#E69F00",
+        "#56B4E9",
+        "#009E73",
+        "#F0E442",
+        "#0072B2",
+        "#D55E00",
+        "#CC79A7",
+        "#000000",
+    ],
+}
+vision_types = [None, *CVD_MATRICES]
+
+# Calculamos la diferencia mínima de cada paleta con cada forma de visión.
+palette_table = pd.DataFrame(
+    {
+        deficiency_i or "Visión típica": {
+            name_j: min_pairwise_difference(colors_j, deficiency_i)[0]
+            for name_j, colors_j in qualitative_palettes.items()
+        }
+        for deficiency_i in vision_types
+    }
+)
+
+palette_table.round(1)
+```
+
+Revisemos también qué pares son los más parecidos en la simulación de protanopía:
+
+```{python}
+# Identificamos el par de colores más parecido de cada paleta con protanopía.
+for name_i, colors_i in qualitative_palettes.items():
+    difference_i, pair_i = min_pairwise_difference(colors_i, "Protanopía")
+    print(f"{name_i:>12}: {pair_i[0]} y {pair_i[1]}, CIEDE2000 = {difference_i:.1f}")
+```
+
+Finalmente, dibujamos los colores de cada paleta con visión típica y con las tres simulaciones. Primero preparamos los colores de cada fila:
+
+```{python}
+# Preparamos los colores de cada paleta con cada forma de visión.
+swatch_rows = [
+    (
+        f"{name_i} - {deficiency_j or 'Visión típica'}",
+        np.array([mpl.colors.to_rgb(hex_k) for hex_k in colors_i])
+        if deficiency_j is None
+        else simulate_cvd(
+            np.array([mpl.colors.to_rgb(hex_k) for hex_k in colors_i]),
+            deficiency_j,
+        ),
+    )
+    for name_i, colors_i in qualitative_palettes.items()
+    for deficiency_j in vision_types
+]
+```
+
+Y construimos la figura, una fila por combinación:
+
+```{python}
+#| label: fig-paletas-daltonismo
+#| fig-cap: "Tres paletas cualitativas con visión típica y con las simulaciones de protanopía, deuteranopía y tritanopía. En tab10 y en la paleta por defecto de Plotly, varios pares de colores se vuelven casi idénticos con las deficiencias rojo–verde; en la paleta de Okabe e Ito, todos los colores siguen distinguiéndose, aunque algunos se acercan."
+# Creamos un panel delgado por combinación de paleta y forma de visión.
+fig, axes = plt.subplots(
+    nrows=len(swatch_rows),
+    figsize=(9, 6.6),
+    layout="constrained",
+)
+
+# Dibujamos cada fila de colores con su rótulo a la izquierda.
+for ax_i, (label_i, rgb_i) in zip(axes, swatch_rows):
+    ax_i.imshow(rgb_i[None], aspect="auto")
+    ax_i.set_xticks([])
+    ax_i.set_yticks([0], [label_i])
+    ax_i.grid(False)
+    for spine_j in ax_i.spines.values():
+        spine_j.set_visible(False)
+
+plt.show()
+```
+
+La tabla resume lo que muestra la figura. Con visión típica, las tres paletas son razonables, aunque la de <strong><font color='darkmagenta'>Plotly</font></strong> ya tiene su par más cercano a una diferencia de 12.6, la de su azul y su morado. Con protanopía, `tab10` cae a 1.3, porque su naranjo y su verde se vuelven prácticamente el mismo color, y la de <strong><font color='darkmagenta'>Plotly</font></strong> cae a 0.7, porque su azul y su morado se funden. La paleta de Okabe e Ito conserva diferencias mínimas sobre 10 con las tres simulaciones, que es justamente para lo que fue diseñada. Ojo con una lectura apresurada: Una diferencia mínima de 11 no significa que cualquier par de esa paleta funcione en cualquier figura. Su amarillo, por ejemplo, tiene una luminosidad muy alta y se pierde sobre un fondo blanco, de modo que conviene reservarlo para áreas grandes o usarlo con un borde. ◼︎
+
+**Ejemplo 2.15 – Un semáforo de cumplimiento:** Los semáforos verde–amarillo–rojo son el lenguaje habitual de los tableros de cumplimiento, y la deuteranopía es su peor escenario. Consideremos el tratamiento medio semanal del molino durante 2025 comparado con una meta de 2850 t/h, un valor ilustrativo que fijamos para el ejemplo. La versión habitual pinta cada barra de verde si la semana cumplió la meta y de rojo si no; la versión rediseñada dibuja la desviación respecto de la meta, de modo que el signo queda codificado por la posición sobre o bajo la línea de cero, y usa el azul y el naranjo bermellón de la paleta de Okabe e Ito como refuerzo. Preparamos los datos semanales:
+
+```{python}
+# Fijamos una meta ilustrativa de tratamiento, en t/h.
+feed_target_tph = 2850
+
+# Calculamos el tratamiento medio semanal de 2025 y su desviación respecto de la meta.
+weekly_feed = (
+    sag["fresh_feed_tph"]
+    .where(is_running)
+    .loc["2025"]
+    .resample("W-SUN")
+    .mean()
+    .to_frame("feed_tph")
+    .assign(
+        deviation_tph=lambda df: df["feed_tph"] - feed_target_tph,
+        meets_target=lambda df: df["feed_tph"].ge(feed_target_tph),
+    )
+)
+
+print(f"Semanas: {len(weekly_feed)}, semanas que cumplen la meta: {weekly_feed['meets_target'].sum()}")
+```
+
+Preparamos los colores de cada versión con visión típica y con deuteranopía, medimos la diferencia entre los dos colores de cada par y asignamos a cada semana el color que le corresponde:
+
+```{python}
+# Definimos los pares de colores de cada versión: Cumple y no cumple.
+semaphore_pairs = {
+    "Semáforo": ("#2E7D32", "#C62828"),
+    "Okabe e Ito": ("#0072B2", "#D55E00"),
+}
+
+# Simulamos cada par con deuteranopía y medimos su diferencia.
+semaphore_views = {}
+for version_i, pair_i in semaphore_pairs.items():
+    rgb_i = np.array([mpl.colors.to_rgb(hex_j) for hex_j in pair_i])
+    for view_j in ["Visión típica", "Deuteranopía"]:
+        view_rgb_ij = rgb_i if view_j == "Visión típica" else simulate_cvd(rgb_i, view_j)
+        lab_ij = rgb2lab(view_rgb_ij[None])[0]
+        semaphore_views[(version_i, view_j)] = {
+            "colors": view_rgb_ij,
+            "difference": deltaE_ciede2000(lab_ij[0], lab_ij[1]),
+        }
+
+# Asignamos a cada semana el color de su cumplimiento, en cada versión y forma de visión.
+semaphore_bar_colors = {
+    key_i: [
+        view_i["colors"][0] if meets_j else view_i["colors"][1]
+        for meets_j in weekly_feed["meets_target"]
+    ]
+    for key_i, view_i in semaphore_views.items()
+}
+
+for key_i, view_i in semaphore_views.items():
+    print(f"{key_i[0]:>12}, {key_i[1]:<13}: CIEDE2000 = {view_i['difference']:.1f}")
+```
+
+Construimos la figura con una fila por versión y una columna por forma de visión:
+
+```{python}
+#| label: fig-semaforo-daltonismo
+#| fig-cap: "Tratamiento medio semanal del molino SAG durante 2025 respecto de una meta ilustrativa de 2850 t/h. Fila superior: Barras de tratamiento pintadas de verde o rojo según el cumplimiento. Fila inferior: Barras de desviación respecto de la meta, con el signo codificado por la posición y reforzado por el azul y el bermellón de Okabe e Ito. Columna derecha: Los mismos colores simulados con deuteranopía, en que el verde y el rojo se confunden."
+# Creamos una grilla de 2 x 2 paneles; cada fila comparte su eje vertical.
+fig, axes = plt.subplots(
+    nrows=2,
+    ncols=2,
+    figsize=(9, 5.6),
+    sharex=True,
+    sharey="row",
+    layout="constrained",
+)
+
+# Dibujamos cada versión con cada forma de visión.
+for i, view_i in enumerate(["Visión típica", "Deuteranopía"]):
+    axes[0, i].bar(
+        weekly_feed.index,
+        weekly_feed["feed_tph"],
+        width=5,
+        color=semaphore_bar_colors[("Semáforo", view_i)],
+    )
+    axes[0, i].set_ylim(2000, 3300)
+    axes[0, i].set_title(f"Semáforo, {view_i.lower()}", loc="left", fontweight="bold")
+    axes[1, i].bar(
+        weekly_feed.index,
+        weekly_feed["deviation_tph"],
+        width=5,
+        color=semaphore_bar_colors[("Okabe e Ito", view_i)],
+    )
+    axes[1, i].axhline(0, color="0.2", linewidth=1)
+    axes[1, i].set_title(f"Desviación, {view_i.lower()}", loc="left", fontweight="bold")
+    axes[1, i].xaxis.set_major_formatter(mdates.DateFormatter("%m-%y"))
+
+axes[0, 0].set_ylabel("Tratamiento (t/h)")
+axes[1, 0].set_ylabel("Desviación (t/h)")
+
+plt.show()
+```
+
+Con visión típica, las dos versiones comunican el cumplimiento. Con deuteranopía, el semáforo pierde casi todo: La diferencia entre sus dos colores cae de 63.5 a 6.6, y quien lee debe comparar cada barra con la meta, que ni siquiera está dibujada. Notemos además que las barras de la fila superior parten en 2000 t/h, no en cero, lo que exagera las diferencias entre semanas; la [próxima clase](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/reportes-tecnicos-y-errores-frecuentes/) volverá sobre ese problema. La versión rediseñada resiste la simulación por dos razones. La primera es que el azul y el bermellón conservan una diferencia alta con deuteranopía, porque se distinguen sobre todo en el eje azul–amarillo y en luminosidad. La segunda, más importante, es que el color ya no carga solo con el mensaje: Una barra hacia arriba cumple y una barra hacia abajo no, de modo que la figura se lee incluso en escala de grises. Ese es el principio de la **codificación redundante**: Todo lo que comunica el color debe estar también en otro canal. ◼︎
+
+## Jerarquía visual y tipografía
+
+La **jerarquía visual** es el orden en que quien lee recorre los elementos de una figura. Ese orden no es casual: Lo deciden el tamaño, el peso tipográfico, la posición, el contraste y el color de cada elemento. En una página leída de izquierda a derecha y de arriba abajo, la vista entra por la esquina superior izquierda, se detiene en lo más grande, lo más oscuro y lo más saturado, y sólo después recorre el resto. Diseñar la jerarquía consiste en hacer coincidir ese recorrido con el orden en que queremos que se entienda la figura: Primero el mensaje, después la evidencia y, al final, los detalles de apoyo.
+
+Las convenciones del blog ya codifican una jerarquía. En <strong><font color='darkmagenta'>Matplotlib</font></strong> usamos 14 puntos para el título de la figura, 13 para los títulos de los paneles, 12 para los rótulos de los ejes y 10 para las leyendas; en <strong><font color='darkmagenta'>Plotly</font></strong>, 20, 18 y 16 píxeles para los mismos niveles. Los títulos van en negrita y alineados a la izquierda, porque en una grilla de paneles el ojo necesita un margen común donde comenzar a leer, como vimos en la clase de [estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/). Sobre esa base, cuatro recursos hacen la mayor parte del trabajo:
+
+- **Títulos que afirman:** Un título descriptivo dice qué se graficó (“Tratamiento por mina”); un título que afirma dice qué muestra la figura (“Las minas B y D compensaron la caída de la Mina A”). El segundo le ahorra a quien lee el trabajo de descubrir el mensaje y, de paso, nos obliga a nosotros a saber cuál es (Knaflic, 2015). El período, las unidades y la fuente pasan a un subtítulo, en un tono más tenue.
+- **Rótulos directos:** Una leyenda obliga a ir y volver entre el color de la serie y su nombre, una tarea que se vuelve tediosa con más de tres o cuatro series. Rotular cada serie junto a ella, idealmente al final de la línea, elimina ese viaje (Wilke, 2019).
+- **Un color para el mensaje y gris para el contexto:** Es la aplicación directa de los atributos preatentivos. Si todas las series tienen color, ninguna destaca.
+- **Peso y tamaño con moderación:** La negrita y los tamaños grandes funcionan por contraste. Un título en negrita destaca sobre rótulos normales; si todo está en negrita, nada destaca.
+
+**Ejemplo 2.16 – Un color para el mensaje en <font color='darkmagenta'>Plotly</font>:** Consideremos el tonelaje trimestral que las siete palas principales de la Mina A enviaron a chancado entre 2017 y el segundo trimestre de 2021. Descartamos el tercer trimestre de 2021, porque el registro termina el 22 de agosto y ese trimestre está incompleto. Las palas que no enviaron mineral en un trimestre quedan con tonelaje cero:
+
+```{python}
+# Identificamos las siete palas de la Mina A con mayor tonelaje total.
+top_shovels = (
+    mineralogy
+    .query("mine == 'Mina A'")
+    .groupby("shovel")["tonnage_kt"]
+    .sum()
+    .nlargest(7)
+    .index
+)
+
+# Calculamos el tonelaje trimestral de cada pala hasta el segundo trimestre de 2021.
+quarterly_shovel_kt = (
+    mineralogy
+    .query("shovel in @top_shovels")
+    .groupby([pd.Grouper(key="date", freq="QE"), "shovel"])["tonnage_kt"]
+    .sum()
+    .unstack(fill_value=0)
+    .loc[:"2021-06-30"]
+)
+
+# Elegimos la pala que destacaremos.
+highlight_shovel = "Pala 008"
+
+quarterly_shovel_kt.loc["2020":, highlight_shovel].round(0)
+```
+
+La `Pala 008` envió más de 2000 kt en cada trimestre de 2020, 737 kt en el primer trimestre de 2021 y apenas 122 kt en el segundo. Ése es el mensaje que queremos comunicar. Construimos dos versiones en una misma figura: En la primera, cada pala tiene un color de la paleta por defecto y se identifica en una leyenda; en la segunda, sólo la `Pala 008` tiene color, las demás quedan en gris y el título del panel afirma lo que la figura muestra:
+
+```{python}
+#| label: fig-color-y-gris-palas
+#| fig-cap: "Tonelaje trimestral enviado a chancado por las siete palas principales de la Mina A, entre 2017 y el segundo trimestre de 2021. (a) Un color por pala y una leyenda: Ninguna serie destaca. (b) La Pala 008 en color y las demás en gris, con un rótulo directo y un título que afirma el mensaje. Al pasar el cursor sobre cualquier línea gris, la etiqueta emergente identifica su pala."
+# Creamos dos paneles, uno sobre otro, que comparten el eje horizontal.
+fig = make_subplots(
+    rows=2,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.14,
+    subplot_titles=[
+        "(a) Siete colores y una leyenda",
+        "(b) Un color y gris: La Pala 008 casi dejó<br>de enviar mineral a chancado en 2021",
+    ],
+)
+
+# Panel (a): Una línea de color por pala, identificadas en la leyenda.
+for i, shovel_i in enumerate(quarterly_shovel_kt.columns):
+    fig.add_trace(
+        go.Scatter(
+            x=quarterly_shovel_kt.index,
+            y=quarterly_shovel_kt[shovel_i],
+            mode="lines",
+            name=shovel_i,
+            line=dict(
+                color=px.colors.qualitative.Plotly[i],
+                width=2,
+            ),
+            hovertemplate=f"{shovel_i}: %{{y:,.0f}} kt<extra></extra>",
+        ),
+        row=1,
+        col=1,
+    )
+
+# Panel (b): Las demás palas en gris, dibujadas primero para que queden debajo.
+for shovel_i in quarterly_shovel_kt.columns.drop(highlight_shovel):
+    fig.add_trace(
+        go.Scatter(
+            x=quarterly_shovel_kt.index,
+            y=quarterly_shovel_kt[shovel_i],
+            mode="lines",
+            name=shovel_i,
+            showlegend=False,
+            line=dict(
+                color="#cfd8dc",
+                width=1.5,
+            ),
+            hovertemplate=f"{shovel_i}: %{{y:,.0f}} kt<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+
+# Panel (b): La pala destacada, en color y con mayor grosor.
+fig.add_trace(
+    go.Scatter(
+        x=quarterly_shovel_kt.index,
+        y=quarterly_shovel_kt[highlight_shovel],
+        mode="lines+markers",
+        name=highlight_shovel,
+        showlegend=False,
+        line=dict(
+            color="#D55E00",
+            width=3.5,
+        ),
+        marker=dict(size=6),
+        hovertemplate=f"{highlight_shovel}: %{{y:,.0f}} kt<extra></extra>",
+    ),
+    row=2,
+    col=1,
+)
+
+# Rotulamos directamente la pala destacada, junto a su último valor.
+fig.add_annotation(
+    x=quarterly_shovel_kt.index[-1],
+    y=quarterly_shovel_kt[highlight_shovel].iloc[-1],
+    text=f"<b>{highlight_shovel}</b>",
+    showarrow=False,
+    xanchor="left",
+    xshift=8,
+    font=dict(color="#D55E00"),
+    row=2,
+    col=1,
+)
+
+# Ajustamos ejes, leyenda y tamaño.
+fig.update_yaxes(
+    title_text="Tonelaje (kt)",
+    gridcolor="#eceff1",
+)
+fig.update_xaxes(showgrid=False)
+fig.update_layout(
+    title_text="Tonelaje trimestral enviado a chancado por pala",
+    height=760,
+    margin=dict(r=110),
+    legend=dict(
+        y=1,
+        yanchor="top",
+    ),
+)
+style_panel_titles(fig)
+
+show_plotly(fig, min_width=650)
+```
+
+En el panel (a), las siete líneas compiten por la atención y la caída de la `Pala 008` es una más entre muchas subidas y bajadas: Para encontrarla hay que saber de antemano qué color le corresponde en la leyenda. En el panel (b), la figura dice lo mismo que su título en menos de un segundo, y el contexto gris sigue ahí para quien quiera comparar, por ejemplo para notar que las demás palas no cayeron al mismo tiempo. Notemos que dibujamos las líneas grises antes que la naranja, para que ésta quede encima, y que la etiqueta emergente sigue identificando cada pala gris: El gris retira una serie del primer plano, no de la figura.
+
+Ahora bien, el título afirma un hecho, no una causa. El registro sólo contiene el mineral enviado a chancado, de modo que una pala que deja de aparecer pudo haber pasado a mover estéril, haber sido trasladada a otra fase o haber estado en mantención: Para afirmar por qué cayó, necesitaríamos el registro de la flota o de la mantención, no otra figura. ◼︎
+
+**Ejemplo 2.17 – Títulos que afirman y rótulos directos:** Volvamos al nivel de las minas. Calculamos el tonelaje trimestral de cada mina, nuevamente hasta el segundo trimestre de 2021, y la suma de las tres, que usaremos como contexto:
+
+```{python}
+# Calculamos el tonelaje trimestral de cada mina, en millones de toneladas.
+quarterly_mine_mt = (
+    mineralogy
+    .groupby([pd.Grouper(key="date", freq="QE"), "mine"])["tonnage_kt"]
+    .sum()
+    .unstack(fill_value=0)
+    .loc[:"2021-06-30"]
+    .div(1000)
+    .assign(Total=lambda df: df.sum(axis=1))
+)
+
+# Comparamos el cuarto trimestre de 2019 con el segundo de 2021.
+quarter_comparison = quarterly_mine_mt.loc[["2019-12-31", "2021-06-30"]].T.round(2)
+quarter_comparison.columns = ["4T 2019", "2T 2021"]
+
+quarter_comparison
+```
+
+Entre el cuarto trimestre de 2019 y el segundo de 2021, la Mina A bajó de 14.96 Mt a 9.71 Mt, una caída de un 35%, mientras que las minas B y D pasaron, juntas, de 0.73 Mt a 5.71 Mt. El total apenas cambió, de 15.69 Mt a 15.42 Mt. Ése es el mensaje, y la primera versión de la figura no lo dice. Preparamos los colores de la versión rediseñada: Las minas B y D, que protagonizan la historia, en dos colores de Okabe e Ito; la Mina A en un gris oscuro, y el total en un gris claro, como contexto. Reservamos además un espacio a la derecha del panel para los rótulos directos:
+
+```{python}
+# Asignamos un color a cada serie según su papel en el mensaje.
+mine_colors = {
+    "Mina A": "0.35",
+    "Mina B": "#0072B2",
+    "Mina D": "#D55E00",
+    "Total": "0.7",
+}
+
+# Reservamos medio año a la derecha del último trimestre para los rótulos directos.
+label_room_end = quarterly_mine_mt.index[-1] + pd.Timedelta(days=180)
+```
+
+Construimos las dos versiones, la primera con un título descriptivo centrado, los colores por defecto y una leyenda, y la segunda con un título que afirma, un subtítulo con el contexto y rótulos directos al final de cada línea:
+
+```{python}
+#| label: fig-titulo-que-afirma
+#| fig-cap: "Tonelaje trimestral enviado a chancado por mina, entre 2017 y el segundo trimestre de 2021. (a) Un título descriptivo, los colores por defecto y una leyenda. (b) Un título que afirma el mensaje, un subtítulo con el período y las unidades, rótulos directos y colores asignados según el papel de cada serie: Las minas B y D en color, la Mina A en gris oscuro y el total en gris claro."
+# Creamos dos paneles, uno sobre otro, que comparten ambos ejes.
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 7.4),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+
+# Panel (a): Título descriptivo, colores por defecto y leyenda.
+for mine_i in ["Mina A", "Mina B", "Mina D", "Total"]:
+    axes[0].plot(
+        quarterly_mine_mt.index,
+        quarterly_mine_mt[mine_i],
+        marker="o",
+        markersize=4,
+        label=mine_i,
+    )
+axes[0].set_title("Tonelaje por mina")
+axes[0].set_ylabel("Tonelaje (Mt)")
+axes[0].legend(loc="center left")
+
+# Panel (b): Título que afirma, subtítulo y rótulos directos.
+for mine_i, color_i in mine_colors.items():
+    axes[1].plot(
+        quarterly_mine_mt.index,
+        quarterly_mine_mt[mine_i],
+        color=color_i,
+        linewidth=1.5 if mine_i in ["Mina A", "Total"] else 2.8,
+    )
+    axes[1].annotate(
+        mine_i,
+        xy=(quarterly_mine_mt.index[-1], quarterly_mine_mt[mine_i].iloc[-1]),
+        xytext=(6, 0),
+        textcoords="offset points",
+        va="center",
+        color=color_i,
+        fontweight="bold",
+    )
+axes[1].set_title(
+    "Las minas B y D compensaron la caída de la Mina A desde 2020",
+    loc="left",
+    fontweight="bold",
+    pad=22,
+)
+axes[1].text(
+    0,
+    1.03,
+    "Tonelaje trimestral enviado a chancado, en millones de toneladas (Mt)",
+    transform=axes[1].transAxes,
+    color="0.4",
+)
+axes[1].set_xlim(right=label_room_end)
+axes[1].set_facecolor("white")
+axes[1].grid(axis="x", visible=False)
+axes[1].grid(axis="y", color="0.9")
+for spine_i in ["top", "right"]:
+    axes[1].spines[spine_i].set_visible(False)
+
+plt.show()
+```
+
+El panel (a) es correcto y completo, pero obliga a quien lee a hacer todo el trabajo: Leer el título, que no dice nada que no sepa, descifrar la leyenda, que tapa parte de las líneas, y descubrir por sí mismo que el total se mantuvo mientras la Mina A caía. En el panel (b), el título enuncia la conclusión y la figura la demuestra: El total, en gris claro, se mantiene en torno a 15 Mt por trimestre; la Mina A, en gris oscuro, baja desde fines de 2019, y las minas B y D, en color, suben lo suficiente para sostener el total. Los rótulos directos eliminan la leyenda y el subtítulo libera al título de tener que explicar unidades y período. Notemos que ningún texto del panel (b) usa un tamaño distinto de los de la jerarquía del blog: La jerarquía se construyó sólo con posición, peso y color. ◼︎
+
+::: {.callout-warning}
+## Un título que afirma compromete
+
+Un título que afirma es una conclusión, y como tal debe estar respaldado por los datos de la figura. “Las minas B y D compensaron la caída de la Mina A” es una descripción verificable del tonelaje. “La Mina A cayó por agotamiento de su fase principal”, en cambio, sería una explicación causal que esta figura no puede sostener. Si el mensaje es incierto, el título debe decirlo, por ejemplo “La Mina A cayó un 35%; la causa está en revisión”.
+:::
+
+## Una figura operacional rediseñada paso a paso
+
+Representemos el tratamiento horario y la energía específica del molino SAG desde enero de 2024 hasta octubre de 2025. La **energía específica** corresponde a la energía consumida por tonelada tratada y se expresa en kWh/t. Para un intervalo de operación podemos calcularla dividiendo la potencia media, en kW, por el tratamiento medio, en t/h, del mismo intervalo. Si conocemos la tarifa de energía en pesos por kWh, ¿cómo calcularíamos el costo de la energía por tonelada molida?
+
+**Ejemplo 2.18 – El tratamiento y la energía específica del molino SAG:** Comencemos por preparar los datos de la versión “antes”, tal como suele hacerse cuando se trabaja con prisa: Promedios diarios de todos los registros, sin distinguir si el molino operaba o no:
+
+```{python}
+# Calculamos los promedios diarios de todos los registros, sin filtrar la operación.
+naive_daily = (
+    sag[["sag_power_kw", "fresh_feed_tph"]]
+    .loc["2024-01-01":]
+    .resample("D")
+    .mean()
+    .assign(
+        specific_energy_kwh_t=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+    )
+)
+
+naive_daily[["fresh_feed_tph", "specific_energy_kwh_t"]].describe().round(2)
+```
+
+Dibujamos la versión “antes” con las opciones que muchas planillas y librerías entregan por defecto: Un doble eje vertical, los dos primeros colores del ciclo, un título descriptivo y una leyenda que reúne las dos series:
+
+```{python}
+#| label: fig-rediseno-antes
+#| fig-cap: "Versión inicial de la figura: Tratamiento y energía específica diarios del molino SAG en un doble eje vertical, calculados con todos los registros, incluidos los de detención. Las dos series se enredan, los días con detenciones generan caídas profundas y la leyenda debe explicar qué eje corresponde a cada línea."
+# Creamos la figura con un eje vertical secundario.
+fig, ax = plt.subplots(figsize=(9, 4), layout="constrained")
+ax_right = ax.twinx()
+
+# Dibujamos cada serie en su eje.
+line_feed = ax.plot(
+    naive_daily.index,
+    naive_daily["fresh_feed_tph"],
+    color="C0",
+    label="fresh_feed_tph",
+)
+line_energy = ax_right.plot(
+    naive_daily.index,
+    naive_daily["specific_energy_kwh_t"],
+    color="C1",
+    label="Energía específica",
+)
+
+# Rotulamos ejes, título y leyenda.
+ax.set_ylabel("t/h")
+ax_right.set_ylabel("kWh/t")
+ax.set_title("Tratamiento y energía específica")
+ax.legend(
+    handles=line_feed + line_energy,
+    loc="lower left",
+)
+
+plt.show()
+```
+
+Antes de cambiar nada en el dibujo, revisemos lo que dibujamos. Los promedios diarios mezclan registros de operación con los valores de piso que el historizador entrega con el molino detenido, de modo que un día con una detención de ocho horas muestra un tratamiento artificialmente bajo y una energía específica que no corresponde a ninguna condición real del molino. La primera decisión de diseño es, por lo tanto, una decisión sobre los datos: Promediar sólo los registros en operación, y mostrar sólo los días con al menos 50% del tiempo en operación, dejando los demás como `NaN` para que la línea se interrumpa. Calculamos además la media móvil de 30 días de cada serie y el promedio de cada año:
+
+```{python}
+# Calculamos los promedios diarios con el molino operando, sólo en días con al menos 50% de operación.
+redesign_daily = (
+    sag[["sag_power_kw", "fresh_feed_tph"]]
+    .where(is_running)
+    .resample("D")
+    .mean()
+    .where(daily_running_fraction.ge(0.5))
+    .loc["2024-01-01":]
+    .assign(
+        specific_energy_kwh_t=lambda df: df["sag_power_kw"] / df["fresh_feed_tph"],
+    )
+)
+
+# Calculamos la media móvil de 30 días de cada serie.
+redesign_rolling = (
+    redesign_daily[["fresh_feed_tph", "specific_energy_kwh_t"]]
+    .rolling(30, center=True, min_periods=20)
+    .mean()
+)
+
+# Calculamos los promedios de los días válidos registrados en cada año.
+annual_means = (
+    redesign_daily[["fresh_feed_tph", "specific_energy_kwh_t"]]
+    .groupby(redesign_daily.index.year)
+    .mean()
+)
+annual_change_pct = annual_means.pct_change().iloc[-1].mul(100)
+
+print(annual_means.round(2))
+print(annual_change_pct.round(1))
+```
+
+En los días que cumplen el criterio anterior, el tratamiento medio pasó de 2744 t/h a 2881 t/h y la energía específica media, de 5.12 kWh/t a 4.53 kWh/t. Las variaciones respectivas fueron de 5.0% y -11.5%. Ojo con las fechas. Disponemos de todo 2024 y el registro de 2025 termina en octubre. ¿Cuánto cambian estos porcentajes si consideramos, en ambos casos, sólo los meses de enero a septiembre?
+
+```{python}
+# Restringimos ambos años a los mismos nueve meses completos.
+first_nine = redesign_daily.loc[
+    redesign_daily.index.month <= 9,
+    ["fresh_feed_tph", "specific_energy_kwh_t"],
+]
+by_year = first_nine.groupby(first_nine.index.year)
+
+# Contamos los días que efectivamente intervienen en cada promedio.
+print(by_year.count())
+print(by_year.mean().round(2))
+print(by_year.mean().pct_change().iloc[-1].mul(100).round(1))
+```
+
+Al comparar enero a septiembre de ambos años obtenemos un aumento de 5.5% en el tratamiento horario y una disminución de 12.2% en la energía específica. En el primer cálculo habíamos obtenido 5.0% y 11.5%, respectivamente. Notemos, además, que en los nueve meses de 2024 intervinieron 264 días y en los de 2025, 258.
+
+Aun cuando comparemos los mismos meses, cada día válido pesa lo mismo en el promedio. Para calcular la energía específica del período completo tendríamos que dividir los kWh consumidos en ese período por las toneladas tratadas en él. En general, el promedio de los cocientes diarios y el cociente de los totales difieren. ¿Qué ponderador habría que asignarle a cada día para obtener el segundo resultado a partir de los cocientes diarios?
+
+Conservaremos en la figura todos los días del registro y los promedios del primer cálculo. En la [próxima clase](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/reportes-tecnicos-y-errores-frecuentes/) veremos cuánto puede variar la correlación aparente entre dos curvas con sólo modificar los límites de los ejes verticales. Dibujemos, por lo pronto, cada serie en un panel y compartamos el eje del tiempo. Calculemos la proporción de *banking* a partir de las medias móviles de 30 días, que son las curvas cuyas pendientes nos interesa comparar.
+
+```{python}
+# Calculamos la proporción de banking de la media móvil de cada serie.
+redesign_aspects = [
+    banking_aspect(redesign_rolling["fresh_feed_tph"]),
+    banking_aspect(redesign_rolling["specific_energy_kwh_t"]),
+]
+
+[round(aspect_i, 3) for aspect_i in redesign_aspects]
+```
+
+La proporción de *banking* es de 0.10 para el tratamiento y de 0.18 para la energía específica. Para que ambos paneles tengan la misma forma y espacio suficiente para sus rótulos, usaremos 0.2 en los dos: Prácticamente la proporción de la energía específica y el doble de la del tratamiento, cuyas pendientes quedarán algo más empinadas que 45°, un precio razonable a cambio de no comprimir el texto. Con esas tres decisiones construimos una versión intermedia:
+
+```{python}
+#| label: fig-rediseno-intermedio
+#| fig-cap: "Versión intermedia: Dos paneles con el eje del tiempo compartido, sólo los días con al menos 50% de operación, el dato diario en gris como contexto y la media móvil de 30 días en color."
+# Creamos dos paneles que comparten el eje del tiempo.
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 4.2),
+    sharex=True,
+    layout="constrained",
+)
+
+# Dibujamos el dato diario en gris y la media móvil en color, en cada panel.
+for ax_i, column_i, color_i, label_i in zip(
+    axes,
+    ["fresh_feed_tph", "specific_energy_kwh_t"],
+    ["#0072B2", "#D55E00"],
+    ["Tratamiento (t/h)", "Energía específica (kWh/t)"],
+):
+    ax_i.plot(
+        redesign_daily[column_i],
+        color="0.75",
+        linewidth=0.8,
+    )
+    ax_i.plot(
+        redesign_rolling[column_i],
+        color=color_i,
+        linewidth=2.2,
+    )
+    ax_i.set_box_aspect(0.2)
+    ax_i.set_ylabel(label_i)
+
+plt.show()
+```
+
+En la versión intermedia ya podemos distinguir las variaciones del tratamiento horario durante la operación del molino. Agreguemos los promedios de los días disponibles en cada año, rotulemos los segmentos correspondientes e indiquemos en el título y el subtítulo qué comparamos. Para situar los cambios de revestimientos en ambos paneles aprovecharemos que, al reanudarse la operación, el contador de edad de los revestimientos vuelve a cero. Identifiquemos esos reinicios.
+
+```{python}
+# Identificamos los instantes en que el contador de revestimientos vuelve a cero tras un tramo sin datos.
+liner_age_h = sag["liner_age_min"]
+liner_restarts = liner_age_h.index[
+    liner_age_h.lt(1) & liner_age_h.shift().isna()
+]
+liner_restarts = liner_restarts[liner_restarts >= redesign_daily.index[0]]
+
+# Calculamos los extremos de cada año para dibujar los promedios como segmentos.
+year_spans = {
+    year_i: (group_i.index.min(), group_i.index.max())
+    for year_i, group_i in redesign_daily.groupby(redesign_daily.index.year)
+}
+
+print([f"{restart_i:%d-%m-%Y}" for restart_i in liner_restarts])
+```
+
+Antes de dibujar, verifiquemos que los colores de la figura final, el azul y el bermellón de las medias móviles y el gris del contexto, se distinguen con las tres simulaciones de daltonismo:
+
+```{python}
+# Verificamos la diferencia mínima entre los colores de la figura final.
+final_colors = ["#0072B2", "#D55E00", "#BFBFBF"]
+for deficiency_i in vision_types:
+    difference_i, pair_i = min_pairwise_difference(final_colors, deficiency_i)
+    print(f"{deficiency_i or 'Visión típica':>13}: {difference_i:.1f} ({pair_i[0]} y {pair_i[1]})")
+```
+
+Con todas las decisiones tomadas, construimos la figura final:
+
+```{python}
+#| label: fig-rediseno-final
+#| fig-cap: "Tratamiento horario y energía específica del molino SAG entre enero de 2024 y octubre de 2025. En gris se representan los valores diarios y en color, las medias móviles de 30 días. Los segmentos rotulados corresponden a los promedios de los días válidos de cada año. Las líneas verticales indican los cambios de revestimientos."
+# Creamos dos paneles que comparten el eje del tiempo, con márgenes fijados a mano.
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 5.6),
+    sharex=True,
+)
+fig.subplots_adjust(
+    left=0.08,
+    right=0.97,
+    top=0.78,
+    bottom=0.07,
+    hspace=0.45,
+)
+panel_specs = [
+    ("fresh_feed_tph", "#0072B2", "Tratamiento (t/h)", "{:.0f} t/h"),
+    ("specific_energy_kwh_t", "#D55E00", "Energía específica (kWh/t)", "{:.2f} kWh/t"),
+]
+
+# Dibujamos los datos diarios, las medias móviles y el promedio de cada tramo.
+for ax_i, (column_i, color_i, title_i, format_i) in zip(axes, panel_specs):
+    for restart_j in liner_restarts:
+        ax_i.axvline(restart_j, color="0.6", linewidth=0.8, linestyle=":")
+    ax_i.plot(
+        redesign_daily[column_i],
+        color="#BFBFBF",
+        linewidth=0.8,
+    )
+    ax_i.plot(
+        redesign_rolling[column_i],
+        color=color_i,
+        linewidth=2.2,
+    )
+    for year_j, (start_j, end_j) in year_spans.items():
+        mean_j = annual_means.loc[year_j, column_i]
+        ax_i.hlines(mean_j, start_j, end_j, color="0.2", linewidth=1.2, linestyle="--")
+        ax_i.annotate(
+            f"{year_j}: {format_i.format(mean_j)}",
+            xy=(start_j, mean_j),
+            xytext=(4, 6),
+            textcoords="offset points",
+            color="0.2",
+            bbox=dict(
+                facecolor="white",
+                edgecolor="none",
+                alpha=0.85,
+                pad=1,
+            ),
+        )
+    ax_i.set_box_aspect(0.2)
+    ax_i.set_title(title_i, loc="left", fontweight="bold")
+    ax_i.set_facecolor("white")
+    ax_i.grid(axis="x", visible=False)
+    ax_i.grid(axis="y", color="0.9")
+    for spine_j in ["top", "right"]:
+        ax_i.spines[spine_j].set_visible(False)
+
+# Rotulamos los cambios de revestimientos en el panel superior.
+axes[0].annotate(
+    "Cambios de revestimientos",
+    xy=(liner_restarts[0], 1),
+    xycoords=("data", "axes fraction"),
+    xytext=(4, -2),
+    textcoords="offset points",
+    va="top",
+    color="0.45",
+)
+axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%m-%y"))
+
+# Agregamos el título que afirma y el subtítulo con el contexto.
+fig.suptitle(
+    "Mayor tratamiento horario y menor energía por tonelada en 2025",
+    x=0.02,
+    y=0.98,
+    ha="left",
+    fontweight="bold",
+)
+fig.text(
+    0.02,
+    0.925,
+    "Enero a octubre de 2025 respecto de 2024 completo. Tratamiento +5.0% y energía específica −11.5%.\n"
+    "Promedios diarios calculados con al menos 12 horas de operación por día.",
+    ha="left",
+    va="top",
+    color="0.4",
+)
+
+plt.show()
+```
+
+Recorramos las decisiones de la versión final, una por una:
+
+1. **Los datos antes que el dibujo:** Los promedios diarios usan sólo registros en operación, y los días con menos de 50% de operación se omiten, lo que interrumpe la línea en lugar de inventar caídas.
+2. **Dos paneles en vez de dos ejes:** Cada serie tiene su propio eje vertical, con su unidad en el título del panel, y el tiempo es compartido.
+3. **La proporción de aspecto según la tendencia:** Los paneles usan una proporción de 0.2, guiada por el *banking* de las medias móviles.
+4. **Contexto en gris, mensaje en color:** El dato diario queda en gris claro; la media móvil, en el azul y el bermellón de Okabe e Ito, que siguen distinguiéndose con las tres simulaciones de daltonismo.
+5. **Segmentos de referencia.** Podemos leer los promedios de cada tramo en las unidades del eje respectivo y comprobar las variaciones porcentuales del subtítulo.
+6. **Contexto operacional:** Las líneas punteadas tenues marcan los cambios de revestimientos, con un único rótulo para no repetirlo cuatro veces.
+7. **Jerarquía tipográfica:** Un título que afirma, un subtítulo tenue con las cifras y el criterio de los datos y títulos de panel con la variable y su unidad, todos alineados a la izquierda y sin tamaños fuera de la jerarquía del blog.
+
+Por definición, si mantuviésemos constante la potencia y aumentásemos el tratamiento horario, la energía específica disminuiría. De hecho, acabamos de dividir la primera variable por la segunda para construir la serie del panel inferior. ¿Cuánto varió la potencia del molino? Podemos consultarla en el registro. Averiguar si el mineral alimentado era más blando ya requiere información adicional. Para estudiar esa hipótesis necesitaríamos, por ejemplo, caracterizar el mineral de las distintas fases y conocer la proporción de cada una en la alimentación al SAG. ◼︎
+
+La versión interactiva de la figura final agrega lo que la estática no puede: Los valores exactos de cada día en la etiqueta emergente y la posibilidad de acercarse a un mes en particular. Como los dos paneles comparten el eje del tiempo, un acercamiento en uno se repite en el otro. Construimos la figura con <strong><font color='darkmagenta'>Plotly</font></strong>, con las mismas decisiones:
+
+```{python}
+#| label: fig-rediseno-plotly
+#| fig-cap: "Versión interactiva de la figura final. La etiqueta emergente muestra, para el día bajo el cursor, el dato diario y la media móvil de 30 días de ambas series, y un acercamiento en un panel se repite en el otro."
+# Creamos dos paneles que comparten el eje del tiempo.
+fig = make_subplots(
+    rows=2,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.12,
+    subplot_titles=[
+        "Tratamiento (t/h)",
+        "Energía específica (kWh/t)",
+    ],
+)
+
+# Agregamos el dato diario y la media móvil de cada serie.
+for row_i, (column_i, color_i, title_i, _) in enumerate(panel_specs, start=1):
+    unit_i = "t/h" if column_i == "fresh_feed_tph" else "kWh/t"
+    value_format_i = ",.0f" if column_i == "fresh_feed_tph" else ".2f"
+    fig.add_trace(
+        go.Scatter(
+            x=redesign_daily.index,
+            y=redesign_daily[column_i],
+            mode="lines",
+            name="Diario",
+            line=dict(
+                color="#BFBFBF",
+                width=1,
+            ),
+            hovertemplate=f"Diario: %{{y:{value_format_i}}} {unit_i}<extra></extra>",
+        ),
+        row=row_i,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=redesign_rolling.index,
+            y=redesign_rolling[column_i],
+            mode="lines",
+            name="Media de 30 días",
+            line=dict(
+                color=color_i,
+                width=2.5,
+            ),
+            hovertemplate=(
+                f"Media de 30 días: %{{y:{value_format_i}}} {unit_i}<extra></extra>"
+            ),
+        ),
+        row=row_i,
+        col=1,
+    )
+    for year_j, (start_j, end_j) in year_spans.items():
+        mean_j = annual_means.loc[year_j, column_i]
+        fig.add_shape(
+            type="line",
+            x0=start_j,
+            x1=end_j,
+            y0=mean_j,
+            y1=mean_j,
+            line=dict(
+                color="#37474f",
+                width=1.5,
+                dash="dash",
+            ),
+            row=row_i,
+            col=1,
+        )
+        fig.add_annotation(
+            x=start_j,
+            y=mean_j,
+            text=f"{year_j}: {mean_j:{value_format_i}} {unit_i}",
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            font=dict(color="#37474f"),
+            row=row_i,
+            col=1,
+        )
+
+# Marcamos los cambios de revestimientos en ambos paneles.
+for restart_i in liner_restarts:
+    fig.add_vline(
+        x=restart_i,
+        line=dict(
+            color="#9e9e9e",
+            width=1,
+            dash="dot",
+        ),
+        row="all",
+        col=1,
+    )
+
+# Ajustamos ejes, etiqueta emergente y tamaño.
+fig.update_xaxes(showgrid=False)
+fig.update_yaxes(gridcolor="#eceff1")
+fig.update_layout(
+    title_text="Mayor tratamiento horario y menor energía por tonelada en 2025",
+    showlegend=False,
+    hovermode="x unified",
+    height=620,
+)
+style_panel_titles(fig)
+
+show_plotly(fig, min_width=705)
+```
+
+Ampliemos el intervalo que contiene un cambio de revestimientos y consultemos los valores diarios a ambos lados de la detención. Recordemos que la media móvil está centrada. En el valor que leemos unos días antes del cambio pueden intervenir observaciones posteriores a éste.
+
+## Comentarios finales
+
+Retomemos las dos preguntas con que iniciamos la clase. Si queremos calcular el tonelaje diario a partir de un registro horario en t/h, multiplicamos cada tasa por la duración del intervalo y sumamos las toneladas. Para obtener el tratamiento medio en operación dividimos ese tonelaje por las horas que operó el molino. ¿Qué valor debiéramos graficar en cada caso si el molino estuvo detenido las 24 horas?
+
+En el primer gráfico corresponde representar un cero. En el segundo, el cociente queda indeterminado. Si eliminamos la fila y unimos los puntos contiguos con un segmento, le asignamos gráficamente un tratamiento horario al día de la detención. He ahí una aplicación bastante concreta del principio de conexión que estudiamos a propósito de la Gestalt.
+
+Ocurre algo similar con la elección de la proporción de aspecto. Calculemos el *banking* con los datos diarios y repitamos el cálculo con la media móvil. Aun cuando las fechas y las unidades sean las mismas, la distribución de las pendientes cambia al suavizar la serie. De ahí la conveniencia de indicar a qué curva aplicamos el procedimiento.
+
+En el caso del color, una prueba que podemos hacer con la sección del modelo de bloques es escoger dos celdas vecinas y comparar la diferencia de leyes con la diferencia de color calculada con CIEDE2000. Repitamos el ejercicio en distintos tramos de la escala `jet`. ¿Obtenemos diferencias de color similares para un mismo incremento de la ley?
+
+Para una variable categórica podemos hacer otra prueba. Simulemos la deuteranopía y tratemos de identificar a qué serie pertenece cada curva. Si rotulamos directamente las curvas, podremos seguir identificándolas aun cuando dos colores de la paleta resulten prácticamente indistinguibles.
+
+En la [próxima clase](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/reportes-tecnicos-y-errores-frecuentes/) prepararemos el reporte mensual del molino con <strong><font color='dodgerblue'>Quarto</font></strong>. Veremos, entre otras cosas, cómo puede ocurrir que el tratamiento horario supere el plan y que, en el mismo mes, el tonelaje tratado quede bastante por debajo de lo programado.

@@ -1,0 +1,2686 @@
+---
+title: "Visualización 3D con <strong><font color='darkmagenta'>Plotly</font></strong>"
+subtitle: "Escenas, cámaras, puntos, superficies, mallas, volúmenes y campos vectoriales que podemos girar en el navegador"
+section_href: "/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 6
+resources:
+  - datasets/seismic_data.csv
+  - datasets/pex_cum_production.csv
+  - datasets/gps_posiciones_camiones.csv
+  - datasets/blocks_3d.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Si en planta un evento sísmico se proyecta sobre un punto de extracción de un nivel de *panel caving*, ¿ocurrió por encima o por debajo del techo de la columna de mineral que hemos extraído desde ese punto? En la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> tuvimos que escoger de antemano una vista de la escena y complementarla con plantas, secciones y diagramas de caja. Con <strong><font color='darkmagenta'>Plotly</font></strong>, quien lee la figura puede girarla, acercarse a una columna y consultar las coordenadas de cada evento con el cursor. En esta entrada estudiaremos qué resuelve esa interacción y qué no: Cómo se configura una escena tridimensional y su cámara, y cómo se dibujan en ella puntos, trayectorias, burbujas, superficies, mallas de triángulos, isosuperficies, volúmenes y campos vectoriales, con datos de sismicidad inducida, del GPS de un camión, de un modelo de bloques y del flujo de agua subterránea hacia un rajo.
+:::
+
+::: {.class-keywords}
+[Plotly]{.class-keyword}
+[Escenas 3D]{.class-keyword}
+[`layout.scene`]{.class-keyword}
+[Cámara]{.class-keyword}
+[`go.Scatter3d`]{.class-keyword}
+[Burbujas 3D]{.class-keyword}
+[`go.Surface`]{.class-keyword}
+[`ff.create_trisurf()`]{.class-keyword}
+[`go.Mesh3d`]{.class-keyword}
+[`go.Isosurface`]{.class-keyword}
+[`go.Volume`]{.class-keyword}
+[`go.Cone`]{.class-keyword}
+[`go.Streamtube`]{.class-keyword}
+[WebGL]{.class-keyword}
+[Panel caving]{.class-keyword}
+[Modelo de bloques]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase anterior](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-composicion-con-plotly/) completamos las cuatro familias de la guía de Abela (2006) y reunimos el recorrido de las clases 2 a 5 en un grafo de decisión. Todos esos gráficos tenían algo en común: Se dibujaban sobre un plano, ya fuese con ejes cartesianos, en un dominio, como las tortas, o en un sistema de coordenadas polar o ternario. En esta clase agregamos una tercera coordenada.
+
+Ya recorrimos este camino con imágenes estáticas en la clase de [visualización 3D con <strong><font color='darkmagenta'>Matplotlib</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/visualizacion-3d-con-matplotlib/). Allí vimos que, tanto en la pantalla como en la hoja de un informe, observamos una **proyección** de los objetos tridimensionales sobre un plano, y que esa proyección nos cobra tres costos: El largo aparente de una arista depende de su distancia a la cámara, los objetos del primer plano ocultan a los que están detrás, y dos puntos que en una vista parecen coincidir pueden estar separados por cientos de metros. Concluimos que la figura 3D orienta y la figura 2D responde. También dijimos que en un gráfico estático no podemos girar la figura. Aquí sí podemos, y conviene precisar desde el comienzo qué cambia con ello:
+
+- **Oclusiones:** Al girar la escena, lo que una columna tapaba desde una dirección queda a la vista desde otra. La oclusión no desaparece, pero deja de ser definitiva: Quien lee la figura escoge desde dónde mirar.
+- **Percepción de profundidad:** Una vista fija sólo ofrece pistas débiles de profundidad, como la perspectiva o el tamaño de los objetos. Al girar la escena, los objetos cercanos se desplazan en la pantalla más que los lejanos, un efecto que nuestra visión interpreta de inmediato como profundidad y que se conoce como **paralaje de movimiento**. Por eso una nube de puntos que en una imagen parece una mancha plana adquiere volumen apenas la giramos.
+- **Lectura de valores:** En una vista oblicua no podemos prolongar un punto hasta las marcas de un eje para leer su coordenada. Con <strong><font color='darkmagenta'>Plotly</font></strong> no necesitamos hacerlo: La etiqueta emergente nos entrega las tres coordenadas del punto que señalamos, y unas líneas guía lo proyectan sobre las paredes de la caja de ejes.
+
+Lo que la interacción no resuelve es igual de importante. Girar una escena es una forma de explorar, no una respuesta: Para afirmar que la sismicidad se concentra unos 75 m sobre el nivel de producción seguiremos necesitando un histograma de cotas o una tabla. Un volumen opaco sigue escondiendo su interior desde cualquier dirección. Y quien recibe el informe impreso verá una sola vista, la que hayamos escogido nosotros. Por eso, a lo largo de la clase nos preguntaremos en cada ejemplo qué aporta la tercera dimensión, qué aporta la interacción y cuándo conviene volver al plano.
+
+Para ordenar los gráficos seguiremos la sección [*3D Charts*](https://plotly.com/python/3d-charts/) de la documentación de <strong><font color='darkmagenta'>Plotly</font></strong>, aunque no en su orden de publicación, sino de lo simple a lo complejo:
+
+1. **El escenario:** La escena tridimensional, sus ejes, su relación de aspecto, su cámara y la forma de reunir varias escenas en una figura.
+2. **Puntos, líneas y burbujas:** ¿Dónde está algo en el espacio? La ubicación de los eventos sísmicos, la traza de un sondaje o la trayectoria de un camión.
+3. **Superficies y mallas:** ¿Cómo varía una magnitud sobre un plano, o qué forma tiene un objeto? La topografía de un rajo, la envolvente de las columnas extraídas o un conjunto de prismas.
+4. **Volúmenes:** ¿Cómo se distribuye una propiedad dentro de un volumen? La ley de cobre de un modelo de bloques.
+5. **Campos vectoriales:** ¿Hacia dónde apunta una magnitud en cada punto del espacio, y qué recorrido sigue una partícula que se mueve con ella? El flujo de agua subterránea hacia un rajo.
+
+Al terminar reuniremos estas alternativas en un grafo de decisión, coherente con el que construimos en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+Para los atributos de cada traza seguimos, con un orden y ejemplos propios, las guías [*3D Axes*](https://plotly.com/python/3d-axes/), [*3D Scatter Plots*](https://plotly.com/python/3d-scatter-plots/), [*3D Surface Plots*](https://plotly.com/python/3d-surface-plots/), [*3D Subplots*](https://plotly.com/python/3d-subplots/), [*3D Camera Controls*](https://plotly.com/python/3d-camera-controls/), [*3D Bubble Charts*](https://plotly.com/python/3d-bubble-charts/), [*3D Line Plots*](https://plotly.com/python/3d-line-plots/), [*Trisurf Plots*](https://plotly.com/python/trisurf/), [*3D Mesh Plots*](https://plotly.com/python/3d-mesh/), [*3D Isosurface Plots*](https://plotly.com/python/3d-isosurface-plots/), [*3D Volume Plots*](https://plotly.com/python/3d-volume-plots/), [*3D Cone Plots*](https://plotly.com/python/cone-plot/) y [*3D Streamtube Plots*](https://plotly.com/python/streamtube-plot/) de la documentación de <strong><font color='darkmagenta'>Plotly</font></strong> para Python. La descripción del *panel caving* se basa en Brown (2007), la magnitud de momento sigue a Hanks y Kanamori (1979) y el radio de la fuente sísmica, a Eshelby (1957). Las formas alfa se deben a Edelsbrunner, Kirkpatrick y Seidel (1983), la extracción de isosuperficies sobre una grilla a Lorensen y Cline (1987), y el modelo de flujo subterráneo sigue a Bear (1972). Todas las referencias están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Preparación del entorno
+
+Comencemos importando las librerías que usaremos a lo largo de la entrada. Además de los módulos que presentamos en la [introducción a <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/introduccion-a-plotly-y-anatomia-de-una-figura/), importamos el módulo `plotly.figure_factory`, con el alias `ff`, que usaremos para construir superficies trianguladas, y dos herramientas de <strong><font color='darkmagenta'>Scipy</font></strong> que presentaremos cuando las necesitemos: La clase `Delaunay`, que triangula un conjunto de puntos, y la clase `ConvexHull`, que calcula su envolvente convexa:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import numpy as np
+import pandas as pd
+import plotly
+import plotly.figure_factory as ff
+import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.subplots import make_subplots
+from scipy.spatial import ConvexHull, Delaunay
+from IPython.display import HTML
+```
+
+Fijamos la misma configuración visual de las clases anteriores. Primero, la tipografía y los colores que asignaremos según su función:
+
+```{python}
+# Definimos la tipografía y los colores que usaremos en las figuras.
+PLOTLY_FONT = "Calibri, Arial, sans-serif"
+COLOR_BLUE = "#1e88e5"
+COLOR_ORANGE = "#f57c00"
+COLOR_GREY = "#78909c"
+COLOR_RED = "#c62828"
+COLOR_GOLD = "#f9a825"
+COLOR_TEAL = "#00897b"
+```
+
+Luego, la plantilla `"nerdyminer"`, combinada con `"plotly_white"`:
+
+```{python}
+# Construimos una plantilla con nuestra tipografía y jerarquía de tamaños.
+pio.templates["nerdyminer"] = go.layout.Template(
+    layout=dict(
+        font=dict(
+            family=PLOTLY_FONT,
+            size=14,
+        ),
+        title=dict(
+            font=dict(
+                size=20,
+                weight="bold",
+            ),
+        ),
+        xaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        yaxis=dict(
+            title=dict(font=dict(size=16)),
+        ),
+        hoverlabel=dict(
+            font=dict(family=PLOTLY_FONT),
+        ),
+    )
+)
+
+# Combinamos la plantilla blanca de Plotly con la nuestra, por defecto.
+pio.templates.default = "plotly_white+nerdyminer"
+```
+
+Los atributos `xaxis` e `yaxis` de la plantilla sólo alcanzan a los ejes cartesianos. Como veremos en un momento, los ejes de un gráfico 3D viven en otro objeto del layout, la escena (`scene`), de modo que agregamos a la plantilla el tamaño de los rótulos de sus tres ejes. Así, todas las escenas de la entrada respetarán la jerarquía de 16 píxeles para los rótulos de los ejes:
+
+```{python}
+# Agregamos a la plantilla el tamaño de los rótulos de los ejes 3D.
+pio.templates["nerdyminer"].layout.scene = dict(
+    xaxis=dict(title=dict(font=dict(size=16))),
+    yaxis=dict(title=dict(font=dict(size=16))),
+    zaxis=dict(title=dict(font=dict(size=16))),
+)
+```
+
+Y, finalmente, la función `show_plotly()`, que inserta cada figura en la página sin interferir con el <strong><font color='dodgerblue'>MathJax</font></strong> del sitio:
+
+```{python}
+# Registramos si plotly.js ya fue cargado en la página.
+_plotly_js_loaded = False
+
+
+def show_plotly(fig, config=None, *, min_width=540):
+    """
+    Inserta una figura de Plotly sin reemplazar el MathJax de Quarto.
+
+    Parámetros:
+    -----------
+    fig : Figura de Plotly que se desea mostrar.
+    config : Diccionario opcional con opciones de configuración adicionales.
+    min_width : Ancho mínimo, en píxeles, para leer los rótulos de la figura.
+    Retorna:
+    --------
+    Objeto HTML que el entorno de ejecución inserta en la página.
+    """
+    global _plotly_js_loaded
+
+    # Reservamos una franja para las herramientas y otra para el título.
+    # Trabajamos sobre una copia para conservar la figura del ejemplo.
+    fig = go.Figure(fig)
+    layout = fig.layout
+    margin = layout.margin
+    legend_above = layout.legend.orientation == "h" and (layout.legend.y or 0) >= 1
+    header = 108 if legend_above or layout.annotations else 78
+    top = max(margin.t or 0, header if layout.title.text else 45)
+    bottom = max(margin.b or 0, 78)
+    fig.update_layout(
+        title=dict(
+            x=0.04,
+            xanchor="left",
+            y=1,
+            yref="container",
+            yanchor="top",
+            pad=dict(t=30),
+        ),
+        margin=dict(
+            t=top,
+            b=bottom,
+            r=max(margin.r or 0, 48),
+        ),
+        height=(layout.height or 450) + max(0, top - (margin.t or 45)) + 30,
+    )
+
+    # Combinamos la configuración común con la que recibe la función.
+    full_config = {
+        "responsive": True,
+        "displaylogo": False,
+        **(config or {}),
+    }
+
+    # Convertimos la figura en un fragmento de HTML y cargamos plotly.js
+    # sólo la primera vez.
+    html = fig.to_html(
+        full_html=False,
+        include_plotlyjs=False if _plotly_js_loaded else "cdn",
+        include_mathjax=False,
+        config=full_config,
+    )
+    _plotly_js_loaded = True
+    # En una pantalla angosta podemos recorrer la figura sin comprimir los ejes.
+    return HTML(
+        '<div style="max-width:100%;overflow-x:auto">'
+        f'<div style="min-width:{min_width}px">{html}</div></div>'
+    )
+```
+
+Varias figuras tendrán dos o cuatro escenas. Como en las clases anteriores, definimos una pequeña función que deja los títulos de los paneles en 18 píxeles, en negrita y alineados a la izquierda:
+
+```{python}
+# Definimos una función que ajusta los títulos de los paneles al estilo del blog.
+def style_subplot_titles(fig, panel_width):
+    """
+    Deja los títulos de los paneles en 18 píxeles, en negrita y a la izquierda.
+
+    Parámetros:
+    -----------
+    fig : Figura construida con make_subplots().
+    panel_width : Ancho de los paneles, como fracción del ancho de la figura,
+        o una lista con el ancho de cada panel, en el orden de sus títulos.
+    """
+    # Repetimos el ancho para cada título si recibimos un solo valor.
+    if isinstance(panel_width, (list, tuple)):
+        widths = panel_width
+    else:
+        widths = [panel_width] * len(fig.layout.annotations)
+
+    # Ajustamos la letra y desplazamos cada título medio ancho de su panel.
+    fig.update_annotations(
+        font=dict(
+            size=18,
+            weight="bold",
+        ),
+        xanchor="left",
+    )
+    for annotation_i, width_i in zip(fig.layout.annotations, widths):
+        annotation_i.x = annotation_i.x - width_i / 2
+```
+
+### Muchas escenas en una misma página
+
+Antes de dibujar, debemos resolver un problema propio de esta clase. Como vimos en la [clase de correlaciones](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-correlacion-con-plotly/) al estudiar `go.Scattergl`, <strong><font color='dodgerblue'>WebGL</font></strong> es una interfaz del navegador que delega el dibujo en la tarjeta gráfica. Todos los gráficos 3D de <strong><font color='darkmagenta'>Plotly</font></strong> se dibujan con ella, y cada escena abre su propio **contexto WebGL**, es decir, una conexión independiente con la tarjeta gráfica, con su memoria y su estado. Los navegadores limitan el número de contextos activos en una página, del orden de 16 en un computador de escritorio y menos en algunos teléfonos. Cuando se supera el límite, el navegador descarta el contexto más antiguo, y la escena correspondiente queda en blanco.
+
+Esta clase tiene más de 16 escenas. Si dibujáramos todas las figuras al cargar la página, el navegador descartaría los contextos de las primeras. La solución es dibujar cada escena sólo mientras está a la vista, y liberarla cuando sale de la pantalla. Para saber cuándo ocurre cada cosa usaremos un **observador de intersección** (`IntersectionObserver`), una herramienta del navegador que avisa cuando un elemento de la página entra o sale de la zona visible. Al entrar, la figura se dibuja con la función `Plotly.newPlot()` de <strong><font color='dodgerblue'>plotly.js</font></strong>; al salir, la función `Plotly.purge()` la borra y libera su contexto, después de guardar los datos y el layout vigentes, de modo que la cámara que haya escogido quien lee se conserva al volver.
+
+Escribimos ese comportamiento en <strong><font color='firebrick'>JavaScript</font></strong>, en una cadena de texto que insertaremos en la página junto con cada figura 3D:
+
+```{python}
+# Definimos el código que dibuja una figura sólo mientras está a la vista.
+LAZY_PLOT_JS = """
+<script>
+window.nmLazyPlot = window.nmLazyPlot || function (id, data, layout, config) {
+  var gd = document.getElementById(id);
+  var spec = {data: data, layout: layout};
+  var active = false;
+  gd.style.height = layout.height + "px";
+  new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting && !active) {
+        active = true;
+        Plotly.newPlot(gd, spec.data, spec.layout, config);
+      } else if (!entry.isIntersecting && active) {
+        spec = {data: gd.data, layout: gd.layout};
+        Plotly.purge(gd);
+        active = false;
+      }
+    });
+  }, {rootMargin: "300px 0px"}).observe(gd);
+};
+</script>
+"""
+```
+
+La función `nmLazyPlot()` recibe los mismos cuatro argumentos que `Plotly.newPlot()`: El identificador del contenedor, las trazas, el layout y la configuración. Fija la altura del contenedor, para que la página no salte cuando la figura se borra, y entrega el resto al observador. El argumento `rootMargin` adelanta el dibujo 300 píxeles antes de que la figura asome en la pantalla, de modo que esté lista cuando llegue. Ahora definimos la función `show_plotly_3d()`, que construye el HTML con `show_plotly()` y reemplaza la llamada a `Plotly.newPlot()` por una llamada a `nmLazyPlot()`:
+
+```{python}
+# Definimos una variante de show_plotly() para las figuras con escenas 3D.
+def show_plotly_3d(fig, config=None, *, min_width=540):
+    """
+    Inserta una figura 3D que se dibuja sólo mientras está a la vista.
+
+    Parámetros:
+    -----------
+    fig : Figura de Plotly con una o más escenas 3D.
+    config : Diccionario opcional con opciones de configuración adicionales.
+    min_width : Ancho mínimo, en píxeles, para leer los rótulos de la figura.
+    Retorna:
+    --------
+    Objeto HTML que el entorno de ejecución inserta en la página.
+    """
+    html = show_plotly(fig, config, min_width=min_width).data
+    return HTML(LAZY_PLOT_JS + html.replace("Plotly.newPlot(", "window.nmLazyPlot(", 1))
+```
+
+Notemos que `show_plotly_3d()` no repite nada de `show_plotly()`: Le pide el fragmento de HTML, con los márgenes, el título y la configuración de siempre, y sólo cambia el momento en que se dibuja la figura. En un notebook, donde las figuras son pocas, podemos seguir usando `fig.show()` sin preocuparnos de esto.
+
+### Los datos que usaremos
+
+El hilo conductor de la clase será el mismo caso de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Un sector de una mina subterránea explotada por **panel caving**, o hundimiento por paneles, un método en el que la roca se quiebra por sí sola bajo su propio peso (Brown, 2007). Recordemos su funcionamiento en la @fig-panel-caving-plotly. En la base del cuerpo mineralizado se socava un **nivel de hundimiento**, de modo que la roca que queda encima pierde su apoyo, se fractura y se desprende progresivamente hacia arriba. Al límite superior de la zona quebrada se le llama **frente de hundimiento** (*cave back*). Algunos metros más abajo, el **nivel de producción** tiene una red de galerías desde cuyos **puntos de extracción** se retira el mineral quebrado, de modo que cada punto drena la columna de mineral que tiene encima. La fracturación de la roca libera energía en forma de pequeños sismos, la **sismicidad inducida**, que una red de geófonos registra y localiza:
+
+```{mermaid}
+%%| label: fig-panel-caving-plotly
+%%| fig-cap: "Sección esquemática de un sector de panel caving y origen de los dos archivos de la clase. La roca intacta (rojo) se fractura en el frente de hundimiento y emite eventos sísmicos que registra la red de geófonos (gris). El mineral quebrado (ocre) desciende hacia los puntos de extracción del nivel de producción. Los archivos de datos se muestran en azul."
+flowchart TB
+    R("Roca intacta<br/>sobre el frente") -->|"Fracturación"| F["Frente de<br/>hundimiento"]
+    F -->|"Desprendimiento"| C["Columna de<br/>mineral quebrado"]
+    C --> U["Nivel de<br/>hundimiento"]
+    U --> P["Nivel de producción<br/>puntos de extracción"]
+    F -.->|"Ondas sísmicas"| G["Red de<br/>geófonos"]
+    G --> S[("seismic_data.csv")]
+    P -->|"Tonelaje<br/>acumulado"| D[("pex_cum_production.csv")]
+
+    classDef rock fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    class R,F rock
+    class C ore
+    class U,P,G step
+    class S,D data
+```
+
+El primer archivo es <strong><font color='forestgreen'>`pex_cum_production.csv`</font></strong>, con la producción acumulada de los 350 puntos de extracción del sector. Cada fila informa el nombre del punto (`PEX`), sus coordenadas locales en metros (`X` e `Y`), el área de influencia que drena, en metros cuadrados (`Area`), y el tonelaje acumulado que se ha extraído desde él (`Produccion`). El archivo usa el punto y coma como separador de columnas:
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/pex_cum_production.csv" download="pex_cum_production.csv">Descargar pex_cum_production.csv</a>
+</div>
+
+Igual que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, convertimos el tonelaje extraído desde cada punto en una **altura de columna extraída**. Si $T$ es el tonelaje, $\rho$ la densidad del mineral en toneladas por metro cúbico y $A$ el área de influencia, la altura del prisma de base $A$ que contiene ese tonelaje es:
+
+::: {.eq-scroll}
+$$
+h = \frac{T}{\rho \, A}
+\tag{6.1}
+$$
+:::
+
+En efecto, $T / \rho$ es el volumen extraído en metros cúbicos, y al dividirlo por el área de la base obtenemos una altura. Se trata de una simplificación, pues el mineral quebrado se esponja y se mezcla con el de las columnas vecinas, pero basta como medida del avance de la extracción. Como los archivos no informan la densidad ni la cota del nivel de producción, supondremos, como en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, una densidad de 2.7 t/m³ y un nivel de producción en la cota 500 m. Leemos el archivo, renombramos sus columnas en inglés y con sus unidades, y calculamos la altura y la cota del techo de cada columna:
+
+```{python}
+# Definimos los supuestos geométricos del sector.
+ore_density_t_m3 = 2.7
+production_level_m = 500
+
+# Leemos la producción acumulada y calculamos la altura y el techo de cada columna.
+drawpoints = (
+    pd.read_csv(
+        "datasets/pex_cum_production.csv",
+        sep=";",
+    )
+    .rename(
+        columns={
+            "PEX": "drawpoint",
+            "X": "x_m",
+            "Y": "y_m",
+            "Area": "area_m2",
+            "Produccion": "tonnage_t",
+        }
+    )
+    .assign(
+        column_height_m=lambda df: df["tonnage_t"] / (ore_density_t_m3 * df["area_m2"]),
+        column_top_m=lambda df: production_level_m + df["column_height_m"],
+    )
+)
+
+drawpoints.describe().round(1)
+```
+
+La mitad de los puntos registra unos 7 m de columna extraída o menos, y la columna más alta supera los 239 m. Recordemos también que 129 puntos no han producido nada: Están construidos, pero todavía no se abren a la extracción.
+
+El segundo archivo es <strong><font color='forestgreen'>`seismic_data.csv`</font></strong>, el catálogo de eventos sísmicos del sector. Cada fila es un evento, con sus coordenadas locales en metros (`X`, `Y` y `Z`, esta última como cota), su momento sísmico (`Momento`) y su energía irradiada (`Energia`):
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/seismic_data.csv" download="seismic_data.csv">Descargar seismic_data.csv</a>
+</div>
+
+El **momento sísmico** $M_{0}$, en N·m, mide el tamaño físico de la ruptura. Como abarca varios órdenes de magnitud, se resume en la **magnitud de momento** de Hanks y Kanamori (1979):
+
+::: {.eq-scroll}
+$$
+M_{w} = \frac{2}{3} \log_{10} M_{0} - 6.07
+\tag{6.2}
+$$
+:::
+
+Leemos el catálogo, descartamos los eventos con momento nulo, para los cuales la magnitud no está definida, y conservamos, como en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, la ventana vertical entre las cotas 350 m y 800 m, que excluye unos pocos eventos muy alejados del nivel de producción, probablemente mal localizados:
+
+```{python}
+# Definimos la ventana vertical de las figuras.
+z_window_m = (350, 800)
+
+# Leemos el catálogo sísmico, calculamos la magnitud y filtramos la ventana.
+events = (
+    pd.read_csv(
+        "datasets/seismic_data.csv",
+        sep=";",
+    )
+    .rename(
+        columns={
+            "X": "x_m",
+            "Y": "y_m",
+            "Z": "z_m",
+            "Momento": "moment_nm",
+            "Energia": "energy_j",
+        }
+    )
+    .query("moment_nm > 0")
+    .assign(mw=lambda df: 2 / 3 * np.log10(df["moment_nm"]) - 6.07)
+    .query("@z_window_m[0] <= z_m <= @z_window_m[1]")
+    .reset_index(drop=True)
+)
+
+events.describe().round(2)
+```
+
+Tenemos 44032 eventos con magnitudes entre $-2.35$ y $1.86$. Con los objetos `drawpoints` y `events` ya podemos comenzar. Los otros dos conjuntos de datos de la clase, el GPS de un camión y un modelo de bloques, los presentaremos cuando los necesitemos.
+
+## El escenario tridimensional
+
+En las clases anteriores, cada traza cartesiana ocupaba un par de ejes, `xaxis` e `yaxis`, y las tortas y las jerarquías ocupaban un dominio. Las trazas 3D ocupan un tercer tipo de subplot, la **escena** (*scene*): Un cubo de ejes con su propia cámara, descrito por el atributo `layout.scene` de la figura. Una escena tiene:
+
+- **Tres ejes:** `xaxis`, `yaxis` y `zaxis`, con los mismos atributos de un eje cartesiano (`title`, `range`, `dtick`, `tickformat`, `showgrid`, `gridcolor`) y algunos propios de las tres dimensiones, como `showbackground` y `backgroundcolor`, que pintan la pared del cubo perpendicular a cada eje, y las **líneas guía** (*spikes*): Al señalar un punto con el cursor, `showspikes=True` dibuja su proyección sobre las paredes del cubo, y `spikesides=True` marca además la coordenada en el borde del eje. Ambas vienen activadas por defecto.
+- **Una relación de aspecto:** El atributo `aspectmode` decide las proporciones del cubo. Con `"cube"`, los tres ejes miden lo mismo en la pantalla, sin importar sus rangos. Con `"data"`, cada eje mide en proporción a su rango, de modo que un metro mide lo mismo en las tres direcciones. Con `"manual"`, las proporciones las fija el atributo `aspectratio`, un diccionario con las claves `x`, `y` y `z`. El valor por defecto, `"auto"`, usa `"data"`, salvo que un eje sea más de cuatro veces mayor que los otros dos, en cuyo caso usa `"cube"`.
+- **Una cámara:** El atributo `camera`, que estudiaremos en detalle más adelante, decide desde dónde miramos la escena.
+- **Un modo de arrastre:** El atributo `dragmode` decide qué hace el mouse al arrastrar: `"turntable"`, el valor por defecto, gira la escena como una tornamesa, manteniendo vertical el eje $z$; `"orbit"` la gira libremente en cualquier dirección; `"zoom"` acerca la cámara y `"pan"` la desplaza.
+
+Las trazas 3D se ubican en la escena con el atributo `scene` de cada traza, cuyo valor por defecto es `"scene"`. En una figura con una sola escena no necesitamos tocarlo.
+
+### Ejes 3D: Una escena para la traza de un sondaje
+
+Empecemos con el mismo objeto con el que comenzamos la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Un **sondaje**, es decir, una perforación que se hace desde la superficie o desde una galería para recuperar testigos de roca y conocer la geología y las leyes en profundidad. Un sondaje se perfora con un **azimut** $\alpha$ (el ángulo horizontal medido desde el norte, en sentido horario) y una **inclinación** $\delta$ (el ángulo con respecto a la horizontal, negativo hacia abajo), pero la broca se desvía a medida que avanza. Si conocemos ambos ángulos en cada tramo de largo $\triangle s$, el tramo avanza:
+
+::: {.eq-scroll}
+$$
+\triangle x = \triangle s \cos\delta \, \mathrm{sen}\,\alpha \quad ;\quad
+\triangle y = \triangle s \cos\delta \, \cos\alpha \quad ;\quad
+\triangle z = \triangle s \, \mathrm{sen}\,\delta
+\tag{6.3}
+$$
+:::
+
+donde $x$ apunta al este, $y$ al norte y $z$ hacia arriba. En efecto, $\triangle s \cos\delta$ es la proyección horizontal del tramo, que se reparte entre el este y el norte según el azimut, y $\triangle s \, \mathrm{sen}\,\delta$ es su componente vertical. Definimos la misma función de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, que acumula los desplazamientos de la ecuación (6.3) a partir del **collar**, el punto donde comienza la perforación:
+
+```{python}
+# Definimos una función que reconstruye la traza de un sondaje.
+def drillhole_trace(collar, azimuth_deg, dip_deg, step_m):
+    """
+    Calcula las coordenadas de un sondaje a partir de sus ángulos en cada tramo.
+
+    Parámetros:
+    -----------
+    collar : Coordenadas (x, y, z) del inicio del sondaje, en metros.
+    azimuth_deg : Azimut de cada tramo, en grados medidos desde el norte.
+    dip_deg : Inclinación de cada tramo, en grados, negativa hacia abajo.
+    step_m : Largo de cada tramo, en metros.
+
+    Retorna:
+    --------
+    Arreglo con una fila por punto de la traza y las columnas x, y, z.
+    """
+    azimuth = np.radians(azimuth_deg)
+    dip = np.radians(dip_deg)
+    steps = np.column_stack(
+        [
+            step_m * np.cos(dip) * np.sin(azimuth),
+            step_m * np.cos(dip) * np.cos(azimuth),
+            step_m * np.sin(dip),
+        ]
+    )
+    return np.vstack([collar, collar + np.cumsum(steps, axis=0)])
+```
+
+Y reconstruimos los mismos cuatro sondajes **sintéticos** de 450 m, perforados desde la superficie hacia el sector, cada uno con una orientación inicial distinta y una desviación gradual de sus ángulos. Guardamos también la **profundidad medida** de cada punto, es decir, la distancia recorrida a lo largo de la perforación desde el collar, que es la coordenada con la que se registran las muestras de un sondaje:
+
+```{python}
+# Definimos el largo de cada tramo y el número de tramos de cada sondaje.
+step_m = 5
+n_steps = 90
+
+# Definimos el collar, la orientación inicial y la desviación de cada sondaje.
+drillhole_specs = {
+    "DDH-01": {
+        "collar": (1333, 3030, 940),
+        "azimuth": 45,
+        "dip": -75,
+        "turn": 0.10,
+        "lift": 0.05,
+    },
+    "DDH-02": {
+        "collar": (1561, 3031, 950),
+        "azimuth": 265,
+        "dip": -70,
+        "turn": -0.15,
+        "lift": 0.08,
+    },
+    "DDH-03": {
+        "collar": (1486, 3444, 930),
+        "azimuth": 165,
+        "dip": -65,
+        "turn": 0.20,
+        "lift": 0.10,
+    },
+    "DDH-04": {
+        "collar": (1600, 3331, 945),
+        "azimuth": 315,
+        "dip": -80,
+        "turn": -0.05,
+        "lift": 0.03,
+    },
+}
+
+# Reconstruimos la traza de cada sondaje y su profundidad medida.
+drillholes = {}
+for name_i, spec_i in drillhole_specs.items():
+    distance_i = np.arange(n_steps) * step_m
+    drillholes[name_i] = drillhole_trace(
+        collar=np.array(spec_i["collar"]),
+        azimuth_deg=spec_i["azimuth"] + spec_i["turn"] * distance_i,
+        dip_deg=spec_i["dip"] + spec_i["lift"] * distance_i,
+        step_m=step_m,
+    )
+measured_depth_m = np.arange(n_steps + 1) * step_m
+
+# Asignamos un color a cada sondaje.
+drillhole_colors = dict(zip(drillholes, [COLOR_BLUE, COLOR_ORANGE, COLOR_TEAL, COLOR_RED]))
+
+# Reunimos el final de cada sondaje en una tabla.
+drillhole_ends = pd.DataFrame(
+    {name_i: trace_i[-1] for name_i, trace_i in drillholes.items()},
+    index=["x_m", "y_m", "z_m"],
+).T
+
+drillhole_ends.round(1)
+```
+
+El diccionario `drillholes` contiene un arreglo de 91 $\times$ 3 por sondaje, y el arreglo `measured_depth_m` las 91 profundidades medidas, de 0 a 450 m, comunes a los cuatro. La tabla `drillhole_ends` ya responde la pregunta que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> no pudimos responder con la vista oblicua: El `DDH-04` es el que termina más al norte, en la coordenada norte 3399.6 m, y también el que termina más abajo, en la cota 514.9 m, unos 15 m sobre el nivel de producción. Veamos ahora qué nos entrega la figura interactiva.
+
+**Ejemplo 6.1 – La traza de cuatro sondajes:** Dibujemos los cuatro sondajes en una escena. La traza `go.Scatter3d` es la versión tridimensional de `go.Scatter`: Recibe las coordenadas `x`, `y` y `z`, y con `mode="lines"` une los puntos con una línea. Agregamos la profundidad medida en `customdata`, para que la etiqueta emergente informe a qué distancia del collar está cada punto, y una segunda traza con los collares. Configuramos la escena con los rótulos de los ejes, una pared de fondo gris claro y la relación de aspecto `"data"`, para que los sondajes conserven su geometría real:
+
+```{python}
+#| label: fig-trazas-sondajes-plotly
+#| fig-cap: "Trazas de cuatro sondajes sintéticos perforados desde la superficie hacia el sector de panel caving, en escala real. Al señalar un punto, la etiqueta emergente informa sus coordenadas y su profundidad medida, y las líneas guía lo proyectan sobre las tres paredes de la caja. Al hacer clic en un sondaje de la leyenda, lo ocultamos."
+# Creamos la figura y agregamos la traza de cada sondaje.
+fig = go.Figure()
+for name_i, trace_i in drillholes.items():
+    fig.add_trace(
+        go.Scatter3d(
+            x=trace_i[:, 0],
+            y=trace_i[:, 1],
+            z=trace_i[:, 2],
+            mode="lines",
+            name=name_i,
+            line=dict(
+                color=drillhole_colors[name_i],
+                width=6,
+            ),
+            customdata=measured_depth_m,
+            hovertemplate=(
+                f"<b>{name_i}</b><br>"
+                "Profundidad medida: %{customdata} m<br>"
+                "Este: %{x:.0f} m<br>"
+                "Norte: %{y:.0f} m<br>"
+                "Cota: %{z:.0f} m"
+                "<extra></extra>"
+            ),
+        )
+    )
+
+# Agregamos los collares de los sondajes.
+fig.add_trace(
+    go.Scatter3d(
+        x=[trace_i[0, 0] for trace_i in drillholes.values()],
+        y=[trace_i[0, 1] for trace_i in drillholes.values()],
+        z=[trace_i[0, 2] for trace_i in drillholes.values()],
+        mode="markers",
+        name="Collares",
+        marker=dict(
+            size=5,
+            color="black",
+        ),
+        hovertemplate="Collar<br>Cota: %{z:.0f} m<extra></extra>",
+    )
+)
+
+# Configuramos la escena: Rótulos, fondo, escala real y cámara inicial.
+fig.update_layout(
+    title_text="Trazas de sondajes hacia el sector de panel caving",
+    height=620,
+    scene=dict(
+        xaxis=dict(
+            title=dict(text="Este (m)"),
+            backgroundcolor="#eef1f4",
+        ),
+        yaxis=dict(
+            title=dict(text="Norte (m)"),
+            backgroundcolor="#eef1f4",
+        ),
+        zaxis=dict(
+            title=dict(text="Cota (m)"),
+            backgroundcolor="#eef1f4",
+        ),
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=2.0,
+                y=-1.75,
+                z=0.9,
+            ),
+        ),
+    ),
+    legend=dict(
+        orientation="h",
+        y=1.02,
+        x=0,
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+Notemos que la plantilla `"plotly_white"` dibuja las paredes de la escena con `showbackground=True`, de modo que basta con fijar `backgroundcolor` para cambiarles el color. Los rótulos de los ejes son de 16 píxeles, como los fijamos en la plantilla, sin repetirlos en cada escena.
+
+En una imagen estática, la @fig-trazas-sondajes-plotly sería casi idéntica a la figura de <strong><font color='darkmagenta'>Matplotlib</font></strong>, con las mismas limitaciones: Una sola vista oblicua en la que no podemos leer ninguna coordenada. Pero aquí podemos hacer tres cosas que allá eran imposibles. Primero, girar la escena: Al arrastrarla, los sondajes se desplazan a distintas velocidades según su distancia a la cámara, y el paralaje de movimiento nos dice de inmediato cuál está delante de cuál. Segundo, señalar el final de cada traza: La etiqueta confirma lo que nos dijo la tabla, que el `DDH-04` termina a 3400 m en dirección norte y en la cota 515 m, y las líneas guía muestran su proyección sobre la planta y sobre las dos secciones. Tercero, aislar un sondaje haciendo clic en los demás en la leyenda, para seguir su desviación sin interferencias.
+
+Ahora bien, la etiqueta emergente nos entrega un punto a la vez. Si quisiéramos comparar las cotas de término de los cuatro sondajes, tendríamos que señalarlos uno por uno y recordar los valores: La tabla `drillhole_ends`, o una sección con las cuatro trazas, siguen siendo la forma de comparar. ◼︎
+
+### Subplots 3D: Proyección y relación de aspecto
+
+Para comparar varias escenas en una misma figura usamos la función `make_subplots()`, igual que con los paneles cartesianos, pero declarando en el argumento `specs` que cada celda es una escena, con `{"type": "scene"}`. La primera escena queda en el atributo `layout.scene`, la segunda en `layout.scene2`, y así sucesivamente. Podemos configurarlas una por una con `update_layout()`, por ejemplo con `scene2=dict(...)`, o todas a la vez con el método `update_scenes()`, que acepta los argumentos `row` y `col` para limitar el cambio a una celda.
+
+Usemos una grilla de escenas para estudiar las dos decisiones que, como vimos en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, más cambian el aspecto de un gráfico 3D. La primera es el **tipo de proyección**, que en <strong><font color='darkmagenta'>Plotly</font></strong> se fija en la cámara, con el atributo `camera.projection.type`:
+
+- **Proyección en perspectiva (`"perspective"`):** Es la opción por defecto. Los objetos lejanos se ven más pequeños que los cercanos, como en una fotografía. A diferencia de <strong><font color='darkmagenta'>Matplotlib</font></strong>, no hay una distancia focal que fijar: La intensidad de la perspectiva depende de la distancia entre la cámara y la escena.
+- **Proyección ortográfica (`"orthographic"`):** Todos los objetos conservan su tamaño, sin importar su distancia a la cámara, y las líneas paralelas siguen siendo paralelas en la figura.
+
+La segunda decisión es la relación de aspecto, que fijamos con `aspectmode` y `aspectratio`.
+
+**Ejemplo 6.2 – Postes idénticos con cuatro configuraciones:** Repitamos la escena sintética de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Una grilla de 6 $\times$ 4 postes verticales de 60 m de altura, separados por 60 m, como columnas idénticas sobre un nivel de producción. Para dibujar los 24 postes con una sola traza, usamos un recurso que nos servirá varias veces: Cuando una coordenada de una línea vale `NaN`, <strong><font color='darkmagenta'>Plotly</font></strong> corta la línea en ese punto. Basta, entonces, con concatenar los segmentos de los postes separados por un `NaN`:
+
+```{python}
+# Creamos una grilla de 6 x 4 postes de 60 m de altura, separados por 60 m.
+post_x, post_y = np.meshgrid(
+    np.arange(0, 360, 60),
+    np.arange(0, 240, 60),
+)
+post_height_m = 60
+
+# Concatenamos los postes: Base, techo y un NaN que corta la línea.
+posts_x = np.repeat(post_x.ravel(), 3).astype(float)
+posts_y = np.repeat(post_y.ravel(), 3).astype(float)
+posts_z = np.tile([0.0, post_height_m, np.nan], post_x.size)
+
+# Definimos las cuatro configuraciones: Título, proyección y relación de aspecto.
+projection_setups = [
+    ("Perspectiva, caja cúbica", "perspective", dict(aspectmode="cube")),
+    ("Ortográfica, caja cúbica", "orthographic", dict(aspectmode="cube")),
+    ("Ortográfica, escala real", "orthographic", dict(aspectmode="data")),
+    (
+        "Ortográfica, vertical × 3",
+        "orthographic",
+        dict(
+            aspectmode="manual",
+            aspectratio=dict(
+                x=1,
+                y=180 / 300,
+                z=3 * 60 / 300,
+            ),
+        ),
+    ),
+]
+
+posts_z[:7]
+```
+
+Cada poste aporta tres valores a cada arreglo: La base, el techo y un `NaN`. Para la exageración vertical calculamos las proporciones a mano: La grilla mide 300 m en dirección $x$ y 180 m en dirección $y$, y los postes 60 m, de modo que con `aspectratio` igual a $(1, 180/300, 3 \cdot 60/300)$ el eje vertical queda tres veces más largo de lo que le correspondería en escala real. Ahora construimos la grilla de 2 $\times$ 2 escenas. Recorremos las celdas con `enumerate()`, que nos entrega el índice `i` de cada configuración, y calculamos su fila y su columna:
+
+```{python}
+#| label: fig-perspectiva-y-aspecto-plotly
+#| fig-cap: "La misma grilla de postes de igual altura con cuatro configuraciones de escena. En perspectiva, los postes cercanos se ven más altos que los lejanos. La proyección ortográfica iguala sus alturas aparentes, pero la caja cúbica estira el eje vertical. Sólo la escala real muestra postes bajos sobre una grilla extensa, y la exageración vertical declarada triplica su altura aparente. Cada escena se gira por separado."
+# Creamos una grilla de 2 x 2 escenas.
+fig = make_subplots(
+    rows=2,
+    cols=2,
+    specs=[
+        [{"type": "scene"}, {"type": "scene"}],
+        [{"type": "scene"}, {"type": "scene"}],
+    ],
+    subplot_titles=[setup_i[0] for setup_i in projection_setups],
+    vertical_spacing=0.08,
+)
+style_subplot_titles(fig, 0.45)
+
+# Dibujamos los postes en cada escena, con su proyección y su relación de aspecto.
+for i, (title_i, projection_i, aspect_i) in enumerate(projection_setups):
+    row_i, col_i = divmod(i, 2)
+    fig.add_trace(
+        go.Scatter3d(
+            x=posts_x,
+            y=posts_y,
+            z=posts_z,
+            mode="lines",
+            line=dict(
+                color=COLOR_RED,
+                width=5,
+            ),
+            showlegend=False,
+            hovertemplate="Poste en (%{x}, %{y})<br>Cota: %{z} m<extra></extra>",
+        ),
+        row=row_i + 1,
+        col=col_i + 1,
+    )
+    fig.update_scenes(
+        camera=dict(
+            eye=dict(
+                x=1.6,
+                y=-1.9,
+                z=0.8,
+            ),
+            projection=dict(type=projection_i),
+        ),
+        zaxis=dict(range=[0, post_height_m]),
+        xaxis_title_text="",
+        yaxis_title_text="",
+        zaxis_title_text="",
+        **aspect_i,
+        row=row_i + 1,
+        col=col_i + 1,
+    )
+
+# Fijamos el título y la altura de la figura.
+fig.update_layout(
+    title_text="Proyección y relación de aspecto de una escena",
+    height=760,
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+Hay varios detalles en el código. La función `divmod()` entrega el cociente y el resto de la división de `i` por 2, que son justamente la fila y la columna de la celda, contadas desde cero, y por eso les sumamos 1 al pasarlas a `add_trace()` y `update_scenes()`. Los títulos de los paneles ocupan el ancho de cada escena, que con el espaciamiento horizontal por defecto de una grilla de dos columnas es 0.45 del ancho de la figura. Ocultamos los rótulos de los ejes, que en escenas de unos 400 píxeles de ancho se superponen con las marcas de graduación, y usamos la notación con guion bajo de <strong><font color='darkmagenta'>Plotly</font></strong>, en la que `xaxis_title_text=""` equivale a `xaxis=dict(title=dict(text=""))`.
+
+La @fig-perspectiva-y-aspecto-plotly reproduce las lecciones de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>. En perspectiva, los postes del frente parecen más altos que los del fondo, aunque todos miden 60 m. La proyección ortográfica iguala sus alturas aparentes, pero con la caja cúbica los postes parecen tan altos como ancha es la grilla. Sólo la escala real muestra la geometría tal como es, y la exageración vertical, que en geología y minería es habitual para ver estructuras delgadas, triplica su altura aparente: Es legítima mientras sea una decisión declarada, como en el título del panel, y no un accidente del valor por defecto.
+
+La interacción agrega un matiz. Al girar una escena en perspectiva, las alturas aparentes de los postes cambian continuamente, y nuestro ojo las reinterpreta como profundidad, no como diferencias de altura; en la proyección ortográfica, en cambio, el giro sólo cambia la dirección de la mirada. Notemos también que cada escena tiene su propia cámara: Girar una no gira las demás. Para sincronizarlas necesitaríamos programar la respuesta a los eventos de la figura, algo que haremos más adelante con <strong><font color='darkmagenta'>Dash</font></strong>. ◼︎
+
+### Controles de cámara
+
+La cámara de una escena se describe con tres vectores, todos en el atributo `scene.camera`:
+
+- **`eye`:** La posición de la cámara. Su valor por defecto es $(1.25, 1.25, 1.25)$, una vista oblicua desde el cuadrante en que los tres ejes son positivos. Las coordenadas no están en las unidades de los datos, sino en unas unidades normalizadas, relativas al tamaño de la caja de ejes, cuyo centro es el origen. Acercar o alejar la cámara equivale a multiplicar `eye` por un número menor o mayor que 1: Así se fija el nivel de *zoom* inicial.
+- **`center`:** El punto hacia el que mira la cámara, por defecto el centro del cubo, $(0, 0, 0)$. Desplazarlo traslada la escena dentro del cuadro.
+- **`up`:** La dirección que aparece hacia arriba en la pantalla, por defecto el eje $z$, $(0, 0, 1)$. Si escogemos otra, conviene usar `dragmode="orbit"`, porque el giro de tornamesa mantiene vertical el eje $z$.
+
+A estos tres vectores se suma `projection`, que ya conocimos. Ojo con una diferencia respecto de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Allí la cámara se describía con dos ángulos, la elevación y el azimut, mientras que aquí se describe con un punto en el espacio. Si queremos mirar desde una elevación $\phi$ y un azimut $\theta$, medido como un ángulo matemático desde el eje $x$, a una distancia normalizada $r$, la cámara va en $(r \cos\phi \cos\theta, r \cos\phi \, \mathrm{sen}\,\theta, r \, \mathrm{sen}\,\phi)$.
+
+**Ejemplo 6.3 – Cuatro puntos de vista para los mismos sondajes:** Dibujemos los cuatro sondajes desde cuatro cámaras: La vista oblicua de la figura anterior, una vista en planta, una sección mirando hacia el norte y una sección mirando hacia el oeste. En la planta, la cámara mira desde arriba, de modo que `up` debe apuntar al norte para que la figura quede orientada como un plano; en las secciones, la cámara se ubica al sur o al este de la escena. Usamos la proyección ortográfica en las tres vistas ortogonales, para que sean verdaderas plantas y secciones:
+
+```{python}
+# Definimos las cuatro cámaras: Título del panel, posición, dirección vertical,
+# tipo de proyección y eje perpendicular a la pantalla.
+camera_views = [
+    ("Vista oblicua", (2.0, -1.75, 0.9), (0, 0, 1), "perspective", None),
+    ("Planta (desde arriba)", (0, 0, 2.2), (0, 1, 0), "orthographic", "zaxis"),
+    ("Sección mirando al norte", (0, -2.2, 0), (0, 0, 1), "orthographic", "yaxis"),
+    ("Sección mirando al oeste", (2.2, 0, 0), (0, 0, 1), "orthographic", "xaxis"),
+]
+```
+
+El último elemento de cada tupla indica qué eje queda perpendicular a la pantalla en esa vista. En una planta, por ejemplo, el eje $z$ apunta hacia nosotros, y sus marcas de graduación y su rótulo se amontonan en un punto, sobre los del eje $y$. Igual que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, los ocultaremos, esta vez con los atributos `showticklabels=False` y un rótulo vacío.
+
+Para que un clic en la leyenda oculte un sondaje en las cuatro escenas a la vez, agrupamos las cuatro copias de cada sondaje con el atributo `legendgroup` y mostramos en la leyenda sólo las de la primera escena:
+
+```{python}
+#| label: fig-cuatro-camaras-plotly
+#| fig-cap: "Los mismos cuatro sondajes vistos desde cuatro cámaras. La planta y las secciones usan la proyección ortográfica y permiten leer dos coordenadas a la vez. En la planta se aprecia que el DDH-01 y el DDH-03 no se cruzan, aunque en la sección mirando al norte parezcan hacerlo. Al hacer clic en un sondaje de la leyenda, se oculta en las cuatro escenas."
+# Creamos una grilla de 2 x 2 escenas.
+fig = make_subplots(
+    rows=2,
+    cols=2,
+    specs=[
+        [{"type": "scene"}, {"type": "scene"}],
+        [{"type": "scene"}, {"type": "scene"}],
+    ],
+    subplot_titles=[view_i[0] for view_i in camera_views],
+    vertical_spacing=0.08,
+)
+style_subplot_titles(fig, 0.45)
+
+# Dibujamos los sondajes en cada escena, agrupados en la leyenda.
+for i, (title_i, eye_i, up_i, projection_i, hidden_i) in enumerate(camera_views):
+    row_i, col_i = divmod(i, 2)
+    for name_j, trace_j in drillholes.items():
+        fig.add_trace(
+            go.Scatter3d(
+                x=trace_j[:, 0],
+                y=trace_j[:, 1],
+                z=trace_j[:, 2],
+                mode="lines",
+                name=name_j,
+                legendgroup=name_j,
+                showlegend=i == 0,
+                line=dict(
+                    color=drillhole_colors[name_j],
+                    width=5,
+                ),
+                hovertemplate=(
+                    f"<b>{name_j}</b><br>"
+                    "Este: %{x:.0f} m<br>"
+                    "Norte: %{y:.0f} m<br>"
+                    "Cota: %{z:.0f} m"
+                    "<extra></extra>"
+                ),
+            ),
+            row=row_i + 1,
+            col=col_i + 1,
+        )
+
+    # Fijamos la cámara de la escena.
+    fig.update_scenes(
+        camera=dict(
+            eye=dict(zip("xyz", eye_i)),
+            up=dict(zip("xyz", up_i)),
+            projection=dict(type=projection_i),
+        ),
+        aspectmode="data",
+        xaxis_title_text="Este",
+        yaxis_title_text="Norte",
+        zaxis_title_text="Cota",
+        row=row_i + 1,
+        col=col_i + 1,
+    )
+
+    # Ocultamos las marcas y el rótulo del eje perpendicular a la pantalla.
+    if hidden_i is not None:
+        fig.update_scenes(
+            {
+                hidden_i: dict(
+                    showticklabels=False,
+                    title=dict(text=""),
+                ),
+            },
+            row=row_i + 1,
+            col=col_i + 1,
+        )
+
+# Fijamos el título, la altura y la leyenda.
+fig.update_layout(
+    title_text="Cuatro cámaras para los mismos sondajes",
+    height=820,
+    legend=dict(
+        orientation="h",
+        y=-0.02,
+        yanchor="top",
+        x=0,
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+La expresión `dict(zip("xyz", eye_i))` convierte una tupla como `(0, 0, 2.2)` en el diccionario `{"x": 0, "y": 0, "z": 2.2}` que espera la cámara: La función `zip()` empareja cada letra de la cadena `"xyz"` con una coordenada.
+
+En la @fig-cuatro-camaras-plotly, la planta y las secciones funcionan como las proyecciones ortogonales que usamos en minería. Fijémonos en el `DDH-01` y el `DDH-03`: En la sección mirando al norte sus trazas parecen cruzarse, pero la planta muestra que el primero se mantiene en la mitad sur del sector y el segundo en la mitad norte. En las secciones vemos también que los cuatro sondajes terminan entre las cotas 515 m y 632 m.
+
+Respecto de la versión de <strong><font color='darkmagenta'>Matplotlib</font></strong> hay dos diferencias. Las vistas ortogonales no son definitivas: Si arrastramos la planta, deja de ser una planta, y para volver a ella basta con hacer doble clic, que restablece la cámara inicial. Y en una vista ortogonal el eje perpendicular a la pantalla no desaparece: Ocultamos sus marcas, pero su línea y su grilla siguen en la escena, listas para reaparecer al girarla. Igual que con <strong><font color='darkmagenta'>Matplotlib</font></strong>, si lo que necesitamos es una planta para medir, conviene dibujarla en un panel 2D, con `go.Scatter` y la relación de aspecto fija que vimos en la [clase de comparaciones](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-comparacion-con-plotly/). ◼︎
+
+::: {.callout-tip}
+## La cámara de una imagen exportada
+
+El botón de la cámara fotográfica de la barra de herramientas descarga una imagen PNG de la vista actual, con la cámara que haya escogido quien lee. Si la figura terminará en un informe, conviene escoger nosotros esa vista: Fijamos `scene.camera` en el código, como en los ejemplos anteriores, y exportamos la imagen con `fig.write_image()`, que requiere instalar la librería <strong><font color='darkmagenta'>Kaleido</font></strong>. Una forma práctica de encontrar la cámara adecuada es girar la figura en un notebook hasta dar con la vista y leer la cámara resultante en la propiedad `fig.layout.scene.camera` de una figura de la clase `go.FigureWidget`, o en el evento `plotly_relayout` del navegador.
+:::
+
+## Puntos, líneas y burbujas
+
+La primera familia responde la pregunta más básica sobre datos espaciales: ¿Dónde está cada cosa? Las tres guías de la documentación que la cubren, *3D Scatter Plots*, *3D Bubble Charts* y *3D Line Plots*, usan la misma traza, `go.Scatter3d`, con distintos valores de `mode` y de los atributos de sus marcadores y líneas. Sus atributos son casi los de `go.Scatter`, con algunas diferencias propias de <strong><font color='dodgerblue'>WebGL</font></strong> que conviene conocer:
+
+- **`marker.symbol`:** Sólo admite unos pocos símbolos: `"circle"`, `"circle-open"`, `"square"`, `"square-open"`, `"diamond"`, `"diamond-open"`, `"cross"` y `"x"`.
+- **`marker.size`:** Se mide en píxeles de la pantalla, no en unidades de los datos, de modo que un marcador no se achica al alejarse de la cámara, ni siquiera en perspectiva.
+- **`marker.opacity`:** Debe ser un único número para toda la traza; no acepta un arreglo con una opacidad por punto.
+- **`line.color`:** Además de un color fijo, acepta un arreglo de valores, uno por punto, que se colorean con una escala de color, de modo que una línea puede cambiar de color a lo largo de su recorrido.
+
+### Dispersión 3D: La nube de eventos sísmicos
+
+Cuando los puntos no tienen un orden, como los eventos sísmicos, usamos `go.Scatter3d` con `mode="markers"`. Antes de dibujar los 44032 eventos de la ventana, pensemos en el peso de la figura. Como vimos en la clase de correlaciones, <strong><font color='darkmagenta'>Plotly</font></strong> incrusta en la página los arreglos de <strong><font color='darkmagenta'>Numpy</font></strong> en formato binario, de modo que cada número ocupa lo que ocupa su tipo de dato: Ocho bytes un número de punto flotante de 64 bits, cuatro uno de 32 bits y dos un entero de 16 bits. Las coordenadas de un evento sísmico tienen errores de localización de varios metros, así que no perdemos información si las redondeamos al metro y las guardamos como enteros de 16 bits, que admiten valores entre $-32768$ y $32767$. La magnitud, que usaremos para colorear, la guardamos en precisión simple:
+
+```{python}
+# Redondeamos las coordenadas al metro y las guardamos como enteros de 16 bits.
+event_xyz = events[["x_m", "y_m", "z_m"]].round().astype("int16")
+
+# Guardamos la magnitud en precisión simple.
+event_mw = events["mw"].to_numpy(dtype=np.float32)
+
+event_xyz.memory_usage(index=False).sum() + event_mw.nbytes
+```
+
+Los datos de la figura ocupan 440320 bytes, unos 430 kB, en lugar de los 1.4 MB que ocuparían las cuatro columnas en precisión doble.
+
+**Ejemplo 6.4 – La nube de eventos sísmicos:** Dibujemos todos los eventos de la ventana, coloreados según su magnitud de momento, junto con los puntos de extracción sobre el nivel de producción. Con más de 44 mil puntos, usamos marcadores pequeños y semitransparentes, para que las zonas densas se distingan de las dispersas, y la escala real del sector:
+
+```{python}
+#| label: fig-nube-sismica-plotly
+#| fig-cap: "Eventos sísmicos del sector, coloreados según su magnitud de momento, y puntos de extracción del nivel de producción (cuadrados negros), en escala real. Al girar la escena, la nube adquiere volumen: La sismicidad forma una capa por encima del nivel de producción, con una concentración muy marcada en el extremo suroeste de la malla de puntos de extracción."
+# Creamos la figura con los eventos, coloreados según su magnitud.
+fig = go.Figure(
+    go.Scatter3d(
+        x=event_xyz["x_m"],
+        y=event_xyz["y_m"],
+        z=event_xyz["z_m"],
+        mode="markers",
+        name="Eventos sísmicos",
+        marker=dict(
+            size=1.5,
+            color=event_mw,
+            colorscale="Plasma",
+            opacity=0.4,
+            colorbar=dict(
+                title=dict(
+                    text="M<sub>w</sub>",
+                    side="right",
+                ),
+                len=0.6,
+            ),
+        ),
+        hovertemplate=(
+            "Este: %{x} m<br>"
+            "Norte: %{y} m<br>"
+            "Cota: %{z} m<br>"
+            "M<sub>w</sub>: %{marker.color:.2f}"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Agregamos los puntos de extracción sobre el nivel de producción.
+fig.add_trace(
+    go.Scatter3d(
+        x=drawpoints["x_m"],
+        y=drawpoints["y_m"],
+        z=np.full(len(drawpoints), production_level_m),
+        mode="markers",
+        name="Puntos de extracción",
+        marker=dict(
+            size=2.5,
+            color="black",
+            symbol="square",
+        ),
+        customdata=drawpoints[["drawpoint", "column_height_m"]],
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "Columna extraída: %{customdata[1]:.0f} m"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena en escala real y la cámara inicial.
+fig.update_layout(
+    title_text="Eventos sísmicos y puntos de extracción del sector",
+    height=650,
+    showlegend=False,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis=dict(
+            title=dict(text="Cota (m)"),
+            range=list(z_window_m),
+        ),
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=1.85,
+                y=-1.85,
+                z=1.0,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+Notemos el atributo `len` de la barra de color, que fija su largo como fracción de la altura de la figura, y el uso de `%{marker.color:.2f}` en la etiqueta emergente: Cuando el color de los marcadores es un arreglo, la etiqueta puede citar el valor de cada punto sin repetirlo en `customdata`.
+
+La @fig-nube-sismica-plotly es la contraparte interactiva de la nube que dibujamos con <strong><font color='darkmagenta'>Matplotlib</font></strong>, y es donde la interacción rinde más. En la imagen estática, la concentración del extremo sur era una mancha cuya posición vertical no podíamos precisar. Aquí basta con girar la escena hasta mirarla de lado para ver que la sismicidad forma una capa por encima del nivel de producción, y con girarla hasta mirarla desde arriba para ubicar el núcleo de la concentración sobre el borde suroeste de la malla de puntos de extracción. El *zoom* con la rueda del mouse nos permite, además, acercarnos al núcleo, donde los puntos dejan de superponerse, y la etiqueta emergente nos dice la magnitud de un evento particular.
+
+Ahora bien, notemos qué hicimos para llegar a esas conclusiones: Giramos la escena hasta convertirla, aproximadamente, en una sección y en una planta. La interacción nos ahorró dibujar esas vistas, pero no las reemplazó. Y la densidad de la nube sigue siendo difícil de leer: Con marcadores semitransparentes, una zona se ve oscura tanto si tiene muchos eventos como si la miramos a lo largo de una capa delgada de eventos alineados con la cámara. ◼︎
+
+::: {.callout-warning}
+## <font color='dodgerblue'>WebGL</font> resuelve la profundidad de las superficies, no de las transparencias
+
+En la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> vimos que `mplot3d` dibuja cada objeto completo, uno encima de otro, y a veces se equivoca al decidir qué queda delante. <strong><font color='dodgerblue'>WebGL</font></strong> no tiene ese problema con los objetos opacos: Para cada píxel de la pantalla, la tarjeta gráfica guarda la distancia a la cámara del objeto más cercano dibujado hasta ese momento, en una estructura llamada **búfer de profundidad** (*z-buffer*), y descarta lo que queda detrás. Con objetos semitransparentes, en cambio, el color de un píxel depende del orden en que se mezclan las capas, y <strong><font color='dodgerblue'>WebGL</font></strong> tampoco las ordena perfectamente: La propia documentación de `go.Volume` advierte que varias superficies semitransparentes superpuestas pueden quedar mal ordenadas. Por eso conviene usar la transparencia con moderación y verificar la figura desde varias direcciones.
+:::
+
+### Volver al plano
+
+Si la interacción nos llevó a mirar la nube desde arriba y de lado, dibujemos esas vistas directamente en paneles 2D, donde podemos leerlas sin deformación. Es la misma lección de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, y con <strong><font color='darkmagenta'>Plotly</font></strong> la resolvemos con trazas que ya conocemos de la [clase de distribuciones](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-distribucion-con-plotly/): Un mapa de calor con el número de eventos por celda de la planta y un histograma horizontal de sus cotas.
+
+**Ejemplo 6.5 – Planta y distribución vertical de la sismicidad:** Contemos los eventos en celdas de 20 m de lado y en clases de cota de 10 m. Como los conteos de las celdas abarcan más de tres órdenes de magnitud, coloreamos el logaritmo en base 10 del conteo, y dejamos sin color las celdas vacías, para las cuales el logaritmo no está definido:
+
+```{python}
+# Contamos los eventos en celdas de 20 m de la planta.
+plan_counts, plan_x_edges, plan_y_edges = np.histogram2d(
+    events["x_m"],
+    events["y_m"],
+    bins=[
+        np.arange(1240, 1760, 20),
+        np.arange(2780, 3660, 20),
+    ],
+)
+
+# Calculamos el logaritmo del conteo, con NaN en las celdas vacías.
+plan_log_counts = np.log10(np.where(plan_counts > 0, plan_counts, np.nan))
+
+# Contamos los eventos en clases de cota de 10 m.
+z_counts, z_edges = np.histogram(
+    events["z_m"],
+    bins=np.arange(z_window_m[0], z_window_m[1] + 10, 10),
+)
+
+plan_counts.max(), z_edges[z_counts.argmax()]
+```
+
+La celda más densa tiene 1330 eventos, y la clase de cota más poblada es la que va de 570 m a 580 m. Construimos ahora una figura de dos paneles con anchos distintos. En el panel de la planta fijamos la relación de aspecto con `scaleanchor`, para que un metro mida lo mismo hacia el este que hacia el norte, y rotulamos la barra de color con los conteos, no con sus logaritmos. La barra va horizontal, bajo la planta, para no invadir el panel del histograma:
+
+```{python}
+#| label: fig-planta-y-cotas-sismicas-plotly
+#| fig-cap: "A la izquierda, número de eventos sísmicos por celda de 20 m en planta, en escala logarítmica, con los puntos de extracción (círculos). A la derecha, número de eventos por clase de cota de 10 m. La sismicidad se concentra en el borde suroeste de la malla de puntos de extracción y en una franja de cotas con su máximo entre 570 m y 580 m, unos 75 m sobre el nivel de producción."
+# Creamos una figura con dos paneles de anchos distintos.
+fig = make_subplots(
+    rows=1,
+    cols=2,
+    column_widths=[0.68, 0.32],
+    horizontal_spacing=0.12,
+    subplot_titles=["Planta del sector", "Cota de los eventos"],
+)
+style_subplot_titles(fig, [0.68 * 0.88, 0.32 * 0.88])
+
+# Dibujamos el conteo de eventos en planta, en escala logarítmica.
+fig.add_trace(
+    go.Heatmap(
+        x=plan_x_edges[:-1] + 10,
+        y=plan_y_edges[:-1] + 10,
+        z=plan_log_counts.T,
+        colorscale="Greys",
+        zmin=0,
+        zmax=3.2,
+        colorbar=dict(
+            title=dict(
+                text="Eventos por celda",
+                side="right",
+            ),
+            tickvals=[0, 1, 2, 3],
+            ticktext=["1", "10", "100", "1000"],
+            orientation="h",
+            x=0,
+            xanchor="left",
+            y=-0.16,
+            yanchor="top",
+            len=0.6,
+            thickness=15,
+        ),
+        hovertemplate="Este: %{x} m<br>Norte: %{y} m<extra></extra>",
+    ),
+    row=1,
+    col=1,
+)
+
+# Dibujamos los puntos de extracción.
+fig.add_trace(
+    go.Scatter(
+        x=drawpoints["x_m"],
+        y=drawpoints["y_m"],
+        mode="markers",
+        marker=dict(
+            size=4,
+            color="rgba(0, 0, 0, 0)",
+            line=dict(
+                color=COLOR_BLUE,
+                width=1,
+            ),
+        ),
+        showlegend=False,
+        hoverinfo="skip",
+    ),
+    row=1,
+    col=1,
+)
+
+# Dibujamos el número de eventos por clase de cota.
+fig.add_trace(
+    go.Bar(
+        x=z_counts,
+        y=z_edges[:-1] + 5,
+        orientation="h",
+        marker_color=COLOR_GREY,
+        showlegend=False,
+        hovertemplate="Cota: %{y} m<br>Eventos: %{x}<extra></extra>",
+    ),
+    row=1,
+    col=2,
+)
+
+# Marcamos el nivel de producción en el histograma.
+fig.add_hline(
+    y=production_level_m,
+    line=dict(
+        color="black",
+        dash="dash",
+    ),
+    row=1,
+    col=2,
+)
+
+# Fijamos la escala real de la planta y rotulamos los ejes.
+fig.update_xaxes(title_text="Este (m)", row=1, col=1)
+fig.update_yaxes(
+    title_text="Norte (m)",
+    scaleanchor="x",
+    row=1,
+    col=1,
+)
+fig.update_xaxes(title_text="Número de eventos", row=1, col=2)
+fig.update_yaxes(title_text="Cota (m)", row=1, col=2)
+fig.update_layout(
+    title_text="Sismicidad del sector en planta y en cota",
+    height=780,
+    bargap=0.05,
+    margin=dict(b=150),
+)
+
+# Mostramos la figura.
+show_plotly(fig)
+```
+
+La @fig-planta-y-cotas-sismicas-plotly confirma con precisión lo que la escena nos había insinuado. El núcleo de la sismicidad está en el borde suroeste de la malla, cerca de la coordenada (1410, 2975), y los eventos se agrupan en una franja de cotas con su máximo entre 570 m y 580 m, unos 75 m sobre el nivel de producción que supusimos, con una cola que se adelgaza bajo el nivel. Los conteos de cada celda y de cada clase se leen en la etiqueta emergente, algo que la nube 3D no podía ofrecernos.
+
+Notemos también qué agrega cada figura a la otra. La escena nos dijo qué vistas valía la pena dibujar; los paneles 2D nos dieron números. Si sólo hubiésemos dibujado la planta, no sabríamos que la concentración es una capa y no una columna vertical de eventos; si sólo hubiésemos dibujado la nube, no podríamos afirmar a qué cota está su máximo. ◼︎
+
+### Burbujas 3D: El tamaño de las fuentes sísmicas
+
+Un **gráfico de burbujas 3D** agrega una cuarta variable a la dispersión mediante el tamaño de los marcadores, igual que las burbujas 2D de la clase de correlaciones. Los atributos que lo controlan son los mismos: `marker.size`, con un valor por punto; `marker.sizemode`, que decide si ese valor fija el diámetro (`"diameter"`, por defecto) o el área (`"area"`) de la burbuja; y `marker.sizeref`, el factor que convierte los valores en píxeles: Con `sizemode="diameter"`, una burbuja de tamaño $s$ mide $s / \texttt{sizeref}$ píxeles de diámetro.
+
+¿Qué tamaño le asignamos a un evento sísmico? Una opción con significado físico es el tamaño de su ruptura. Si modelamos la fuente sísmica como una grieta circular de radio $r$ en la que el esfuerzo de corte cae en una cantidad $\triangle\sigma$, la **caída de esfuerzo**, el momento sísmico resulta proporcional a $\triangle\sigma \, r^{3}$ (Eshelby, 1957). Despejando el radio:
+
+::: {.eq-scroll}
+$$
+r = \left( \frac{7 \, M_{0}}{16 \, \triangle\sigma} \right)^{1/3}
+\tag{6.4}
+$$
+:::
+
+donde $M_{0}$ está en N·m, $\triangle\sigma$ en pascales y $r$ en metros. Dicho de otra forma, a igual caída de esfuerzo, multiplicar el momento por mil multiplica el radio por diez. Usaremos una caída de esfuerzo de 1 MPa, un valor habitual para la sismicidad inducida por la minería, pero se trata de un supuesto: Con 0.1 MPa todos los radios crecerían en un factor $10^{1/3} \approx 2.15$, y el tamaño relativo de las burbujas, que es lo que muestra la figura, no cambiaría.
+
+**Ejemplo 6.6 – Radio de las fuentes de los eventos de magnitud no negativa:** Para que la escena no se sature, dibujemos sólo los eventos con $M_{w} \geq 0$, con un diámetro proporcional al radio de su fuente. Calculemos los radios con la ecuación (6.4) y la altura de cada evento respecto del nivel de producción, que usaremos para colorear las burbujas:
+
+```{python}
+# Fijamos la caída de esfuerzo supuesta, en pascales.
+stress_drop_pa = 1e6
+
+# Seleccionamos los eventos de magnitud no negativa y calculamos su radio.
+large_events = events.query("mw >= 0").assign(
+    source_radius_m=lambda df: (7 * df["moment_nm"] / (16 * stress_drop_pa)) ** (1 / 3),
+    height_above_level_m=lambda df: df["z_m"] - production_level_m,
+)
+
+large_events[["mw", "source_radius_m", "height_above_level_m"]].describe().round(1)
+```
+
+Hay 3710 eventos con $M_{w} \geq 0$. Sus radios van de 8.2 m a 70.2 m, con una mediana de 9.7 m: La gran mayoría son rupturas de unos 10 m, y unos pocos eventos alcanzan varias decenas de metros. Coloreamos las burbujas según su altura sobre el nivel de producción, con una escala divergente centrada en cero mediante el atributo `cmid`: Los eventos sobre el nivel quedan en rojo y los que están bajo él, en azul. Para el centro de la escala usamos un gris, no el blanco de las escalas divergentes habituales, que haría invisibles las burbujas cercanas al nivel sobre el fondo blanco de la escena. Esa redundancia entre el color y la coordenada vertical ayuda a leer la profundidad cuando la escena está quieta:
+
+```{python}
+#| label: fig-burbujas-sismicas-plotly
+#| fig-cap: "Eventos sísmicos con magnitud no negativa, con un diámetro proporcional al radio estimado de su fuente, para una caída de esfuerzo supuesta de 1 MPa, y coloreados según su altura respecto del nivel de producción. Las burbujas de mayor tamaño se reparten por la capa sísmica sin concentrarse en el núcleo de la actividad."
+# Creamos la figura con una burbuja por evento.
+fig = go.Figure(
+    go.Scatter3d(
+        x=large_events["x_m"],
+        y=large_events["y_m"],
+        z=large_events["z_m"],
+        mode="markers",
+        marker=dict(
+            size=large_events["source_radius_m"],
+            sizemode="diameter",
+            sizeref=large_events["source_radius_m"].max() / 30,
+            color=large_events["height_above_level_m"],
+            colorscale=[
+                [0, COLOR_BLUE],
+                [0.5, COLOR_GREY],
+                [1, COLOR_RED],
+            ],
+            cmid=0,
+            opacity=0.75,
+            line=dict(width=0),
+            colorbar=dict(
+                title=dict(
+                    text="Altura sobre el nivel (m)",
+                    side="right",
+                ),
+                len=0.6,
+            ),
+        ),
+        customdata=large_events[["mw", "source_radius_m"]],
+        hovertemplate=(
+            "M<sub>w</sub>: %{customdata[0]:.2f}<br>"
+            "Radio de la fuente: %{customdata[1]:.0f} m<br>"
+            "Este: %{x:.0f} m<br>"
+            "Norte: %{y:.0f} m<br>"
+            "Cota: %{z:.0f} m"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena en escala real.
+fig.update_layout(
+    title_text="Radio estimado de las fuentes sísmicas con M<sub>w</sub> ≥ 0",
+    height=650,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis=dict(
+            title=dict(text="Cota (m)"),
+            range=list(z_window_m),
+        ),
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=1.85,
+                y=-1.85,
+                z=1.0,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+Con `sizeref` igual a la trigésima parte del radio máximo, la burbuja más grande mide 30 píxeles de diámetro, y una ruptura de 10 m, unos 4 píxeles. En el título usamos el carácter Unicode `≥` y la etiqueta `<sub>`, porque los textos de <strong><font color='darkmagenta'>Plotly</font></strong> no se interpretan como LaTeX en esta página.
+
+La @fig-burbujas-sismicas-plotly muestra que los eventos grandes no se concentran en el núcleo de la actividad, sino que se reparten por toda la capa sísmica: La densidad de eventos y su tamaño cuentan historias distintas. El color, por su parte, confirma que la gran mayoría de los eventos está sobre el nivel de producción.
+
+Hay dos advertencias sobre esta figura. La primera es que el tamaño de las burbujas está en píxeles: Una burbuja de 70 m de radio no ocupa 70 m de la escena, y si nos acercamos con el *zoom*, las burbujas no crecen. Las burbujas comparan las fuentes entre sí, pero no muestran su extensión real, para lo cual tendríamos que dibujar esferas con una malla, como las que construiremos más adelante. La segunda es que el radio depende de un supuesto: La ecuación (6.4) vale para una grieta circular con caída de esfuerzo uniforme, y la caída de esfuerzo varía de un evento a otro. ◼︎
+
+### Líneas 3D: La trayectoria de un camión
+
+Cuando los puntos tienen un orden, como los de una trayectoria, los unimos con `mode="lines"`, como hicimos con los sondajes. Un caso muy común en una mina a cielo abierto son las posiciones que reporta el GPS de un camión de extracción. Usaremos el archivo <strong><font color='forestgreen'>`gps_posiciones_camiones.csv`</font></strong>, con los reportes **sintéticos** de una flota de ocho camiones, de `T01` a `T08`, durante tres días, que provienen del artículo sobre [clustering para inferir rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/). Cada camión carga en un frente del rajo, sube por las rampas hasta su destino, descarga y vuelve, como resume la @fig-ciclo-gps-plotly. Durante todo el recorrido, un receptor GPS reporta su posición cada unos 20 s al sistema de gestión de flota:
+
+```{mermaid}
+%%| label: fig-ciclo-gps-plotly
+%%| fig-cap: "Ciclo de un camión de extracción y origen de sus reportes GPS. El camión carga mineral o estéril (ocre) en un frente del rajo, sube por las rampas, descarga en su destino (verde azulado) y regresa vacío. El receptor GPS del camión (gris) reporta su posición, su velocidad y su rumbo al sistema de gestión de flota, cuyos registros forman el archivo de datos (azul)."
+flowchart TB
+    L["Frente de carguío<br/>en el rajo"] -->|"Viaje cargado<br/>por las rampas"| D["Destino:<br/>chancador o<br/>botadero"]
+    D -->|"Viaje vacío"| L
+    T("Receptor GPS<br/>del camión") -.->|"Un reporte<br/>cada 20 s"| F["Sistema de<br/>gestión de flota"]
+    F --> G[("gps_posiciones_<br/>camiones.csv")]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef dest fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    class L ore
+    class D dest
+    class T,F step
+    class G data
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/gps_posiciones_camiones.csv" download="gps_posiciones_camiones.csv">Descargar gps_posiciones_camiones.csv</a>
+</div>
+
+Cada fila informa el camión (`machine`), el instante del reporte en tiempo universal (`fix_utc`), las coordenadas locales en metros (`x_m`, `y_m` y `z_m`), la velocidad en metros por segundo (`speed`) y el rumbo en grados (`heading`). Como todo registro de GPS real, el archivo tiene defectos: Reportes sin coordenadas, reportes duplicados y saltos de posición. Para esta figura tomaremos dos horas del camión `T01`, entre la 01:00 y las 03:00 del primer día, y convertiremos la velocidad a kilómetros por hora:
+
+```{python}
+# Leemos dos horas de reportes del camión T01 y convertimos la velocidad a km/h.
+truck = (
+    pd.read_csv(
+        "datasets/gps_posiciones_camiones.csv",
+        parse_dates=["fix_utc"],
+    )
+    .query("machine == 'T01'")
+    .query("'2026-09-01 01:00' <= fix_utc < '2026-09-01 03:00'")
+    .assign(speed_kmh=lambda df: df["speed"] * 3.6)
+    .reset_index(drop=True)
+)
+
+truck.isna().sum()
+```
+
+Las dos horas tienen 344 reportes, y uno de ellos no tiene la coordenada `x_m`. No lo eliminaremos: Como vimos con los postes, una línea de <strong><font color='darkmagenta'>Plotly</font></strong> se corta donde una coordenada vale `NaN`, de modo que el reporte faltante aparecerá como un pequeño hueco en la trayectoria, una forma honesta de mostrar que allí no sabemos dónde estuvo el camión. Si quisiéramos unir los extremos del hueco, bastaría con el atributo `connectgaps=True`.
+
+**Ejemplo 6.7 – Dos horas de recorrido de un camión:** Dibujemos la trayectoria coloreada según la velocidad. Para ello entregamos la velocidad de cada reporte en `line.color`, con una escala de color y su barra. La escena mide unos 1900 m en dirección este, 1500 m en dirección norte y apenas 230 m en la vertical, de modo que en escala real la trayectoria se vería casi plana. Exageramos la escala vertical tres veces, con `aspectmode="manual"`, y lo declaramos en el título:
+
+```{python}
+# Calculamos el rango de cada coordenada de la trayectoria.
+truck_ranges_m = truck[["x_m", "y_m", "z_m"]].max() - truck[["x_m", "y_m", "z_m"]].min()
+
+# Fijamos la relación de aspecto con una exageración vertical de 3 veces.
+vertical_exaggeration = 3
+truck_aspect = dict(
+    x=truck_ranges_m["x_m"] / truck_ranges_m["x_m"],
+    y=truck_ranges_m["y_m"] / truck_ranges_m["x_m"],
+    z=vertical_exaggeration * truck_ranges_m["z_m"] / truck_ranges_m["x_m"],
+)
+
+truck_ranges_m.round(1), {key_i: round(value_i, 2) for key_i, value_i in truck_aspect.items()}
+```
+
+Y construimos la figura, con el instante de cada reporte en la etiqueta emergente:
+
+```{python}
+#| label: fig-trayectoria-camion-plotly
+#| fig-cap: "Dos horas de reportes GPS sintéticos del camión T01, coloreados según su velocidad, con la escala vertical exagerada tres veces. La trayectoria une un frente de carguío en el fondo del rajo y otro en un banco intermedio con dos destinos en el borde. Los tramos lentos (oscuros) corresponden a carguíos, descargas y esperas; el hueco corto en la trayectoria es un reporte sin coordenadas."
+# Creamos la figura con la trayectoria coloreada según la velocidad.
+fig = go.Figure(
+    go.Scatter3d(
+        x=truck["x_m"],
+        y=truck["y_m"],
+        z=truck["z_m"],
+        mode="lines",
+        line=dict(
+            color=truck["speed_kmh"],
+            colorscale="Viridis",
+            width=5,
+            colorbar=dict(
+                title=dict(
+                    text="Velocidad (km/h)",
+                    side="right",
+                ),
+                len=0.6,
+            ),
+        ),
+        customdata=truck["fix_utc"].dt.strftime("%H:%M:%S"),
+        hovertemplate=(
+            "%{customdata}<br>"
+            "Velocidad: %{line.color:.0f} km/h<br>"
+            "Cota: %{z:.0f} m"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena con la exageración vertical.
+fig.update_layout(
+    title_text="Recorrido del camión T01 (escala vertical × 3)",
+    height=620,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis_title_text="Cota (m)",
+        aspectmode="manual",
+        aspectratio=truck_aspect,
+        camera=dict(
+            eye=dict(
+                x=-1.0,
+                y=-1.35,
+                z=0.75,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la @fig-trayectoria-camion-plotly el camión aparece cargando primero en el fondo del rajo, cerca de la cota 180 m, y descargando en un destino del borde sur, cerca de la cota 325 m. Luego cambia de frente: Carga en un banco intermedio, cerca de la cota 290 m, y descarga una y otra vez en un segundo destino, cerca de la cota 335 m. Los tramos amarillos, sobre 30 km/h, corresponden a los viajes en los caminos más planos, y los tramos oscuros, a carguíos, descargas y esperas, en los que el camión está casi detenido.
+
+La tercera dimensión aporta aquí algo que una planta no muestra: Las rampas. En planta, un viaje desde el fondo del rajo hasta el borde es una curva; en la escena es una subida de más de 140 m, y al girarla vemos en qué tramos se gana esa altura. Ahora bien, notemos la exageración vertical: Las rampas parecen tres veces más empinadas de lo que son. Si quisiéramos medir su pendiente, tendríamos que calcularla, dividiendo la diferencia de cota por la distancia horizontal recorrida entre reportes, y no estimarla en la figura. Notemos también que los reportes de un mismo frente no coinciden exactamente: El GPS tiene errores de varios metros, mayores en la vertical, y por eso la trayectoria tiembla en los tramos lentos. ◼︎
+
+## Superficies y mallas
+
+La segunda familia responde dos preguntas emparentadas. La primera: ¿Cómo varía una magnitud continua sobre un plano? Matemáticamente, se trata de dibujar una función de dos variables, $z = f(x, y)$, cuyo gráfico es una **superficie**. La segunda: ¿Qué forma tiene un objeto? Una columna extraída, un cuerpo mineralizado o la envolvente de una nube de eventos no son el gráfico de ninguna función, pero su borde es una superficie que podemos aproximar con triángulos. <strong><font color='darkmagenta'>Plotly</font></strong> cubre ambas preguntas con tres herramientas:
+
+- **`go.Surface`:** Recibe los valores de $z$ sobre una **grilla regular**, como las que construimos con `np.meshgrid()`, y dibuja la superficie que pasa por ellos. Es la contraparte de `plot_surface()` de <strong><font color='darkmagenta'>Matplotlib</font></strong>.
+- **`ff.create_trisurf()`:** Recibe puntos dispersos y una lista de triángulos que los unen, y construye la superficie triangulada, como `plot_trisurf()`.
+- **`go.Mesh3d`:** La herramienta general. Recibe los vértices y, opcionalmente, los triángulos de una **malla**, es decir, un conjunto de triángulos que comparten vértices y aristas, y con ella podemos dibujar cualquier superficie, cerrada o abierta. De hecho, `ff.create_trisurf()` construye una traza `go.Mesh3d` por nosotros.
+
+### Superficies: La topografía de un rajo
+
+La traza `go.Surface` recibe tres argumentos principales: `z`, una matriz con la cota de cada nodo de la grilla, y `x` e `y`, que pueden ser dos vectores con las coordenadas de las columnas y de las filas de la matriz, o dos matrices de la misma forma que `z`. Ojo con la orientación: Las filas de `z` corresponden a los valores de `y` y sus columnas a los de `x`, la misma convención de `go.Heatmap` y de `np.meshgrid()`. Además de la escala de color, que por defecto colorea según $z$, tiene tres grupos de atributos propios:
+
+- **`surfacecolor`:** Una matriz de la misma forma que `z` con el valor que se usará para colorear cada nodo, en lugar de su cota. Así podemos, por ejemplo, levantar la topografía y colorearla según la ley o la pendiente.
+- **`contours`:** Las **curvas de nivel** de la superficie en las tres direcciones, `contours.x`, `contours.y` y `contours.z`. Para cada una podemos activarlas (`show`), fijar su primer y último valor y su espaciamiento (`start`, `end` y `size`), colorearlas con la escala de la superficie (`usecolormap`) y **proyectarlas** sobre la pared de la escena perpendicular a su dirección (`project`). Además, por defecto, al pasar el cursor sobre la superficie se resaltan las tres curvas que pasan por ese punto (`highlight`).
+- **`lighting` y `lightposition`:** La iluminación de la superficie. `lighting` combina una luz ambiental, que ilumina todo por igual (`ambient`), una luz difusa, que depende del ángulo entre la superficie y la fuente (`diffuse`), y un brillo especular (`specular`); `lightposition` ubica la fuente de luz. Una luz difusa intensa resalta los cambios de pendiente.
+
+Construyamos una superficie con un objeto que en minería a cielo abierto es tridimensional por excelencia: Un **rajo**. Su pared no es un talud continuo, sino una secuencia de **bancos**: Escalones de altura fija, en los que una **cara** (el talud de cada escalón, de unos 70°) se alterna con una **berma** (la plataforma horizontal que lo separa del siguiente y retiene las rocas que caen). Al recorrer la pared desde el borde hacia el fondo, la cota baja una altura de banco por cada cara, de modo que la curva de nivel de cada cota coincide con el pie o la cresta de un banco.
+
+**Ejemplo 6.8 – La topografía de un rajo sintético:** Construyamos un rajo **sintético** con forma de estadio, es decir, un rectángulo con extremos semicirculares, de 1000 m de largo y 600 m de ancho en su borde, en la cota 2800 m, con 12 bancos de 15 m de altura, caras de 70° y bermas de 9 m. Para cada nodo de la grilla calculamos la **distancia horizontal al borde** del rajo, medida hacia su interior, y la convertimos en una cota: Cada tramo de largo igual al avance de una cara más una berma baja un banco. Fuera del rajo, el terreno sube suavemente hacia el norte, con algunas ondulaciones:
+
+```{python}
+# Definimos la geometría del rajo sintético, en metros y grados.
+crest_elevation_m = 2800
+bench_height_m = 15
+face_angle_deg = 70
+berm_width_m = 9
+n_benches = 12
+pit_half_length_m = 200
+pit_radius_m = 300
+
+# Construimos una grilla regular de 5 m.
+pit_x = np.arange(-600, 601, 5)
+pit_y = np.arange(-450, 451, 5)
+grid_x, grid_y = np.meshgrid(pit_x, pit_y)
+
+# Calculamos el terreno natural, que sube hacia el norte con ondulaciones suaves.
+terrain_m = (
+    crest_elevation_m
+    + 5
+    + 0.02 * (grid_y + 450)
+    + 4 * np.sin(grid_x / 140) * np.cos(grid_y / 190)
+)
+
+# Calculamos la distancia horizontal al borde del rajo, positiva hacia su interior.
+distance_to_axis_m = np.hypot(
+    np.clip(np.abs(grid_x) - pit_half_length_m, 0, None),
+    grid_y,
+)
+inside_distance_m = pit_radius_m - distance_to_axis_m
+
+# Convertimos la distancia en cota: Cada cara más una berma baja un banco.
+face_run_m = bench_height_m / np.tan(np.radians(face_angle_deg))
+bench_run_m = face_run_m + berm_width_m
+benches_down = np.floor(np.clip(inside_distance_m, 0, None) / bench_run_m)
+partial_run_m = np.clip(inside_distance_m, 0, None) - benches_down * bench_run_m
+pit_drop_m = np.minimum(
+    bench_height_m * benches_down + bench_height_m * np.minimum(partial_run_m / face_run_m, 1),
+    n_benches * bench_height_m,
+)
+
+# La superficie es la menor cota entre el terreno y el rajo.
+pit_surface_m = np.where(
+    inside_distance_m > 0,
+    np.minimum(terrain_m, crest_elevation_m - pit_drop_m),
+    terrain_m,
+)
+
+pit_surface_m.shape, pit_surface_m.min(), round(face_run_m, 2)
+```
+
+La grilla tiene 181 filas, una por cada valor de $y$, y 241 columnas, una por cada valor de $x$. El fondo del rajo queda en la cota 2620 m, 180 m bajo el borde, y cada cara avanza 5.46 m en la horizontal, de modo que cada banco completo avanza 14.46 m y el ángulo de la pared entre bermas, el **ángulo interrampa**, es de unos 46°. Notemos que el cálculo de la cota no necesitó ningún bucle: Todas las operaciones de <strong><font color='darkmagenta'>Numpy</font></strong> se aplican nodo a nodo sobre la grilla completa.
+
+Dibujamos la superficie con curvas de nivel cada 15 m, desde el fondo hasta el borde, en un gris oscuro y proyectadas sobre el piso de la escena. Reforzamos la luz difusa para que las caras y las bermas se distingan, y entregamos las cotas en precisión simple, que con siete cifras significativas conservan el centímetro y reducen a la mitad el peso de la figura:
+
+```{python}
+#| label: fig-superficie-rajo-plotly
+#| fig-cap: "Topografía de un rajo sintético de 12 bancos de 15 m, en escala real, con las curvas de nivel cada 15 m sobre la superficie y proyectadas sobre el piso de la escena, donde forman el plano de bancos. Al pasar el cursor sobre la superficie se resaltan las curvas que pasan por ese punto."
+# Creamos la figura con la superficie del rajo y sus curvas de nivel.
+fig = go.Figure(
+    go.Surface(
+        x=pit_x,
+        y=pit_y,
+        z=pit_surface_m.astype(np.float32),
+        colorscale="Cividis",
+        contours=dict(
+            z=dict(
+                show=True,
+                start=crest_elevation_m - n_benches * bench_height_m,
+                end=crest_elevation_m,
+                size=bench_height_m,
+                color="#263238",
+                width=1,
+                project=dict(z=True),
+            ),
+        ),
+        lighting=dict(
+            ambient=0.5,
+            diffuse=0.9,
+            specular=0.1,
+        ),
+        colorbar=dict(
+            title=dict(
+                text="Cota (m)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        hovertemplate=(
+            "Este: %{x} m<br>"
+            "Norte: %{y} m<br>"
+            "Cota: %{z:.0f} m"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena en escala real.
+fig.update_layout(
+    title_text="Topografía de un rajo sintético",
+    height=600,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis_title_text="Cota (m)",
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=1.0,
+                y=-1.9,
+                z=1.3,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la @fig-superficie-rajo-plotly, la superficie y su proyección cuentan lo mismo de dos formas. Sobre la superficie, los bancos se ven como escalones gracias a la luz difusa: Las caras, casi verticales, quedan en sombra, y las bermas, horizontales, iluminadas. Sobre el piso, las curvas de nivel proyectadas forman el **plano de bancos**, la representación con que se diseña y se controla un rajo, en la que cada curva es el pie de un banco y la separación entre curvas es la berma más el avance de la cara. Esa proyección es la contraparte del `contourf()` con `offset` que usamos en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, aunque aquí las curvas se dibujan como líneas.
+
+La interacción agrega dos cosas. Al pasar el cursor sobre una berma, se resaltan las curvas de nivel que pasan por ese punto, y la etiqueta nos entrega su cota exacta. Y al girar la escena hasta mirar la pared de frente, vemos la secuencia de caras y bermas como en un perfil. Notemos también la escala real: Con 1200 m de largo y unos 200 m de desnivel, el rajo se ve menos profundo de lo que esperaríamos, pero es su forma real. ◼︎
+
+### Superficies trianguladas: La envolvente de las columnas extraídas
+
+Volvamos al nivel de producción. Los techos de las columnas extraídas no están sobre una grilla regular, de modo que no podemos dibujarlos directamente con `go.Surface`. En la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> vimos dos alternativas: Interpolar los techos sobre una grilla con `griddata()`, o unir los puntos medidos con triángulos, sin interpolar. Aquí seguiremos la segunda.
+
+Para unir puntos dispersos con triángulos usamos la **triangulación de Delaunay**, la triangulación del plano en la que ningún punto queda dentro del círculo que pasa por los tres vértices de un triángulo, lo que evita, en lo posible, los triángulos muy alargados. <strong><font color='darkmagenta'>Scipy</font></strong> la implementa en la clase `Delaunay`, cuyo atributo `simplices` es un arreglo con una fila por triángulo y tres columnas con las posiciones de sus vértices en la lista de puntos. Con ese arreglo, la función `ff.create_trisurf()` construye la figura. Sus argumentos principales son las coordenadas `x`, `y` y `z` de los puntos, el arreglo `simplices`, una escala de color (`colormap`) y `plot_edges`, que decide si se dibujan las aristas de los triángulos.
+
+Hay un detalle que conviene revisar antes de dibujar. La triangulación de Delaunay cubre la **envoltura convexa** de los puntos, es decir, el menor polígono convexo que los contiene. Como el contorno de la malla de puntos de extracción es escalonado, en sus bordes aparecen triángulos largos que unen puntos lejanos y que no representan nada medido. Triangulemos y midamos la arista más larga de cada triángulo:
+
+```{python}
+# Triangulamos la malla de puntos de extracción en planta.
+drawpoint_xy = drawpoints[["x_m", "y_m"]].to_numpy()
+triangulation = Delaunay(drawpoint_xy)
+
+# Calculamos el largo de la arista más larga de cada triángulo.
+triangle_vertices = drawpoint_xy[triangulation.simplices]
+longest_edge_m = np.max(
+    [
+        np.linalg.norm(triangle_vertices[:, a_i] - triangle_vertices[:, b_i], axis=1)
+        for a_i, b_i in [(0, 1), (1, 2), (2, 0)]
+    ],
+    axis=0,
+)
+
+len(longest_edge_m), np.percentile(longest_edge_m, [50, 95, 100]).round(1)
+```
+
+La triangulación tiene 683 triángulos. La mitad tiene su arista más larga bajo 20 m, la separación habitual entre puntos vecinos, pero un 5% supera los 50 m y la más larga mide 260 m: Son los triángulos que cruzan las entradas del contorno. Notemos que en la comprensión de lista usamos `a` y `b` sin sufijo, porque ya son exactamente los índices de los vértices. Descartamos los triángulos con alguna arista de más de 30 m:
+
+```{python}
+# Conservamos los triángulos cuyas aristas miden 30 m o menos.
+max_edge_m = 30
+kept_simplices = triangulation.simplices[longest_edge_m <= max_edge_m]
+
+len(kept_simplices)
+```
+
+Quedan 624 triángulos. El umbral de 30 m es una decisión: Algo más que la separación entre puntos vecinos, para no abrir huecos dentro de la malla, y bastante menos que los triángulos que cruzan el contorno. Veremos la misma idea, convertida en algoritmo, al estudiar las formas alfa.
+
+**Ejemplo 6.9 – La envolvente de extracción como superficie triangulada:** Construyamos la figura con `ff.create_trisurf()`, sobre los techos de las columnas. Como la función entrega una figura completa, con su propio título, su tamaño y el estilo de su escena, ajustamos después su layout con `update_layout()`: Le quitamos el ancho fijo de 800 píxeles que trae por defecto, para que sea responsiva, y fijamos nuestra escena:
+
+```{python}
+#| label: fig-trisurf-envolvente-plotly
+#| fig-cap: "Envolvente de las columnas extraídas, triangulada directamente sobre los techos de las columnas, sin interpolar, y coloreada según la cota media de cada triángulo. Las aristas negras dejan ver la malla de puntos de extracción. La franja de columnas altas del borde oriental se levanta más de 200 m sobre el nivel de producción."
+# Construimos la superficie triangulada sobre los techos de las columnas.
+fig = ff.create_trisurf(
+    x=drawpoints["x_m"],
+    y=drawpoints["y_m"],
+    z=drawpoints["column_top_m"],
+    simplices=kept_simplices,
+    colormap="Viridis",
+    plot_edges=True,
+    edges_color="rgba(30, 30, 30, 0.6)",
+    title="Envolvente de las columnas extraídas",
+)
+
+# Rotulamos la barra de color, que vive en la traza auxiliar de marcadores.
+fig.update_traces(
+    marker_colorbar=dict(
+        title=dict(
+            text="Cota del techo (m)",
+            side="right",
+        ),
+        len=0.6,
+    ),
+    selector=dict(
+        type="scatter3d",
+        mode="markers",
+    ),
+)
+
+# Ajustamos el tamaño, la escena y la cámara.
+fig.update_layout(
+    width=None,
+    height=620,
+    showlegend=False,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis_title_text="Cota (m)",
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=-1.8,
+                y=-1.6,
+                z=1.1,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+La función colorea cada triángulo según la cota media de sus tres vértices, y dibuja la barra de color con una traza auxiliar de puntos invisibles, un recurso habitual de las funciones de `ff`. Por eso, para rotular la barra, usamos `update_traces()` con un selector que elige la traza `scatter3d` en modo `"markers"`. Las aristas son una traza `go.Scatter3d` de líneas, separadas por valores `None`, el mismo recurso que usamos con los postes.
+
+La @fig-trisurf-envolvente-plotly muestra la misma forma que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Un macizo de extracción en el borde oriental del sector, con una cresta que supera los 200 m, que desciende hacia el oeste hasta el plano del nivel de producción. Como cada vértice es un techo calculado a partir de un tonelaje medido, la superficie no inventa nada entre los puntos, salvo la suposición de que el techo varía linealmente dentro de cada triángulo. Al girarla, el contorno escalonado de la malla queda a la vista, sin los triángulos largos que descartamos.
+
+Recordemos, sin embargo, lo que advertimos en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: La envolvente de las columnas extraídas no es el frente de hundimiento. El mineral quebrado se esponja y el hundimiento puede propagarse muy por encima de lo extraído. La superficie resume cuánto hemos extraído desde cada punto, expresado como una altura, no dónde está la roca quebrada. ◼︎
+
+### Mallas: Columnas como prismas con `go.Mesh3d`
+
+La traza `go.Mesh3d` dibuja una malla de triángulos. Sus vértices se entregan en `x`, `y` y `z`, y sus triángulos en tres arreglos de enteros, `i`, `j` y `k`, con un elemento por triángulo: El triángulo número $t$ une los vértices `i[t]`, `j[t]` y `k[t]`, identificados por su posición en los arreglos de coordenadas. El color puede ser uno solo (`color`), uno por vértice o por triángulo (`vertexcolor` y `facecolor`), o un valor por vértice o por triángulo, coloreado con una escala (`intensity`, con `intensitymode="vertex"` o `"cell"`). Con `flatshading=True`, cada triángulo se ilumina como una cara plana, lo que conviene para objetos de caras planas, como un prisma.
+
+<strong><font color='darkmagenta'>Plotly</font></strong> no tiene un equivalente de `bar3d()`, pero con una malla podemos construir las columnas extraídas como prismas. Un prisma de base rectangular tiene ocho vértices y seis caras, y como cada cara rectangular se divide en dos triángulos, doce triángulos. Si numeramos los vértices de la base del 0 al 3, en sentido antihorario, y los del techo del 4 al 7, en el mismo orden, los doce triángulos son:
+
+```{python}
+# Definimos los doce triángulos de un prisma, con los vértices de la base
+# numerados del 0 al 3 y los del techo del 4 al 7.
+PRISM_TRIANGLES = np.array(
+    [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ]
+)
+```
+
+Las dos primeras filas son la base, las dos siguientes el techo y las ocho restantes las cuatro caras laterales. Escribamos ahora una función que construya los vértices y los triángulos de muchos prismas a la vez. Los vértices del prisma número $n$ ocupan las posiciones $8n$ a $8n + 7$, de modo que sus triángulos son los de `PRISM_TRIANGLES` desplazados en $8n$:
+
+```{python}
+# Definimos una función que construye la malla de un conjunto de prismas.
+def prism_mesh(center_x, center_y, base_z, height, side):
+    """
+    Construye los vértices y triángulos de prismas de base cuadrada.
+
+    Parámetros:
+    -----------
+    center_x, center_y : Coordenadas del centro de la base de cada prisma.
+    base_z : Cota de la base, común a todos los prismas.
+    height : Altura de cada prisma.
+    side : Lado de la base, común a todos los prismas.
+
+    Retorna:
+    --------
+    Diccionario con los arreglos x, y, z de los vértices e i, j, k de los triángulos.
+    """
+    half = side / 2
+    center_x = np.asarray(center_x, dtype=float)
+    center_y = np.asarray(center_y, dtype=float)
+    height = np.asarray(height, dtype=float)
+
+    # Desplazamientos de los cuatro vértices de la base respecto de su centro.
+    corner_dx = np.array([-half, half, half, -half])
+    corner_dy = np.array([-half, -half, half, half])
+
+    # Coordenadas de los ocho vértices de cada prisma, una fila por prisma.
+    vertex_x = np.tile(center_x[:, None] + corner_dx, 2)
+    vertex_y = np.tile(center_y[:, None] + corner_dy, 2)
+    vertex_z = np.column_stack(
+        [np.full((len(height), 4), base_z), base_z + np.repeat(height[:, None], 4, axis=1)]
+    )
+
+    # Triángulos de cada prisma, desplazados según la posición de sus vértices.
+    offsets = 8 * np.arange(len(height))
+    triangles = (PRISM_TRIANGLES[None, :, :] + offsets[:, None, None]).reshape(-1, 3)
+
+    return dict(
+        x=vertex_x.ravel(),
+        y=vertex_y.ravel(),
+        z=vertex_z.ravel(),
+        i=triangles[:, 0],
+        j=triangles[:, 1],
+        k=triangles[:, 2],
+    )
+```
+
+La función no tiene bucles: Construye una fila de ocho vértices por prisma con operaciones de <strong><font color='darkmagenta'>Numpy</font></strong> y suma a los triángulos de referencia el desplazamiento de cada prisma, gracias a la difusión de dimensiones (*broadcasting*) entre un arreglo de forma $(1, 12, 3)$ y otro de forma $(N, 1, 1)$, donde $N$ es el número de prismas. Retorna un diccionario cuyas claves son los nombres de los atributos de `go.Mesh3d`, de modo que podremos entregarlo a la traza con el operador `**`.
+
+**Ejemplo 6.10 – Columnas extraídas y eventos sísmicos:** Construyamos un prisma de 10 m de lado sobre cada punto de extracción con producción, con la altura de su columna extraída, y repitamos para cada uno de sus ocho vértices la altura, que usaremos para colorearlo, y el nombre del punto, que usaremos en la etiqueta emergente. Separamos también los puntos sin producción, que dibujaremos como cuadrados grises sobre el nivel:
+
+```{python}
+# Separamos los puntos de extracción con producción de los que no la tienen.
+producing = drawpoints.query("tonnage_t > 0").reset_index(drop=True)
+idle = drawpoints.query("tonnage_t == 0")
+
+# Construimos un prisma de 10 m de lado sobre cada punto con producción.
+column_mesh = prism_mesh(
+    center_x=producing["x_m"],
+    center_y=producing["y_m"],
+    base_z=production_level_m,
+    height=producing["column_height_m"],
+    side=10,
+)
+
+# Repetimos la altura y el nombre de cada punto para sus ocho vértices.
+vertex_height_m = np.repeat(producing["column_height_m"].to_numpy(), 8)
+vertex_labels = np.column_stack(
+    [
+        np.repeat(producing["drawpoint"].to_numpy(), 8),
+        vertex_height_m.round().astype(int),
+    ]
+)
+
+len(producing), len(column_mesh["x"]), len(column_mesh["i"])
+```
+
+Tenemos 221 prismas, con 1768 vértices y 2652 triángulos. Ahora construimos la figura con las columnas, coloreadas según su altura, los puntos sin producción y los eventos de magnitud no negativa que seleccionamos para las burbujas, esta vez como pequeños marcadores rojos, sin escala de color, para que la única escala de la figura sea la de las columnas:
+
+```{python}
+#| label: fig-columnas-y-sismicidad-plotly
+#| fig-cap: "Columnas extraídas sobre cada punto de extracción, construidas como prismas con go.Mesh3d y coloreadas según su altura, puntos sin producción (cuadrados grises) y eventos sísmicos de magnitud no negativa (rojo), en escala real. El búfer de profundidad de WebGL resuelve qué queda delante en cualquier posición de la cámara: Al girar la escena se aprecia que la nube de eventos queda por encima de las columnas bajas del oeste y frente a las columnas altas del borde oriental."
+# Creamos la figura con las columnas como prismas.
+fig = go.Figure(
+    go.Mesh3d(
+        **column_mesh,
+        intensity=vertex_height_m,
+        colorscale="Viridis",
+        flatshading=True,
+        name="Columnas extraídas",
+        colorbar=dict(
+            title=dict(
+                text="Altura de columna (m)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        customdata=vertex_labels,
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "Columna extraída: %{customdata[1]} m"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Agregamos los puntos sin producción sobre el nivel.
+fig.add_trace(
+    go.Scatter3d(
+        x=idle["x_m"],
+        y=idle["y_m"],
+        z=np.full(len(idle), production_level_m),
+        mode="markers",
+        name="Sin producción",
+        marker=dict(
+            size=3,
+            color=COLOR_GREY,
+            symbol="square",
+        ),
+        hovertemplate="<b>%{text}</b><br>Sin producción<extra></extra>",
+        text=idle["drawpoint"],
+    )
+)
+
+# Agregamos los eventos sísmicos de magnitud no negativa.
+fig.add_trace(
+    go.Scatter3d(
+        x=large_events["x_m"],
+        y=large_events["y_m"],
+        z=large_events["z_m"],
+        mode="markers",
+        name="Eventos con M<sub>w</sub> ≥ 0",
+        marker=dict(
+            size=2,
+            color=COLOR_RED,
+            opacity=0.6,
+        ),
+        hovertemplate="Cota: %{z:.0f} m<extra></extra>",
+    )
+)
+
+# Configuramos la escena en escala real.
+fig.update_layout(
+    title_text="Columnas extraídas y eventos sísmicos",
+    height=650,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis=dict(
+            title=dict(text="Cota (m)"),
+            range=list(z_window_m),
+        ),
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=-1.8,
+                y=-1.8,
+                z=0.9,
+            ),
+        ),
+    ),
+    legend=dict(
+        orientation="h",
+        y=1.02,
+        x=0,
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+La @fig-columnas-y-sismicidad-plotly es la contraparte de la figura de columnas y sismicidad de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, y la comparación muestra dos ventajas del motor 3D. Allá tuvimos que desactivar el orden automático de los objetos y dibujar los eventos siempre encima de las columnas, para que ninguna columna los escondiera, lo que en algunas vistas mostraba eventos que en realidad estaban detrás. Aquí el búfer de profundidad decide, píxel a píxel, qué queda delante, de modo que la escena es correcta desde cualquier dirección. Y al girarla podemos ver lo que la vista fija sólo insinuaba: La capa de eventos pasa por encima de las columnas bajas del oeste y del sur, donde la extracción apenas comienza, y queda frente a las columnas altas del borde oriental, por debajo de sus techos.
+
+La leyenda también trabaja: Al ocultar los eventos, vemos las columnas completas; al ocultar las columnas, la sombra que dejan en la nube de eventos. Ahora bien, la pregunta de la idea central, si un evento ocurrió por encima o por debajo del techo de la columna que tiene debajo, sigue sin una respuesta cuantitativa: La escena nos muestra la relación, pero para medirla tendríamos que asociar cada evento a su punto de extracción más cercano y comparar su cota con el techo de la columna, como hicimos en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, donde encontramos que los eventos sobre las columnas maduras ocurren, en mediana, unos 147 m bajo sus techos. Recordemos también que las alturas dependen de la densidad y de la cota del nivel que supusimos, y que el catálogo no tiene fechas: Comparamos eventos de todo el período con la extracción acumulada al final. ◼︎
+
+### Mallas a partir de una nube de puntos: Envolventes y formas alfa
+
+Cuando no entregamos los triángulos `i`, `j` y `k`, `go.Mesh3d` los calcula por sí misma a partir de los vértices, según el valor del atributo `alphahull`:
+
+- **`alphahull=-1`:** El valor por defecto. Usa una triangulación de Delaunay en el plano perpendicular a un eje, el que indica el atributo `delaunayaxis` (por defecto `"z"`). Sirve para superficies que son, más o menos, el gráfico de una función, como la envolvente de las columnas.
+- **`alphahull=0`:** Calcula la **envolvente convexa** de los puntos, el menor poliedro convexo que los contiene a todos.
+- **`alphahull` positivo:** Calcula una **forma alfa** (*alpha shape*), una generalización de la envolvente convexa propuesta por Edelsbrunner, Kirkpatrick y Seidel (1983). Imaginemos que tallamos la envolvente con una esfera de un radio fijo, que puede entrar en cualquier región donde quepa sin tocar ningún punto: Lo que queda es la forma alfa. Con una esfera muy grande, la forma alfa es la envolvente convexa; con una esfera más pequeña, aparecen concavidades, túneles y huecos. En <strong><font color='dodgerblue'>plotly.js</font></strong>, un `alphahull` mayor corresponde a una esfera más pequeña, y por lo tanto a una forma más ceñida a los puntos, pero su valor no está en las unidades de los datos, de modo que en la práctica se escoge probando.
+
+Una aplicación natural en nuestro sector es delimitar el volumen que ocupa la sismicidad. Seleccionemos los eventos de magnitud no negativa que están a menos de 120 m, en planta, del núcleo de la actividad que encontramos en la @fig-planta-y-cotas-sismicas-plotly, y calculemos el volumen de su envolvente convexa con la clase `ConvexHull` de <strong><font color='darkmagenta'>Scipy</font></strong>, cuyo atributo `volume` entrega el volumen del poliedro:
+
+```{python}
+# Seleccionamos los eventos grandes a menos de 120 m del núcleo, en planta.
+core_center_m = (1420, 2980)
+core_events = large_events[
+    np.hypot(
+        large_events["x_m"] - core_center_m[0],
+        large_events["y_m"] - core_center_m[1],
+    )
+    < 120
+]
+
+# Calculamos el volumen de su envolvente convexa, en millones de m³.
+core_xyz = core_events[["x_m", "y_m", "z_m"]].to_numpy()
+hull_volume_mm3 = ConvexHull(core_xyz).volume / 1e6
+
+# Repetimos el cálculo sin el 5% de eventos más alejados del centroide.
+distance_to_centroid_m = np.linalg.norm(core_xyz - core_xyz.mean(axis=0), axis=1)
+inner_xyz = core_xyz[distance_to_centroid_m <= np.percentile(distance_to_centroid_m, 95)]
+inner_hull_volume_mm3 = ConvexHull(inner_xyz).volume / 1e6
+
+len(core_xyz), round(hull_volume_mm3, 2), round(inner_hull_volume_mm3, 2)
+```
+
+Los 2346 eventos del núcleo ocupan una envolvente convexa de 10.75 millones de m³. Pero si descartamos el 5% de los eventos más alejados de su centroide, el volumen cae a 3.96 millones de m³, menos de la mitad. La envolvente convexa es muy sensible a los puntos aislados, porque cada uno de ellos estira el poliedro en su dirección.
+
+**Ejemplo 6.11 – Envolvente convexa y forma alfa del núcleo sísmico:** Dibujemos los eventos del núcleo con su envolvente convexa y con una forma alfa, en dos escenas. Las mallas son semitransparentes, para que se vean los eventos que encierran:
+
+```{python}
+#| label: fig-envolventes-nucleo-plotly
+#| fig-cap: "Eventos sísmicos de magnitud no negativa del núcleo de la actividad (negro) y dos mallas calculadas por go.Mesh3d a partir de ellos: La envolvente convexa (izquierda), estirada por unos pocos eventos aislados, y una forma alfa con alphahull = 8 (derecha), más ceñida a la concentración de eventos, con concavidades y algunos fragmentos sueltos."
+# Creamos una figura con dos escenas.
+fig = make_subplots(
+    rows=1,
+    cols=2,
+    specs=[[{"type": "scene"}, {"type": "scene"}]],
+    subplot_titles=["Envolvente convexa (alphahull = 0)", "Forma alfa (alphahull = 8)"],
+    horizontal_spacing=0.04,
+)
+style_subplot_titles(fig, 0.48)
+
+# Dibujamos los eventos y la malla de cada escena.
+for col_i, alpha_i in [(1, 0), (2, 8)]:
+    fig.add_trace(
+        go.Mesh3d(
+            x=core_xyz[:, 0],
+            y=core_xyz[:, 1],
+            z=core_xyz[:, 2],
+            alphahull=alpha_i,
+            color=COLOR_TEAL,
+            opacity=0.35,
+            hoverinfo="skip",
+        ),
+        row=1,
+        col=col_i,
+    )
+    fig.add_trace(
+        go.Scatter3d(
+            x=core_xyz[:, 0],
+            y=core_xyz[:, 1],
+            z=core_xyz[:, 2],
+            mode="markers",
+            marker=dict(
+                size=1.5,
+                color="black",
+            ),
+            showlegend=False,
+            hovertemplate="Cota: %{z:.0f} m<extra></extra>",
+        ),
+        row=1,
+        col=col_i,
+    )
+
+# Aplicamos la misma escena y la misma cámara a ambos paneles.
+fig.update_scenes(
+    xaxis_title_text="Este",
+    yaxis_title_text="Norte",
+    zaxis_title_text="Cota",
+    aspectmode="data",
+    camera=dict(
+        eye=dict(
+            x=2.0,
+            y=-2.0,
+            z=0.9,
+        ),
+    ),
+)
+fig.update_layout(
+    title_text="Envolventes del núcleo de la sismicidad",
+    height=560,
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la @fig-envolventes-nucleo-plotly, la envolvente convexa tiene vértices en unos pocos eventos aislados, sobre todo en los extremos superior e inferior, que la estiran mucho más allá de la concentración. La forma alfa se ciñe a la nube: Recorta esos extremos y sigue más de cerca la concentración, aunque a costa de concavidades irregulares, caras que se cruzan y algunos fragmentos sueltos alrededor de los eventos aislados.
+
+¿Cuál de las dos es “el volumen de la sismicidad”? Ninguna por sí sola. La envolvente convexa es una cota superior, sensible a los puntos aislados; la forma alfa depende de un parámetro que escogimos mirando la figura, y otro valor habría producido una forma distinta, como vimos al preparar este ejemplo. Para un cálculo reproducible convendría definir el volumen a partir de la densidad de eventos, por ejemplo con un umbral sobre un histograma 3D, y declarar ese umbral. La malla, en cualquier caso, es una buena herramienta para comunicar una región, más que para medirla. ◼︎
+
+## Volúmenes
+
+La tercera familia responde a la pregunta: ¿Cómo se distribuye una propiedad dentro de un volumen? En minería, la respuesta canónica es el **modelo de bloques**: Una representación del yacimiento como un conjunto de bloques rectangulares de igual tamaño, ordenados en una grilla tridimensional, en la que cada bloque tiene asociada una ley estimada a partir de los sondajes. En la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> dibujamos un modelo sintético con vóxeles opacos y vimos su principal problema: Desde fuera sólo vemos la cáscara del cuerpo. Para ver el interior tuvimos que recortar un octante o volver al plano, banco por banco.
+
+<strong><font color='darkmagenta'>Plotly</font></strong> ofrece dos trazas pensadas para este problema, que comparten casi todos sus atributos. Ambas reciben los valores de una propiedad en los nodos de una grilla tridimensional, como cuatro arreglos de una dimensión del mismo largo: Las coordenadas `x`, `y` y `z` de cada nodo y su valor, `value`.
+
+- **`go.Isosurface`** dibuja **isosuperficies**. Una isosuperficie es el conjunto de puntos del espacio en que la propiedad toma un valor fijo, por ejemplo, todos los puntos donde la ley vale exactamente 0.7% de cobre. Es la generalización tridimensional de una curva de nivel: Así como la curva de nivel de 2700 m separa en un plano topográfico el terreno más alto del más bajo, la isosuperficie de 0.7% separa el volumen con ley mayor del volumen con ley menor, y por eso es la **envolvente** de los bloques sobre una ley de corte. Se calcula celda por celda de la grilla: En cada arista de una celda cuyos extremos quedan a lados distintos del valor buscado, se interpola linealmente el punto donde la propiedad lo alcanza, y esos puntos se unen con triángulos, la idea de los algoritmos del tipo *marching cubes* (Lorensen y Cline, 1987).
+- **`go.Volume`** dibuja un **volumen renderizado por capas**: Muchas isosuperficies semitransparentes, a valores sucesivos, apiladas unas dentro de otras. Cada capa deja ver parcialmente las de su interior, de modo que el conjunto sugiere una nube cuya densidad de color depende del valor de la propiedad.
+
+Sus atributos principales son:
+
+- **`isomin` e `isomax`:** El menor y el mayor valor para los que se dibujan isosuperficies.
+- **`surface_count`:** El número de isosuperficies entre `isomin` e `isomax`, repartidas a intervalos iguales. En `go.Isosurface` suele ser pequeño, de 1 a 3; en `go.Volume`, del orden de 10 a 20, para que las capas se fundan en una nube.
+- **`opacity`:** La opacidad de cada isosuperficie. En `go.Volume` debe ser baja, porque las capas se acumulan.
+- **`opacityscale`:** Sólo en `go.Volume`. Una lista de pares que asigna una opacidad a cada valor normalizado entre 0 (el valor de `isomin`) y 1 (el de `isomax`). Por ejemplo, `[[0, 0], [1, 1]]` hace invisibles las capas de valores bajos y opacas las de valores altos. También acepta los nombres `"min"`, `"max"`, `"extremes"` y `"uniform"`, este último el valor por defecto.
+- **`caps`:** Las **tapas**. Donde una isosuperficie llega al borde de la grilla, queda abierta; con `caps`, se cierra con una tapa sobre la cara de la grilla, en cada dirección por separado (`caps.x`, `caps.y`, `caps.z`).
+- **`slices`:** Los **cortes**: Planos perpendiculares a un eje, en las posiciones que indiquemos, sobre los que se colorea el valor de la propiedad entre `isomin` e `isomax`. Son la forma de volver al plano sin salir de la escena.
+
+### Los datos: Un modelo de bloques de cobre
+
+Usaremos el archivo <strong><font color='forestgreen'>`blocks_3d.csv`</font></strong>, el modelo de bloques de un yacimiento de cobre explotado a rajo abierto, que proviene del artículo sobre el [pit final en 3D](/articulos/pit-final-3d/). Cada fila es un bloque de 10 m en las direcciones este y norte y 16 m en la vertical, la altura de un banco, con las coordenadas de su centro (`X`, `Y` y `Z`), su ley de cobre en porcentaje (`Cu`) y algunas variables económicas que no usaremos aquí. La @fig-modelo-de-bloques-plotly resume cómo se construye un modelo de este tipo:
+
+```{mermaid}
+%%| label: fig-modelo-de-bloques-plotly
+%%| fig-cap: "Construcción del modelo de bloques de blocks_3d.csv. Las leyes medidas en los testigos de los sondajes (ocre) se usan para estimar la ley de cada bloque de una grilla regular de 10 m × 10 m × 16 m (gris), lo que produce el inventario de bloques del archivo (azul). Cada nivel de bloques corresponde a un banco del rajo."
+flowchart TB
+    S["Testigos de<br/>sondajes con<br/>leyes medidas"] --> E["Estimación de la<br/>ley en cada bloque"]
+    G["Grilla de bloques<br/>10 m × 10 m × 16 m"] --> E
+    E --> B[("blocks_3d.csv")]
+    B --> N["Bancos de 16 m<br/>del rajo"]
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    class S ore
+    class G,E,N step
+    class B data
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/blocks_3d.csv" download="blocks_3d.csv">Descargar blocks_3d.csv</a>
+</div>
+
+Leemos el archivo y ubicamos cada bloque en la grilla, convirtiendo sus coordenadas en índices enteros, a partir del bloque con las menores coordenadas:
+
+```{python}
+# Leemos el modelo de bloques.
+blocks = pd.read_csv(
+    "datasets/blocks_3d.csv",
+    usecols=["X", "Y", "Z", "Cu"],
+)
+
+# Definimos el tamaño de los bloques y el origen de la grilla, en metros.
+block_size_m = np.array([10, 10, 16])
+grid_origin_m = blocks[["X", "Y", "Z"]].min().to_numpy()
+
+# Convertimos las coordenadas de cada bloque en índices de la grilla.
+block_index = (
+    ((blocks[["X", "Y", "Z"]].to_numpy() - grid_origin_m) / block_size_m)
+    .round()
+    .astype(int)
+)
+grid_shape = block_index.max(axis=0) + 1
+
+len(blocks), grid_shape, grid_shape.prod()
+```
+
+La grilla tiene 111 $\times$ 162 $\times$ 24 nodos, es decir, 431568 bloques posibles, pero el archivo sólo informa 117114. El modelo no es un paralelepípedo lleno: Es un **inventario** que sólo contiene los bloques estimados, con una forma que se ensancha hacia arriba, como el propio rajo. Las trazas volumétricas, en cambio, necesitan un valor en cada nodo de una grilla completa. ¿Qué valor les damos a los bloques que no existen?
+
+Hay dos decisiones razonables. Podríamos rellenarlos con `NaN`, pero las isosuperficies se calculan interpolando entre nodos vecinos, y un `NaN` contamina cada celda que lo toca, de modo que el borde del inventario se convertiría en una frontera mal definida. O podemos rellenarlos con un **valor de fondo explícito**, cero, que significa “aquí no hay mineral estimado”. Escogemos la segunda, sabiendo lo que implica: Donde un cuerpo de alta ley llega al borde del inventario, la isosuperficie se cerrará allí, no porque la ley caiga, sino porque se acaba la información. Notemos que no imputamos un valor inventado dentro del yacimiento: El cero sólo ocupa el exterior del inventario.
+
+El segundo problema es el tamaño. Una grilla de 431568 nodos, con cuatro arreglos por traza, pesaría varios MB por figura. Por eso agregamos la grilla en celdas de 3 $\times$ 3 bloques en planta, de 30 m $\times$ 30 m $\times$ 16 m, cuya ley es el promedio de los bloques del inventario que contiene. Calculamos los promedios con sumas y conteos, para no promediar los ceros del fondo:
+
+```{python}
+# Ubicamos la ley de cada bloque en la grilla completa, con NaN fuera del inventario.
+fine_grade = np.full(grid_shape, np.nan)
+fine_grade[tuple(block_index.T)] = blocks["Cu"]
+
+# Sumamos las leyes y contamos los bloques de cada celda de 3 x 3 bloques en planta.
+coarse_shape = (grid_shape[0] // 3, 3, grid_shape[1] // 3, 3, grid_shape[2])
+grade_sum = np.nan_to_num(fine_grade).reshape(coarse_shape).sum(axis=(1, 3))
+block_count = np.isfinite(fine_grade).reshape(coarse_shape).sum(axis=(1, 3))
+
+# Calculamos la ley media de cada celda, con un fondo de cero fuera del inventario.
+coarse_grade = np.where(block_count > 0, grade_sum / np.maximum(block_count, 1), 0)
+
+coarse_grade.shape, (block_count > 0).sum()
+```
+
+La grilla agregada tiene 37 $\times$ 54 $\times$ 24 nodos, 47952 en total, de los cuales 14125 contienen al menos un bloque del inventario. Como 111 y 162 son múltiplos de 3, el método `reshape()` separa cada eje horizontal en grupos de tres bloques, y la suma sobre los ejes 1 y 3 junta los nueve bloques de cada celda.
+
+Agregar no es inocente. Un bloque de 30 m promedia nueve bloques de 10 m, y un promedio varía menos que sus partes: La desviación estándar de la ley baja de 0.435% en los bloques originales a 0.378% en las celdas agregadas, y la fracción de bloques con ley mayor o igual que 1% baja de 10.7% a 9.7%. En geoestadística, esta dependencia de la distribución respecto del tamaño de la unidad se conoce como **efecto de soporte**. Para nuestras figuras, que buscan mostrar la forma de los cuerpos de alta ley, es aceptable; para estimar el tonelaje sobre una ley de corte, habría que usar los bloques originales.
+
+Finalmente, construimos las coordenadas del centro de cada celda y las aplanamos, junto con las leyes, en los cuatro arreglos que esperan las trazas. Usamos coordenadas locales, en metros desde la esquina suroeste del modelo, que caben en enteros de 16 bits, y la ley en precisión simple:
+
+```{python}
+# Calculamos las coordenadas locales del centro de cada celda agregada.
+cell_x_m = 30 * np.arange(coarse_shape[0]) + 10
+cell_y_m = 30 * np.arange(coarse_shape[2]) + 10
+cell_z_m = grid_origin_m[2] + 16 * np.arange(coarse_shape[4])
+mesh_x, mesh_y, mesh_z = np.meshgrid(cell_x_m, cell_y_m, cell_z_m, indexing="ij")
+
+# Aplanamos las coordenadas y las leyes en los cuatro arreglos de las trazas.
+volume_data = dict(
+    x=mesh_x.ravel().astype("int16"),
+    y=mesh_y.ravel().astype("int16"),
+    z=mesh_z.ravel().astype("int16"),
+    value=coarse_grade.ravel().astype("float32"),
+)
+
+# Fijamos una relación de aspecto con la escala vertical exagerada 2 veces.
+model_extent_m = np.array([np.ptp(cell_x_m), np.ptp(cell_y_m), np.ptp(cell_z_m)])
+model_aspect = dict(
+    zip(
+        "xyz",
+        model_extent_m * np.array([1, 1, 2]) / model_extent_m[1],
+    )
+)
+
+model_extent_m, {key_i: round(value_i, 2) for key_i, value_i in model_aspect.items()}
+```
+
+Usamos `indexing="ij"` en `np.meshgrid()` para que los arreglos de coordenadas tengan la misma forma que `coarse_grade`, con el eje $x$ primero, y así aplanarlos en el mismo orden. El modelo mide 1080 m en dirección este, 1590 m en dirección norte y 368 m en la vertical, de modo que, igual que con el camión, exageramos la escala vertical dos veces.
+
+### Isosuperficies: Las envolventes de ley
+
+**Ejemplo 6.12 – Envolventes de 0.7%, 1.1% y 1.5% de cobre:** Dibujemos tres isosuperficies, con `isomin=0.7`, `isomax=1.5` y `surface_count=3`, semitransparentes y sin tapas, para que no oculten lo que encierran. Agregamos un corte horizontal en el banco de la cota 200 m, con el atributo `slices`, para leer la ley dentro de las envolventes a esa cota:
+
+```{python}
+#| label: fig-isosuperficies-ley-plotly
+#| fig-cap: "Envolventes de ley de 0.7%, 1.1% y 1.5% de cobre del modelo de bloques, calculadas sobre celdas de 30 m × 30 m × 16 m, con la escala vertical exagerada dos veces, y un corte horizontal en la cota 200 m que colorea la ley dentro del rango de las envolventes. Los cuerpos de alta ley forman una estructura alargada de norte a sur, con ramas hacia el este."
+# Creamos la figura con tres isosuperficies y un corte horizontal.
+fig = go.Figure(
+    go.Isosurface(
+        **volume_data,
+        isomin=0.7,
+        isomax=1.5,
+        surface_count=3,
+        opacity=0.5,
+        colorscale="YlOrRd",
+        caps=dict(
+            x_show=False,
+            y_show=False,
+            z_show=False,
+        ),
+        slices=dict(
+            z=dict(
+                show=True,
+                locations=[200],
+            ),
+        ),
+        colorbar=dict(
+            title=dict(
+                text="Ley de cobre (%)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        hovertemplate=(
+            "x: %{x} m<br>"
+            "y: %{y} m<br>"
+            "Cota: %{z} m<br>"
+            "Ley: %{value:.2f}%"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena con la exageración vertical.
+fig.update_layout(
+    title_text="Envolventes de ley del modelo de bloques (escala vertical × 2)",
+    height=640,
+    scene=dict(
+        xaxis_title_text="x local (m)",
+        yaxis_title_text="y local (m)",
+        zaxis_title_text="Cota (m)",
+        aspectmode="manual",
+        aspectratio=model_aspect,
+        camera=dict(
+            eye=dict(
+                x=1.3,
+                y=-1.3,
+                z=0.9,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la @fig-isosuperficies-ley-plotly, cada isosuperficie encierra a la siguiente: La de 0.7%, en amarillo, envuelve a la de 1.1%, en naranja, que envuelve a su vez a la de 1.5%, en rojo oscuro. Los cuerpos de mayor ley forman una estructura alargada en dirección norte–sur en el centro del modelo, con ramas hacia el este, y varios cuerpos menores y aislados alrededor. El corte en la cota 200 m funciona como el plano de un banco dentro de la escena: Muestra qué parte de ese banco supera 0.7% y dónde están las leyes más altas.
+
+La interacción hace aquí un trabajo que los vóxeles de <strong><font color='darkmagenta'>Matplotlib</font></strong> no podían hacer. Como las isosuperficies son semitransparentes y el búfer de profundidad ordena las superficies opacas, al girar la escena vemos cómo se anidan las envolventes, y al pasar el cursor por una de ellas, la etiqueta nos dice su ley y su posición. Las tapas desactivadas son importantes: Con ellas, cada envolvente que toca el borde de la grilla se cerraría con una cara plana sobre ese borde, lo que oculta el interior y sugiere un límite geológico donde sólo hay un límite del modelo.
+
+Ahora bien, tres cosas limitan la lectura. Las envolventes se calcularon sobre celdas agregadas, de modo que son más suaves y algo menos extensas, en las leyes altas, que las de los bloques originales. Donde una envolvente se cierra contra el borde del inventario, se cierra por falta de información, como discutimos al rellenar la grilla. Y con tres superficies semitransparentes superpuestas, algunas zonas mezclan sus colores de formas difíciles de interpretar; si la pregunta es qué tonelaje supera una ley de corte, la respuesta es una curva de tonelaje y ley, no una envolvente. ◼︎
+
+### Volúmenes: La ley como una nube de densidad variable
+
+Con una isosuperficie respondemos una pregunta de umbral: ¿Dónde supera la ley un valor dado? Con un volumen renderizado por capas, en cambio, intentamos mostrar la distribución completa: Dónde la ley es baja, dónde es intermedia y dónde es alta, todo a la vez. El costo es la precisión: Ya no hay una superficie que separe nítidamente dos regiones, sino una nube cuya intensidad sugiere el valor.
+
+La clave de un buen volumen es la escala de opacidad. Si todas las capas tuvieran la misma opacidad, las de baja ley, que ocupan la mayor parte del modelo, formarían una niebla que ocultaría todo lo demás. Con `opacityscale` hacemos casi transparentes las capas de valores bajos y más opacas las de valores altos, de modo que la nube se concentra donde está la ley.
+
+**Ejemplo 6.13 – La ley del modelo de bloques como volumen:** Dibujemos 15 capas entre 0.3% y 1.5% de cobre, con una opacidad base de 0.25 y una escala de opacidad que deja invisibles las capas bajo un 20% del rango y crece linealmente hasta las de mayor ley:
+
+```{python}
+#| label: fig-volumen-ley-plotly
+#| fig-cap: "La ley de cobre del modelo de bloques como un volumen renderizado por 15 capas semitransparentes entre 0.3% y 1.5%, con la escala vertical exagerada dos veces. La escala de opacidad hace casi invisibles las leyes bajas, de modo que la nube se concentra en los cuerpos de alta ley que delimitaban las isosuperficies, y sugiere la gradación de la ley a su alrededor."
+# Creamos la figura con el volumen renderizado por capas.
+fig = go.Figure(
+    go.Volume(
+        **volume_data,
+        isomin=0.3,
+        isomax=1.5,
+        surface_count=15,
+        opacity=0.25,
+        opacityscale=[
+            [0, 0],
+            [0.2, 0],
+            [1, 1],
+        ],
+        colorscale="YlOrRd",
+        caps=dict(
+            x_show=False,
+            y_show=False,
+            z_show=False,
+        ),
+        colorbar=dict(
+            title=dict(
+                text="Ley de cobre (%)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        hovertemplate=(
+            "x: %{x} m<br>"
+            "y: %{y} m<br>"
+            "Cota: %{z} m<br>"
+            "Ley: %{value:.2f}%"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Configuramos la escena con la exageración vertical.
+fig.update_layout(
+    title_text="La ley del modelo de bloques como volumen (escala vertical × 2)",
+    height=640,
+    scene=dict(
+        xaxis_title_text="x local (m)",
+        yaxis_title_text="y local (m)",
+        zaxis_title_text="Cota (m)",
+        aspectmode="manual",
+        aspectratio=model_aspect,
+        camera=dict(
+            eye=dict(
+                x=1.3,
+                y=-1.3,
+                z=0.9,
+            ),
+        ),
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+La @fig-volumen-ley-plotly muestra la misma estructura que las isosuperficies, pero de otra forma: En lugar de tres cáscaras nítidas, una nube que se intensifica hacia los núcleos de alta ley y se desvanece hacia la periferia. Lo que gana es la sensación de gradación, que las isosuperficies sólo muestran en tres escalones; lo que pierde es la posibilidad de decir dónde está el límite de 0.7%.
+
+El volumen es la figura más sensible a sus parámetros de toda la clase. Con otra escala de opacidad, otra opacidad base u otro número de capas, la misma grilla produce nubes que sugieren cuerpos más grandes o más pequeños, y, como advierte la documentación, las capas semitransparentes no siempre se ordenan bien en profundidad. Por eso conviene tratarlo como una figura de orientación, no de medición, y declarar siempre la escala de opacidad, como en el caption. Si lo que necesitamos es leer leyes, volvemos a lo de siempre: Los cortes por banco, en la escena con `slices` o en un mapa de calor 2D por cota, como los bancos de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>. ◼︎
+
+## Campos vectoriales
+
+La última familia responde a la pregunta: ¿Hacia dónde apunta una magnitud vectorial en cada punto del espacio? En la [clase de correlaciones](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-correlacion-con-plotly/) dibujamos campos en el plano con flechas, mediante `ff.create_quiver()`, y con líneas de corriente, mediante `ff.create_streamline()`. En tres dimensiones, <strong><font color='darkmagenta'>Plotly</font></strong> ofrece las dos ideas correspondientes, y conviene distinguirlas antes de usarlas:
+
+- **Un cono** (`go.Cone`) es la versión 3D de una flecha: Un objeto ubicado en un punto, que apunta en la dirección del vector en ese punto y cuyo tamaño y color dependen de su magnitud. Muestra el campo **localmente**, punto por punto, y nada dice de lo que ocurre entre los puntos.
+- **Un streamtube** (`go.Streamtube`) es la versión 3D de una línea de corriente: Un tubo que sigue la trayectoria de una partícula que parte de un punto y se mueve siempre en la dirección del campo. Para construirlo, <strong><font color='dodgerblue'>plotly.js</font></strong> **integra** el campo, es decir, avanza paso a paso desde el punto de partida, interpolando el vector en cada posición. Muestra el **recorrido**, una propiedad global del campo. Su color indica la magnitud del vector, y su radio local, la **divergencia** del campo, una medida de cuánto se expande o se contrae el flujo en cada punto.
+
+### El modelo: Flujo subterráneo hacia un rajo
+
+Construiremos un campo vectorial con un problema clásico de la minería a cielo abierto: El **drenaje** de un rajo. Cuando un rajo profundiza bajo el nivel del agua subterránea, el agua del macizo rocoso fluye hacia él, satura los taludes y reduce su estabilidad. Para controlarla se bombea agua desde pozos o drenes ubicados bajo el fondo del rajo, de modo que el flujo converge hacia ellos.
+
+El agua subterránea se mueve desde donde su **carga hidráulica** $h$ es mayor hacia donde es menor. La carga hidráulica, medida en metros, es la altura que alcanzaría el agua en un piezómetro ubicado en ese punto, y combina la presión del agua y su cota. Según la **ley de Darcy**, el caudal por unidad de área, o **flujo de Darcy** $\mathbf{q}$, es proporcional al gradiente de la carga (Bear, 1972):
+
+::: {.eq-scroll}
+$$
+\mathbf{q} = -K \, \nabla h
+\tag{6.5}
+$$
+:::
+
+donde $K$ es la **conductividad hidráulica** del macizo, en m/d, y el signo menos indica que el agua baja por la pendiente de la carga. El flujo de Darcy se mide en m³ de agua por m² de área y por día, es decir, en m/d.
+
+Consideremos un macizo homogéneo con un flujo regional uniforme, de oeste a este, con un gradiente de carga $i$, y un dren puntual que extrae un caudal $Q$, en m³/d, a una profundidad $d$ bajo el fondo del modelo, en el punto $\mathbf{s}_{1} = (0, 0, -d)$. Como queremos que el agua no atraviese la superficie $z = 0$, agregamos un **dren imagen** idéntico en el punto simétrico, $\mathbf{s}_{2} = (0, 0, d)$: Por simetría, las componentes verticales de los flujos de ambos drenes se anulan sobre el plano $z = 0$. Es el **método de las imágenes**, un recurso clásico para imponer una condición de borde con fuentes ficticias. La carga hidráulica resulta:
+
+::: {.eq-scroll}
+$$
+h(\mathbf{x}) = h_{0} - i \, x - \frac{Q}{4 \pi K} \left( \frac{1}{\lVert \mathbf{x} - \mathbf{s}_{1} \rVert} + \frac{1}{\lVert \mathbf{x} - \mathbf{s}_{2} \rVert} \right)
+\tag{6.6}
+$$
+:::
+
+donde $h_{0}$ es una carga de referencia y $\mathbf{x} = (x, y, z)$. El primer término variable es la pendiente regional; el segundo, el descenso de la carga alrededor de los drenes, que crece al acercarnos a ellos. Aplicando la ecuación (6.5) a la ecuación (6.6), y recordando que el gradiente de $1 / \lVert \mathbf{x} - \mathbf{s} \rVert$ es $-(\mathbf{x} - \mathbf{s}) / \lVert \mathbf{x} - \mathbf{s} \rVert^{3}$, obtenemos el flujo:
+
+::: {.eq-scroll}
+$$
+\mathbf{q}(\mathbf{x}) = K \, i \, \mathbf{e}_{x} - \frac{Q}{4 \pi} \left( \frac{\mathbf{x} - \mathbf{s}_{1}}{\lVert \mathbf{x} - \mathbf{s}_{1} \rVert^{3}} + \frac{\mathbf{x} - \mathbf{s}_{2}}{\lVert \mathbf{x} - \mathbf{s}_{2} \rVert^{3}} \right)
+\tag{6.7}
+$$
+:::
+
+donde $\mathbf{e}_{x}$ es el vector unitario hacia el este. Dicho de otra forma, el flujo es la suma de un flujo uniforme hacia el este, de magnitud $K i$, y de dos flujos radiales que apuntan hacia los drenes y decaen con el cuadrado de la distancia. Notemos que la conductividad desaparece del segundo término: Cerca del dren, el flujo sólo depende del caudal que extraemos.
+
+Usaremos valores realistas, pero **sintéticos**: Una conductividad de 0.5 m/d, propia de una roca fracturada, un gradiente regional de 0.004, un caudal de bombeo de 4000 m³/d, unos 46 L/s, y un dren a 200 m de profundidad, 20 m bajo el fondo del rajo sintético del ejemplo (6.8), cuyo borde dibujaremos sobre la superficie. Escribamos una función que evalúe la ecuación (6.7) y entregue el flujo en mm/d, una unidad más cómoda para estas magnitudes:
+
+```{python}
+# Definimos una función que calcula el flujo de Darcy de la ecuación (6.7).
+def darcy_flux(x, y, z, conductivity_m_d, gradient, pumping_m3_d, drain_depth_m):
+    """
+    Calcula el flujo de Darcy de un flujo regional con un dren y su imagen.
+
+    Parámetros:
+    -----------
+    x, y, z : Coordenadas de los puntos, en metros, con z negativa bajo la superficie.
+    conductivity_m_d : Conductividad hidráulica, en m/d.
+    gradient : Gradiente regional de la carga, hacia el este.
+    pumping_m3_d : Caudal extraído por el dren, en m³/d.
+    drain_depth_m : Profundidad del dren bajo la superficie, en metros.
+
+    Retorna:
+    --------
+    Tupla con las componentes este, norte y vertical del flujo, en mm/d.
+    """
+    flux_x = np.full(np.shape(x), conductivity_m_d * gradient)
+    flux_y = np.zeros(np.shape(x))
+    flux_z = np.zeros(np.shape(x))
+
+    # Sumamos el flujo radial hacia el dren real y hacia el dren imagen.
+    for drain_z_i in (-drain_depth_m, drain_depth_m):
+        dz_i = z - drain_z_i
+        distance_cubed_i = (x**2 + y**2 + dz_i**2) ** 1.5
+        flux_x = flux_x - pumping_m3_d / (4 * np.pi) * x / distance_cubed_i
+        flux_y = flux_y - pumping_m3_d / (4 * np.pi) * y / distance_cubed_i
+        flux_z = flux_z - pumping_m3_d / (4 * np.pi) * dz_i / distance_cubed_i
+
+    return 1000 * flux_x, 1000 * flux_y, 1000 * flux_z
+```
+
+Antes de dibujar, busquemos el **punto de estancamiento**: El punto aguas abajo del dren, al este, en que el flujo hacia el dren equilibra exactamente el flujo regional, de modo que el agua no se mueve. Al oeste de ese punto, toda el agua que llega a la altura del dren termina capturada por él; al este, sigue su camino regional. Lo buscamos sobre la recta horizontal que pasa por el dren, como el punto donde la componente este del flujo cambia de signo. Calculamos también el contorno del borde del rajo sintético, que es el lugar de los puntos a 300 m del eje central del estadio:
+
+```{python}
+# Fijamos los parámetros del modelo de flujo.
+flow_params = dict(
+    conductivity_m_d=0.5,
+    gradient=0.004,
+    pumping_m3_d=4000,
+    drain_depth_m=200,
+)
+
+# Buscamos el punto de estancamiento al este del dren.
+probe_x_m = np.linspace(1, 1000, 4000)
+probe_flux_x, _, _ = darcy_flux(
+    probe_x_m,
+    np.zeros_like(probe_x_m),
+    np.full_like(probe_x_m, -200),
+    **flow_params,
+)
+stagnation_x_m = probe_x_m[np.argmin(np.abs(probe_flux_x))]
+
+# Calculamos el contorno del borde del rajo sintético, sobre la superficie.
+crest_angle = np.linspace(-np.pi / 2, np.pi / 2, 50)
+crest_outline_x = np.concatenate(
+    [
+        pit_half_length_m + pit_radius_m * np.cos(crest_angle),
+        -pit_half_length_m - pit_radius_m * np.cos(crest_angle),
+        [pit_half_length_m],
+    ]
+)
+crest_outline_y = np.concatenate(
+    [
+        pit_radius_m * np.sin(crest_angle),
+        -pit_radius_m * np.sin(crest_angle),
+        [-pit_radius_m],
+    ]
+)
+
+round(stagnation_x_m)
+```
+
+El punto de estancamiento está a unos 481 m al este del dren, más allá del borde oriental del rajo, que está a 500 m del centro. Notemos el guion bajo en `probe_flux_x, _, _`: Descartamos intencionalmente las componentes norte y vertical, que sobre esa recta valen cero por simetría.
+
+### Conos: La dirección local del flujo
+
+La traza `go.Cone` recibe seis arreglos del mismo largo: Las coordenadas `x`, `y` y `z` de cada cono y las componentes `u`, `v` y `w` del vector en ese punto. Los cuatro atributos que controlan su aspecto son:
+
+- **`sizemode` y `sizeref`:** El tamaño de los conos. Con `sizemode="scaled"`, el valor por defecto, `sizeref` es un factor sin unidades, relativo al mayor vector del campo; con `"absolute"`, `sizeref` tiene las unidades del campo; con `"raw"`, cada cono mide exactamente el largo de su vector, en las unidades de los ejes. En los dos primeros modos, <strong><font color='darkmagenta'>Plotly</font></strong> multiplica además el tamaño por un factor interno que depende de la separación entre los puntos, para que los conos vecinos no se superpongan.
+- **`anchor`:** Qué parte del cono se ubica en el punto: La cola (`"tail"`), la punta (`"tip"`), el centro (`"center"`) o el centro de masa (`"cm"`, el valor por defecto, a un cuarto del largo desde la cola).
+- **La escala de color:** Por defecto, los conos se colorean según la norma de su vector.
+
+Hay un problema con nuestro campo. Cerca del dren, el flujo crece como el inverso del cuadrado de la distancia, de modo que un cono ubicado a 40 m del dren tendría un vector cientos de veces mayor que uno a 500 m, y todos los demás conos quedarían reducidos a puntos. Una solución honesta es **saturar** los vectores: Conservar su dirección, pero limitar su largo a un valor máximo, y declararlo. Calculemos el flujo sobre una grilla de 9 $\times$ 7 $\times$ 5 puntos, separados por 150 m en planta y 100 m en la vertical, y saturemos los vectores en 10 mm/d, guardando la magnitud real para la etiqueta emergente:
+
+```{python}
+# Construimos una grilla de 9 x 7 x 5 puntos para los conos.
+cone_x, cone_y, cone_z = np.meshgrid(
+    np.linspace(-600, 600, 9),
+    np.linspace(-450, 450, 7),
+    np.linspace(-440, -40, 5),
+    indexing="ij",
+)
+
+# Calculamos el flujo y su magnitud en cada punto.
+cone_u, cone_v, cone_w = darcy_flux(cone_x, cone_y, cone_z, **flow_params)
+cone_magnitude = np.sqrt(cone_u**2 + cone_v**2 + cone_w**2)
+
+# Saturamos los vectores en 10 mm/d, conservando su dirección.
+saturation_mm_d = 10
+cone_scale = np.minimum(1, saturation_mm_d / cone_magnitude)
+
+cone_magnitude.size, np.percentile(cone_magnitude, [0, 50, 100]).round(1), (cone_scale < 1).sum()
+```
+
+Los 315 conos tienen magnitudes entre 0.4 mm/d y 200.6 mm/d, con una mediana de 3.1 mm/d. Sólo 11 superan la saturación, todos alrededor del dren.
+
+**Ejemplo 6.14 – El flujo subterráneo hacia el dren del rajo:** Dibujemos los conos con su cola en cada punto de la grilla, con `sizemode="absolute"`, y coloreados según la magnitud saturada, junto con el dren y el borde del rajo:
+
+```{python}
+#| label: fig-conos-flujo-plotly
+#| fig-cap: "Flujo de Darcy sintético hacia un dren ubicado 200 m bajo la superficie (rojo), en una grilla de 9 × 7 × 5 conos, con el borde del rajo sobre la superficie (negro). Los conos muestran la dirección local del flujo y su tamaño y color, la magnitud, saturada en 10 mm/d; la etiqueta emergente informa la magnitud real. Al oeste, el flujo regional se desvía hacia el dren; al este del punto de estancamiento, a unos 481 m, sigue su camino."
+# Creamos la figura con los conos del flujo.
+fig = go.Figure(
+    go.Cone(
+        x=cone_x.ravel(),
+        y=cone_y.ravel(),
+        z=cone_z.ravel(),
+        u=(cone_u * cone_scale).ravel(),
+        v=(cone_v * cone_scale).ravel(),
+        w=(cone_w * cone_scale).ravel(),
+        sizemode="absolute",
+        sizeref=4,
+        anchor="tail",
+        colorscale="Viridis",
+        cmin=0,
+        cmax=saturation_mm_d,
+        colorbar=dict(
+            title=dict(
+                text="Flujo (mm/d, saturado)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        customdata=cone_magnitude.ravel(),
+        hovertemplate=(
+            "Este: %{x} m<br>"
+            "Norte: %{y} m<br>"
+            "Profundidad: %{z} m<br>"
+            "Flujo: %{customdata:.1f} mm/d"
+            "<extra></extra>"
+        ),
+    )
+)
+
+# Agregamos el dren y el borde del rajo sobre la superficie.
+fig.add_trace(
+    go.Scatter3d(
+        x=[0],
+        y=[0],
+        z=[-flow_params["drain_depth_m"]],
+        mode="markers",
+        name="Dren",
+        marker=dict(
+            size=7,
+            color=COLOR_RED,
+            symbol="diamond",
+        ),
+        hovertemplate="Dren<br>Profundidad: %{z} m<extra></extra>",
+    )
+)
+fig.add_trace(
+    go.Scatter3d(
+        x=crest_outline_x,
+        y=crest_outline_y,
+        z=np.zeros_like(crest_outline_x),
+        mode="lines",
+        name="Borde del rajo",
+        line=dict(
+            color="black",
+            width=4,
+        ),
+        hoverinfo="skip",
+    )
+)
+
+# Configuramos la escena en escala real.
+fig.update_layout(
+    title_text="Flujo subterráneo hacia el dren de un rajo",
+    height=620,
+    scene=dict(
+        xaxis_title_text="Este (m)",
+        yaxis_title_text="Norte (m)",
+        zaxis_title_text="Profundidad (m)",
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=0.4,
+                y=-2.0,
+                z=0.9,
+            ),
+        ),
+    ),
+    legend=dict(
+        orientation="h",
+        y=1.02,
+        x=0,
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la @fig-conos-flujo-plotly, los conos del oeste apuntan hacia el este, siguiendo el flujo regional, y se van inclinando hacia el dren a medida que se acercan a él. Alrededor del dren, los conos convergen desde todas las direcciones, incluso desde abajo, y alcanzan la saturación. En los conos más cercanos a la superficie se aprecia el efecto del dren imagen: Son casi horizontales, porque el agua no atraviesa la superficie. Al este del dren, los conos se debilitan y, más allá del borde del rajo, vuelven a apuntar hacia el este: Allí el flujo regional gana.
+
+La interacción permite algo que en una figura estática sería muy difícil: Girar la escena hasta mirarla desde arriba o de lado, y ver la convergencia en planta y en sección. Pero los conos tienen el mismo límite que las flechas 3D de la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>: Son un muestreo del campo en 315 puntos, y no dicen qué recorrido sigue el agua entre ellos. Para eso necesitamos integrar el campo. ◼︎
+
+### Streamtubes: El recorrido del agua
+
+La traza `go.Streamtube` recibe, como `go.Cone`, las coordenadas y las componentes del campo, pero con un requisito: Los puntos deben formar una **grilla regular completa**, porque <strong><font color='dodgerblue'>plotly.js</font></strong> necesita interpolar el vector en cualquier posición durante la integración. Sus atributos propios son:
+
+- **`starts`:** Los **puntos de partida** de los tubos, con sus coordenadas en `starts.x`, `starts.y` y `starts.z`. Si no los entregamos, los tubos parten del plano $x$-$z$ de menor $y$ de la grilla.
+- **`sizeref`:** El factor de escala del radio de los tubos. Su valor por defecto, 1, evita que dos tubos de máxima divergencia se toquen en puntos de partida vecinos.
+- **`maxdisplayed`:** El número máximo de segmentos que se dibujan en cada tubo, que limita su largo.
+
+Volvamos sobre el radio de los tubos, que depende de la divergencia del campo. La divergencia de $\mathbf{q}$, $\nabla \cdot \mathbf{q}$, mide cuánta agua sale de un volumen pequeño por unidad de volumen. En un flujo de agua subterránea permanente, sin fuentes ni sumideros, el agua que entra a un volumen es igual a la que sale, y la divergencia es cero en todas partes, salvo en el dren, donde el agua desaparece. Esperamos, entonces, tubos de radio casi constante y pequeño, que sólo se ensanchan donde las diferencias finitas sobre la grilla perciben la singularidad del dren.
+
+**Ejemplo 6.15 – El recorrido del agua hacia el dren:** Calculemos el flujo sobre una grilla de 25 $\times$ 19 $\times$ 10 puntos, separados por 50 m, cuyas cotas evitan pasar exactamente por el dren, donde el flujo no está definido, y ubiquemos 27 puntos de partida en el borde occidental, en una grilla de 9 posiciones en dirección norte y 3 profundidades:
+
+```{python}
+# Construimos la grilla regular del campo para los streamtubes.
+tube_x, tube_y, tube_z = np.meshgrid(
+    np.linspace(-600, 600, 25),
+    np.linspace(-450, 450, 19),
+    np.linspace(-475, -25, 10),
+    indexing="ij",
+)
+tube_u, tube_v, tube_w = darcy_flux(tube_x, tube_y, tube_z, **flow_params)
+
+# Ubicamos los puntos de partida en el borde occidental.
+start_y, start_z = np.meshgrid(
+    np.linspace(-400, 400, 9),
+    [-400, -225, -50],
+)
+start_x = np.full(start_y.size, -550.0)
+
+tube_x.size, start_x.size
+```
+
+Y construimos la figura, con el dren y el borde del rajo de la figura anterior:
+
+```{python}
+#| label: fig-streamtubes-flujo-plotly
+#| fig-cap: "Recorrido del agua subterránea desde el borde occidental hacia el dren (rojo), integrado sobre el mismo campo sintético de la figura anterior, con el borde del rajo sobre la superficie (negro). El color indica la magnitud del flujo, saturada en 10 mm/d. Los tubos de partida central y profunda convergen al dren; los de los extremos norte y sur se curvan hacia él sin alcanzarlo dentro del dominio. Su radio, casi constante, sólo crece junto al dren, donde la divergencia del campo deja de ser nula."
+# Creamos la figura con los streamtubes del flujo.
+fig = go.Figure(
+    go.Streamtube(
+        x=tube_x.ravel(),
+        y=tube_y.ravel(),
+        z=tube_z.ravel(),
+        u=tube_u.ravel(),
+        v=tube_v.ravel(),
+        w=tube_w.ravel(),
+        starts=dict(
+            x=start_x,
+            y=start_y.ravel(),
+            z=start_z.ravel(),
+        ),
+        sizeref=2,
+        maxdisplayed=3000,
+        colorscale="Viridis",
+        cmin=0,
+        cmax=saturation_mm_d,
+        colorbar=dict(
+            title=dict(
+                text="Flujo (mm/d, saturado)",
+                side="right",
+            ),
+            len=0.6,
+        ),
+        hovertemplate="Flujo: %{norm:.1f} mm/d<extra></extra>",
+    )
+)
+
+# Agregamos el dren y el borde del rajo sobre la superficie.
+fig.add_trace(
+    go.Scatter3d(
+        x=[0],
+        y=[0],
+        z=[-flow_params["drain_depth_m"]],
+        mode="markers",
+        name="Dren",
+        marker=dict(
+            size=7,
+            color=COLOR_RED,
+            symbol="diamond",
+        ),
+        hovertemplate="Dren<br>Profundidad: %{z} m<extra></extra>",
+    )
+)
+fig.add_trace(
+    go.Scatter3d(
+        x=crest_outline_x,
+        y=crest_outline_y,
+        z=np.zeros_like(crest_outline_x),
+        mode="lines",
+        name="Borde del rajo",
+        line=dict(
+            color="black",
+            width=4,
+        ),
+        hoverinfo="skip",
+    )
+)
+
+# Configuramos la escena en escala real, con los rangos de la grilla.
+fig.update_layout(
+    title_text="Recorrido del agua subterránea hacia el dren",
+    height=620,
+    scene=dict(
+        xaxis=dict(
+            title=dict(text="Este (m)"),
+            range=[-600, 600],
+        ),
+        yaxis=dict(
+            title=dict(text="Norte (m)"),
+            range=[-450, 450],
+        ),
+        zaxis=dict(
+            title=dict(text="Profundidad (m)"),
+            range=[-475, 0],
+        ),
+        aspectmode="data",
+        camera=dict(
+            eye=dict(
+                x=0.4,
+                y=-2.0,
+                z=0.9,
+            ),
+        ),
+    ),
+    legend=dict(
+        orientation="h",
+        y=1.02,
+        x=0,
+    ),
+)
+
+# Mostramos la figura.
+show_plotly_3d(fig)
+```
+
+En la etiqueta emergente usamos la variable `%{norm}`, que `go.Streamtube` calcula por sí misma en cada punto del tubo. Fijamos los rangos de los ejes porque, por defecto, la escena se ajusta a la extensión de los tubos, no a la de la grilla.
+
+La @fig-streamtubes-flujo-plotly responde lo que los conos no podían: De dónde viene el agua que llega al dren. Los tubos que parten cerca del centro y en profundidad convergen al dren, mientras que los que parten en los extremos norte y sur se curvan hacia él sin alcanzarlo dentro del dominio. El conjunto de puntos de partida cuyos tubos terminan en el dren es la **zona de captura** del bombeo, el concepto con el que se diseña un sistema de drenaje. El color muestra cómo el agua se acelera al acercarse al dren, y el radio de los tubos se comporta como anticipamos: Casi constante y delgado en su recorrido, y abultado junto al dren, donde las diferencias finitas sobre una grilla de 50 m perciben la singularidad.
+
+Igual que con los conos, la lectura tiene límites que vienen del modelo, no de la figura. El macizo es homogéneo, cuando en realidad las fallas y las zonas de mayor fracturamiento conducen el agua de forma preferente; la superficie es un plano impermeable, cuando en realidad el nivel freático es una superficie libre que desciende con el bombeo; y el dren es un punto, cuando en realidad es un conjunto de pozos o galerías. Una figura bien hecha de un modelo simplificado sigue siendo un modelo simplificado. ◼︎
+
+::: {.callout-note}
+## Conos, streamtubes y las flechas de <font color='darkmagenta'>Matplotlib</font>
+
+En la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> dijimos que no existe un equivalente tridimensional de `streamplot()`. `go.Streamtube` llena ese vacío, y `go.Cone` reemplaza con ventaja a `quiver()` en 3D: Los conos tienen volumen y sombra, de modo que su dirección se lee mejor que la de una flecha de líneas, y el búfer de profundidad resuelve cuáles están delante. Pero la recomendación de entonces sigue vigente: Si necesitamos leer el campo con precisión, conviene dibujarlo en algunos planos con `ff.create_quiver()` o `ff.create_streamline()`.
+:::
+
+## Una guía para elegir el gráfico
+
+Igual que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong>, reunamos el recorrido en un grafo de decisión. La @fig-guia-de-graficos-3d-plotly parte de la misma pregunta previa, que en 3D es la más importante de todas: ¿Los datos tienen realmente tres dimensiones espaciales, o al menos una función de dos variables que queremos ver como relieve? Si la respuesta es no, la guía nos devuelve a los gráficos 2D de las clases 2 a 5. Si es sí, cada rama corresponde a una de las familias que estudiamos, y cada hoja indica la traza de <strong><font color='darkmagenta'>Plotly</font></strong> que construye el gráfico y su mejor complemento en 2D:
+
+::: {.zoomable-diagram}
+```{mermaid}
+%%| label: fig-guia-de-graficos-3d-plotly
+%%| fig-cap: "Grafo de decisión para elegir un gráfico tridimensional de <strong><font color='darkmagenta'>Plotly</font></strong> según lo que queremos mostrar. En azul, los gráficos 3D, con la traza o función que los construye; en verde, su complemento bidimensional recomendado; en rojo, el regreso directo a los gráficos 2D."
+flowchart LR
+    Q(["¿Qué queremos<br/>mostrar?"]) --> D3{"¿Datos espaciales<br/>en 3D o una<br/>función z = f(x, y)?"}
+    D3 -- "No" --> TWO["Gráficos 2D<br/>(clases 2 a 5)"]
+    D3 -- "Sí" --> FAM{"¿Qué tipo<br/>de objeto?"}
+
+    FAM -- "Posiciones" --> ORD{"¿Los puntos<br/>tienen orden?"}
+    ORD -- "Sí" --> LINE["Líneas 3D<br/>go.Scatter3d<br/>mode='lines'"]
+    ORD -- "No" --> SCAT["Dispersión 3D<br/>go.Scatter3d"]
+    ORD -- "Con una<br/>cuarta variable" --> BUB["Burbujas 3D<br/>marker.size"]
+    LINE --> PLAN["Complemento 2D:<br/>planta y secciones"]
+    SCAT --> PLAN
+    BUB --> PLAN
+
+    FAM -- "Campo escalar<br/>sobre un plano" --> GRID{"¿Datos en una<br/>grilla regular?"}
+    GRID -- "Sí" --> SURF["Superficie<br/>go.Surface"]
+    GRID -- "No" --> TRI["Superficie triangulada<br/>ff.create_trisurf()"]
+    SURF --> CONT["Complemento 2D:<br/>go.Contour"]
+    TRI --> CONT
+
+    FAM -- "Forma de<br/>un objeto" --> TRIS{"¿Conocemos<br/>los triángulos?"}
+    TRIS -- "Sí" --> MESH["Malla<br/>go.Mesh3d<br/>i, j, k"]
+    TRIS -- "No" --> HULL["Envolvente<br/>go.Mesh3d<br/>alphahull"]
+    MESH --> MESHC["Complemento 2D:<br/>planta y tablas"]
+    HULL --> MESHC
+
+    FAM -- "Propiedad en<br/>un volumen" --> VQ{"¿Un umbral o<br/>la distribución?"}
+    VQ -- "Umbral" --> ISO["Isosuperficie<br/>go.Isosurface"]
+    VQ -- "Distribución" --> VOL["Volumen<br/>go.Volume"]
+    ISO --> BENCH["Complemento 2D:<br/>bancos con slices<br/>o go.Heatmap"]
+    VOL --> BENCH
+
+    FAM -- "Campo<br/>vectorial" --> VEC{"¿Dirección local<br/>o recorrido?"}
+    VEC -- "Dirección" --> CONE["Conos<br/>go.Cone"]
+    VEC -- "Recorrido" --> TUBE["Streamtubes<br/>go.Streamtube"]
+    CONE --> VEC2["Complemento 2D:<br/>ff.create_quiver()<br/>ff.create_streamline()"]
+    TUBE --> VEC2
+
+    classDef root fill:#111827,stroke:#9CA3AF,stroke-width:2px,color:#FFFFFF
+    classDef decision fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef chart3d fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef chart2d fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef away fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+
+    class Q root
+    class D3,FAM,ORD,GRID,TRIS,VQ,VEC decision
+    class LINE,SCAT,BUB,SURF,TRI,MESH,HULL,ISO,VOL,CONE,TUBE chart3d
+    class PLAN,CONT,MESHC,BENCH,VEC2 chart2d
+    class TWO away
+
+    linkStyle default stroke:#94A3B8,stroke-width:1.5px
+```
+:::
+
+Respecto del grafo de <strong><font color='darkmagenta'>Matplotlib</font></strong> hay tres cambios. Las barras 3D desaparecen como familia propia, porque en <strong><font color='darkmagenta'>Plotly</font></strong> se construyen como mallas, y aparece en su lugar la rama de la forma de un objeto, con las mallas explícitas y las envolventes. Los vóxeles se reemplazan por la distinción entre un umbral, que lleva a una isosuperficie, y una distribución, que lleva a un volumen. Y los campos vectoriales se dividen según la pregunta: La dirección local, en conos, o el recorrido, en streamtubes. Lo que no cambia es la columna verde: Cada gráfico 3D tiene un complemento 2D que responde con precisión lo que la escena sólo muestra.
+
+Sigamos, por ejemplo, la rama del modelo de bloques. Si queremos ubicar los cuerpos de alta ley en el yacimiento, llegamos a una isosuperficie, con un umbral que debemos declarar. Si queremos saber qué parte de un banco supera la ley de corte, el grafo nos lleva al corte por banco. Y si la pregunta es cuántas toneladas superan la ley de corte, el grafo ya no basta: La respuesta no es una figura de la forma del yacimiento, sino una curva de tonelaje y ley.
+
+## Comentarios finales
+
+Comenzamos con una escena de <strong><font color='darkmagenta'>Plotly</font></strong> y sus componentes: Los tres ejes, la relación de aspecto, que fijamos casi siempre en escala real o con una exageración vertical declarada, y la cámara, que en lugar de dos ángulos se describe con una posición, un centro y una dirección vertical. Con `make_subplots()` y celdas de tipo `"scene"` comparamos proyecciones y puntos de vista, y con `go.Scatter3d` dibujamos sondajes, la nube de eventos sísmicos, las fuentes sísmicas como burbujas y la trayectoria de un camión. Con `go.Surface`, `ff.create_trisurf()` y `go.Mesh3d` construimos la topografía de un rajo, la envolvente de las columnas extraídas, las columnas como prismas y las envolventes del núcleo sísmico; con `go.Isosurface` y `go.Volume` recorrimos un modelo de bloques; y con `go.Cone` y `go.Streamtube`, el flujo subterráneo hacia el dren de un rajo.
+
+En el caso del *panel caving*, la interacción nos permitió hacer en segundos lo que en la clase de <strong><font color='darkmagenta'>Matplotlib</font></strong> requirió escoger cuidadosamente cada vista: Girar la nube de eventos hasta ver que forma una capa sobre el nivel de producción, ubicar su núcleo en el borde suroeste de la malla y comprobar, desde cualquier dirección, que la capa pasa por encima de las columnas bajas y frente a las altas. Pero las respuestas numéricas vinieron, otra vez, del plano: La franja de cotas con su máximo entre 570 m y 580 m, unos 75 m sobre el nivel de producción, la leímos en un histograma, no en la escena. Y las limitaciones de fondo siguen siendo las mismas: Las alturas de columna dependen de la densidad y de la cota del nivel que supusimos, y sin las fechas de los eventos no podemos relacionar la sismicidad con el avance de la extracción.
+
+Las figuras con volumen nos dejaron una lección distinta. Antes de dibujar el modelo de bloques tuvimos que decidir qué valor darles a los bloques que no existen y a qué tamaño agregar la grilla, y ambas decisiones cambian lo que la figura muestra: El fondo de cero cierra las envolventes en el borde del inventario y la agregación suaviza las leyes altas. Lo mismo ocurrió con el parámetro de la forma alfa, la escala de opacidad del volumen y la saturación de los conos. En una figura 3D, más que en ninguna otra, conviene declarar esas decisiones en el texto o en el caption.
+
+También aprendimos algo sobre el medio. Cada escena abre un contexto <strong><font color='dodgerblue'>WebGL</font></strong>, y una página con muchas escenas supera el límite del navegador; por eso escribimos `show_plotly_3d()`, que dibuja cada figura sólo mientras está a la vista. Y una figura interactiva que terminará en un informe impreso necesita que nosotros escojamos su cámara, porque quien la lea no podrá girarla.
+
+En la próxima clase saldremos de las coordenadas locales de la mina para trabajar con coordenadas geográficas: Estudiaremos cómo <strong><font color='darkmagenta'>Plotly</font></strong> dibuja mapas, con mosaicos de calles y relieve que descarga el navegador y con mapas coropléticos que colorean regiones según una variable. Muchas de las ideas de esta clase, como la elección de la escala de color, la superposición de capas y la tensión entre explorar y medir, volverán a aparecer sobre el mapa.

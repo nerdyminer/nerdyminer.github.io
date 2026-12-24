@@ -1,0 +1,2474 @@
+---
+title: "Diagramas y grafos con <strong><font color='dodgerblue'>Mermaid</font></strong>"
+subtitle: "Diagramas descritos como texto: Flujos, configuración, convenciones del blog, quince tipos de diagrama y diagramas generados desde Python"
+section_href: "/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 1
+resources:
+  - datasets/ciclos_de_acarreo.csv
+  - datasets/mineralogy_log.csv
+  - datasets/mrds_chile.sqlite
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que al dibujar el circuito de molienda de una planta concentradora se nos olvidó incluir el chancador de pebbles. ¿Dónde lo conectaríamos? ¿Qué tendríamos que modificar en el diagrama para representar la recirculación del sobretamaño del harnero? En esta entrada utilizaremos <strong><font color='dodgerblue'>Mermaid</font></strong> para describir los equipos y sus conexiones mediante texto. Luego aprovecharemos que podemos generar ese mismo texto desde Python para dibujar, entre otros ejemplos, las relaciones entre las tablas de una base de datos y los flujos de mineral de una faena.
+:::
+
+::: {.class-keywords}
+[Mermaid]{.class-keyword}
+[Diagramas como código]{.class-keyword}
+[Diagramas de flujo]{.class-keyword}
+[Subgrafos]{.class-keyword}
+[`classDef`]{.class-keyword}
+[Frontmatter]{.class-keyword}
+[Dagre]{.class-keyword}
+[Disposición por capas]{.class-keyword}
+[Secuencia]{.class-keyword}
+[Estados]{.class-keyword}
+[Entidad–relación]{.class-keyword}
+[Gantt]{.class-keyword}
+[Sankey]{.class-keyword}
+[Diagramas generados]{.class-keyword}
+[mermaid-cli]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase anterior](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/controles-animaciones-e-introduccion-a-dash/) cerramos el módulo de visualización interactiva con una distinción entre las figuras cuyos estados viajan con la página y las aplicaciones que calculan cada respuesta en un servidor. Para explicar esa distinción no usamos un gráfico de datos, sino un **diagrama**: Unas cajas para el navegador y el servidor y unas flechas para la petición y la respuesta. A lo largo de todo el bloque de visualización hemos dibujado decenas de figuras así. El circuito de molienda que describe el historizador, las fases de un ciclo de acarreo, la guía para elegir un gráfico y la arquitectura de una aplicación de <strong><font color='darkmagenta'>Dash</font></strong> son diagramas escritos con <strong><font color='dodgerblue'>Mermaid</font></strong>, y hasta ahora los usamos sin detenernos a explicar cómo se construyen.
+
+Conviene distinguir un diagrama de un gráfico de datos. Un gráfico codifica **mediciones**: La altura de una barra es un tonelaje y la posición de un punto, una potencia. Un diagrama codifica **relaciones**: Qué equipo alimenta a cuál, qué mensaje sigue a otro, qué tabla referencia a cuál. En un diagrama, la distancia entre dos cajas normalmente no significa nada; lo que importa es si están conectadas, cómo y en qué orden. Larkin y Simon (1987) explicaron por qué esta representación ayuda a pensar: Un diagrama agrupa en un mismo lugar la información que se usa en conjunto, de modo que, al mirar el chancador de pebbles, vemos de inmediato de dónde recibe el material y adónde lo devuelve, sin tener que buscar esas dos frases en párrafos distintos de un texto.
+
+Un diagrama se puede dibujar a mano en una presentación o en un editor gráfico. <strong><font color='dodgerblue'>Mermaid</font></strong> propone otra forma de trabajo: Describimos en texto qué elementos hay y cómo se conectan, y un programa decide dónde dibujar cada uno. Esa decisión tiene ventajas y costos. Ganamos un diagrama que se edita como texto, que se versiona junto al código y que mantiene un estilo uniforme; cedemos el control fino de la posición. Buena parte de esta clase consiste en aprender a recuperar ese control cuando lo necesitamos y a reconocer cuándo conviene otra herramienta.
+
+Recorreremos la clase en seis partes:
+
+1. **Qué es <strong><font color='dodgerblue'>Mermaid</font></strong>:** El texto como fuente del diagrama, la integración con <strong><font color='dodgerblue'>Quarto</font></strong> y las alternativas, entre ellas dibujar el mismo grafo con <strong><font color='darkmagenta'>NetworkX</font></strong> y <strong><font color='darkmagenta'>Matplotlib</font></strong>.
+2. **Diagramas de flujo en profundidad:** Direcciones, formas de nodo, aristas, subgrafos, texto y estilos.
+3. **Configuración y disposición:** El bloque de configuración de cada diagrama, los temas y el algoritmo por capas que ubica los nodos, que explica por qué el orden en que escribimos las líneas cambia el dibujo.
+4. **Las convenciones de diagramas del blog:** Cuatro decisiones de diseño que seguimos en todos nuestros diagramas, cada una con el problema que resuelve.
+5. **Los demás tipos de diagrama:** Secuencia, estados, clases, entidad–relación, arquitectura, bloques, `gitGraph`, paquetes, Gantt, línea de tiempo, mapa mental, kanban y cuadrante, cada uno con un caso minero o de análisis de datos.
+6. **Diagramas generados desde Python:** El esquema de una base de datos leído desde la propia base, un circuito escrito a partir de una tabla de aristas y los diagramas con datos (torta, `xychart`, Sankey, treemap y radar). Cerraremos con la exportación de los diagramas y con los límites de la herramienta.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+Esta clase sigue, con un orden y ejemplos propios, la [documentación oficial de <strong><font color='dodgerblue'>Mermaid</font></strong>](https://mermaid.js.org/intro/), en particular sus páginas de sintaxis de [diagramas de flujo](https://mermaid.js.org/syntax/flowchart.html), [configuración](https://mermaid.js.org/config/configuration.html), [temas](https://mermaid.js.org/config/theming.html) y de cada tipo de diagrama, y la guía de [diagramas de <strong><font color='dodgerblue'>Quarto</font></strong>](https://quarto.org/docs/authoring/diagrams.html). Todo lo que mostramos fue verificado con <strong><font color='dodgerblue'>Mermaid</font></strong> 11.12.0, la versión que incluye <strong><font color='dodgerblue'>Quarto</font></strong> 1.11. La discusión sobre el valor de un diagrama se apoya en Larkin y Simon (1987). El algoritmo de disposición por capas proviene de Sugiyama, Tagawa y Toda (1981), y la asignación de capas mediante el método símplex de redes, de Gansner et al. (1993). Los datos de depósitos minerales provienen del *Mineral Resources Data System* (U.S. Geological Survey, 2005). Todas las referencias están disponibles en la [bibliografía](/bibliografia/) del blog.
+:::
+
+## Preparación del entorno
+
+La mayor parte de esta clase no necesita Python: Un diagrama de <strong><font color='dodgerblue'>Mermaid</font></strong> es un bloque de texto que el navegador convierte en una figura. Usaremos Python en dos momentos. Primero, para dibujar un mismo circuito con <strong><font color='darkmagenta'>NetworkX</font></strong>, una librería para construir y analizar grafos, y comparar ese camino con el de <strong><font color='dodgerblue'>Mermaid</font></strong>. Después, para escribir diagramas a partir de nuestros datos. Además de <strong><font color='darkmagenta'>Pandas</font></strong>, <strong><font color='darkmagenta'>Matplotlib</font></strong> y <strong><font color='darkmagenta'>NetworkX</font></strong>, importamos el módulo `sqlite3` de la librería estándar, con el que leeremos una base de datos, `textwrap`, que usaremos para quitar la sangría de los bloques de texto que escribamos dentro de una función, y las funciones `display()` y `Markdown()` de <strong><font color='darkmagenta'>IPython</font></strong>, que nos permitirán insertar en la página un diagrama escrito por Python:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import sqlite3
+import textwrap
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import networkx as nx
+from IPython.display import Markdown, display
+```
+
+Fijamos además la configuración visual de las figuras de <strong><font color='darkmagenta'>Matplotlib</font></strong>, igual que en las clases anteriores:
+
+```{python}
+# Setting de nuestras figuras.
+plt.rcParams["figure.dpi"] = 90
+plt.style.use("bmh")
+# Fijamos la jerarquía de tamaños de los textos, en puntos.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+### Los datos que usaremos
+
+Usaremos tres archivos del blog, conocidos de clases anteriores, sólo en la última parte de la clase. Los presentamos aquí, junto con el diagrama de la situación física que describe cada uno.
+
+El primero es el archivo <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, con 1313 ciclos de acarreo de ocho camiones, de `T01` a `T08`, durante tres días de septiembre. Recordemos que un **ciclo de acarreo** es el recorrido completo de un camión entre dos cargas consecutivas, y que el sistema de gestión de flota (FMS, del inglés *fleet management system*) registra el instante en que comienza cada una de sus fases, como muestra la @fig-ciclo-de-acarreo-mermaid. Los datos son sintéticos y emulan los registros de un FMS:
+
+```{mermaid}
+%%| label: fig-ciclo-de-acarreo-mermaid
+%%| fig-cap: "Fases de un ciclo de acarreo y los instantes con que el FMS las delimita en <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>. El ciclo comienza con el viaje vacío hacia la pala, sigue con la espera, el carguío y el viaje cargado, y termina con la descarga en el chancador primario (mineral, en ocre) o en el botadero (estéril, en verde azulado). Los instantes se representan en gris y los límites del ciclo, en azul."
+%%| echo: true
+flowchart TB
+    A(["Inicio del ciclo<br/>t_empty_start"]) -->|"Viaje vacío"| B["Llegada a la pala<br/>t_load_start"]
+    B -->|"Espera y<br/>carguío"| C["Camión cargado<br/>t_full_start"]
+    C -->|"Viaje cargado"| D{"Llegada al<br/>destino<br/>t_dump_start"}
+    D -->|"Mineral"| E[("Chancador<br/>primario")]
+    D -->|"Estéril"| F[("Botadero<br/>sur")]
+    E -->|"Descarga"| G(["Fin del ciclo<br/>t_cycle_end"])
+    F -->|"Descarga"| G
+    classDef event fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef boundary fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class A,G boundary
+    class B,C,D event
+    class E ore
+    class F waste
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+</div>
+
+Además de los instantes, cada ciclo informa el camión (`machine`), el destino (`sink`), la cota del punto de carguío en metros (`source_z`) y la carga útil en toneladas (`payload_t`). Leemos el archivo:
+
+```{python}
+# Leemos los ciclos de acarreo, con sus instantes como fechas.
+haul = pd.read_csv(
+    "datasets/ciclos_de_acarreo.csv",
+    parse_dates=[
+        "t_empty_start",
+        "t_load_start",
+        "t_full_start",
+        "t_dump_start",
+        "t_cycle_end",
+    ],
+)
+
+haul[["machine", "sink", "source_z", "payload_t"]].head()
+```
+
+El segundo es el archivo <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, con 14537 registros del mineral enviado desde cuatro minas a chancado primario entre 2017 y 2021. Cada registro informa su fecha, la mina, la fase o el acopio de origen (`pushback`), su tonelaje en miles de toneladas (`kth`), su ley de cobre en porcentaje (`grade_cut`), el índice de trabajo de Bond (`met_wi`, en kWh/t), el índice de potencia SAG (`met_spi`, en minutos) y el contenido de algunos minerales de arcilla, en porcentaje. La @fig-origen-mineral-mermaid resume de dónde proviene ese mineral:
+
+```{mermaid}
+%%| label: fig-origen-mineral-mermaid
+%%| fig-cap: "Origen del mineral que registra <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>. Cada mina envía mineral a chancado primario desde sus fases de explotación o, en el caso de la Mina A, también desde acopios que se remanejan. Cada registro identifica la mina, la fase o el acopio, la pala y la tronadura. El mineral se representa en ocre, los equipos en gris y el chancador, destino común de todos los registros, en rojo."
+%%| echo: true
+flowchart TB
+    subgraph MA["Mina A"]
+        direction TB
+        FA[("Fases<br/>A-001 a A-009")]
+        SA[("Acopios<br/>A-001 a A-025")]
+    end
+    MB[("Mina B")]
+    MD[("Mina D")]
+    MA --> PA["Palas y<br/>camiones"]
+    MB --> PA
+    MD --> PA
+    PA -->|"kth, grade_cut,<br/>met_wi, met_spi"| CH("Chancador<br/>primario")
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef equipment fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef crusher fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class FA,SA,MB,MD ore
+    class PA equipment
+    class CH crusher
+    style MA fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+</div>
+
+Igual que en las clases anteriores, descartamos la Mina C, que sólo tiene tres registros sin tonelaje. Las columnas de arcillas contienen algunos textos que no son números, de modo que las convertimos con `pd.to_numeric()` y `errors="coerce"`, que reemplaza esos textos por `NaN`:
+
+```{python}
+# Leemos el registro de mineral enviado a chancado, con las columnas que usaremos.
+mineralogy = (
+    pd.read_csv(
+        "datasets/mineralogy_log.csv",
+        usecols=[
+            "fecha",
+            "mine",
+            "pushback",
+            "kth",
+            "grade_cut",
+            "met_wi",
+            "met_spi",
+            "clay_cao",
+            "clay_mus",
+        ],
+        parse_dates=["fecha"],
+    )
+    .query("mine != 'Mina C'")
+    .rename(columns={"fecha": "date", "kth": "tonnage_kt"})
+    .assign(
+        clay_cao=lambda df: pd.to_numeric(df["clay_cao"], errors="coerce"),
+        clay_mus=lambda df: pd.to_numeric(df["clay_mus"], errors="coerce"),
+    )
+)
+
+mineralogy.groupby("mine")["tonnage_kt"].sum().round(0)
+```
+
+El tercero es <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong>, la base de datos de depósitos minerales de Chile que construimos en las clases de <strong><font color='darkmagenta'>Pandas</font></strong> a partir del *Mineral Resources Data System* del Servicio Geológico de los Estados Unidos (U.S. Geological Survey, 2005). No describe un equipo ni un circuito, sino tablas y sus relaciones, de modo que su “situación física” es su propio esquema. Por eso no lo dibujamos aquí: Lo leeremos desde la base misma y lo convertiremos en un diagrama entidad–relación en la @fig-esquema-mrds-generado, uno de los ejemplos centrales de la última parte de la clase.
+
+<div class="dataset-download">
+  <a class="dataset-download-btn" href="datasets/mrds_chile.sqlite" download="mrds_chile.sqlite">Descargar mrds_chile.sqlite</a>
+</div>
+
+## Qué es <font color='dodgerblue'>Mermaid</font>
+
+<strong><font color='dodgerblue'>Mermaid</font></strong> es una librería de <strong><font color='firebrick'>JavaScript</font></strong>, creada por Knut Sveidqvist en 2014, que convierte una descripción en texto en un diagrama. El texto sigue una sintaxis inspirada en Markdown: La primera línea declara el tipo de diagrama, y las siguientes, sus elementos y relaciones. Al cargar la página, el navegador ejecuta la librería, que lee el texto y dibuja una imagen vectorial en formato SVG (del inglés *scalable vector graphics*), es decir, una imagen descrita mediante figuras geométricas que se puede ampliar sin perder nitidez.
+
+### Diagramas descritos como texto
+
+¿Qué ocurre entre el texto y la imagen? La @fig-proceso-mermaid resume las cuatro etapas. Primero, un **analizador sintáctico** (en inglés, *parser*) lee el texto y lo traduce en una estructura de datos con los nodos, las aristas y sus atributos; si el texto no respeta la sintaxis, el proceso se detiene aquí con un error. Luego, un **algoritmo de disposición** decide la posición de cada nodo y la trayectoria de cada arista; en los diagramas de flujo, ese algoritmo es <strong><font color='dodgerblue'>dagre</font></strong>, que estudiaremos más adelante. Finalmente, la librería **dibuja** los elementos en un SVG y le aplica los estilos:
+
+```{mermaid}
+%%| label: fig-proceso-mermaid
+%%| fig-cap: "Etapas con que <strong><font color='dodgerblue'>Mermaid</font></strong> convierte un texto en un diagrama. El texto (en azul) pasa por el analizador sintáctico, el algoritmo de disposición y el dibujo (en gris) hasta convertirse en un SVG (en verde azulado). Todas las etapas ocurren en el navegador de quien lee, cada vez que se carga la página."
+%%| echo: true
+flowchart TB
+    T[("Texto del<br/>diagrama")] --> P["Analizador<br/>sintáctico"]
+    P -->|"Nodos, aristas<br/>y atributos"| L["Disposición<br/>(dagre)"]
+    L -->|"Posiciones y<br/>trayectorias"| D["Dibujo y<br/>estilos"]
+    D --> S(["Imagen SVG<br/>en la página"])
+    P -.->|"Sintaxis<br/>inválida"| E["Mensaje<br/>de error"]
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    class T data
+    class P,L,D,E step
+    class S result
+```
+
+Que la fuente del diagrama sea texto tiene consecuencias prácticas que justifican la herramienta:
+
+- **Se versiona como código:** El texto vive en el mismo archivo que la prosa, de modo que <strong><font color="dodgerblue">Git</font></strong> registra cada cambio del diagrama junto con el cambio del texto que lo explica.
+- **Se revisa como código:** Una diferencia entre dos versiones de un diagrama es una diferencia entre dos textos, legible en una revisión, en lugar de dos imágenes que hay que comparar a ojo.
+- **Se edita sin redibujar:** Agregar un equipo es agregar una línea; el algoritmo de disposición reubica todo lo demás.
+- **Tiene un estilo uniforme:** Como los colores y las formas se declaran en el texto, todos los diagramas de un documento pueden compartir la misma paleta sin depender del pulso de quien los dibuja.
+
+**Ejemplo 1.1 – Un primer circuito de molienda:** Describamos un circuito de molienda SAG simplificado: Un acopio de mineral grueso alimenta al molino SAG, cuya descarga pasa por un harnero; el bajo tamaño del harnero sigue hacia la molienda secundaria. Para que el texto del diagrama aparezca en la página junto a la figura, agregamos al bloque la opción `%%| echo: true`, que explicaremos en la sección siguiente:
+
+```{mermaid}
+%%| label: fig-primer-circuito
+%%| fig-cap: "Un circuito de molienda SAG descrito con tres líneas de <strong><font color='dodgerblue'>Mermaid</font></strong>. Sin estilos, el diagrama toma los colores que el tema del blog asigna a los nodos."
+%%| echo: true
+flowchart LR
+    acopio[Acopio de gruesos] --> sag[Molino SAG]
+    sag --> harnero[Harnero]
+    harnero -->|Bajo tamaño| bolas[Molienda secundaria]
+```
+
+La primera línea, `flowchart LR`, declara un **diagrama de flujo** (en inglés, *flowchart*) que avanza de izquierda a derecha (`LR`, del inglés *left to right*). Cada línea siguiente declara una **arista**, es decir, una conexión entre dos **nodos**. Un nodo tiene un **identificador**, como `acopio`, que usamos para referirnos a él en el texto, y un **rótulo**, como “Acopio de gruesos”, que es lo que se dibuja; los corchetes indican que la forma del nodo es un rectángulo. La flecha `-->` conecta dos nodos, y el texto entre barras verticales, `|Bajo tamaño|`, rotula la arista. Notemos que en ningún momento indicamos dónde dibujar cada caja.
+
+Supongamos ahora que el harnero separa también un sobretamaño, los **pebbles**, que se chancan y vuelven al molino. Para incorporarlos al diagrama basta con agregar dos líneas. En un repositorio, la revisión de ese cambio se vería como la siguiente diferencia, en que el signo `+` marca las líneas nuevas:
+
+```diff
+ flowchart LR
+     acopio[Acopio de gruesos] --> sag[Molino SAG]
+     sag --> harnero[Harnero]
+     harnero -->|Bajo tamaño| bolas[Molienda secundaria]
++    harnero -->|Sobretamaño| pebbles[Chancador de pebbles]
++    pebbles --> sag
+```
+
+Leamos las dos líneas precedidas por el signo `+`. La primera indica adónde va el sobretamaño del harnero y la segunda, adónde descargamos el producto del chancador. Incorporemos ambas conexiones al circuito original y comparemos la @fig-primer-circuito-pebbles con la @fig-primer-circuito.
+
+```{mermaid}
+%%| label: fig-primer-circuito-pebbles
+%%| fig-cap: "El circuito de la @fig-primer-circuito después de agregar las dos líneas del chancador de pebbles. El algoritmo de disposición dibuja la recirculación hacia el molino sin que indiquemos ninguna posición."
+%%| echo: true
+flowchart LR
+    acopio[Acopio de gruesos] --> sag[Molino SAG]
+    sag --> harnero[Harnero]
+    harnero -->|Bajo tamaño| bolas[Molienda secundaria]
+    harnero -->|Sobretamaño| pebbles[Chancador de pebbles]
+    pebbles --> sag
+```
+
+Esta figura todavía no sigue las convenciones visuales del blog: Usa los colores por defecto del tema y no corta los rótulos largos. Las iremos incorporando a lo largo de la clase, y en la sección de convenciones veremos el porqué de cada una. ◼︎
+
+### <font color='dodgerblue'>Mermaid</font> en <font color='dodgerblue'>Quarto</font>
+
+<strong><font color='dodgerblue'>Quarto</font></strong>, la herramienta con que se construye este blog, reconoce los bloques de código marcados como `{mermaid}`, de la misma forma en que reconoce los bloques `{python}`. Al generar el HTML, <strong><font color='dodgerblue'>Quarto</font></strong> no dibuja el diagrama: Copia el texto en la página dentro de un elemento `<pre class="mermaid-js">`, incluye la librería de <strong><font color='dodgerblue'>Mermaid</font></strong> que trae consigo y agrega un pequeño programa que, cuando el navegador termina de cargar la página, recorre esos elementos y reemplaza cada texto por su SVG. Por eso los diagramas aparecen un instante después que el resto de la página, y por eso un error de sintaxis no detiene la generación del sitio, sino que se manifiesta en el navegador.
+
+Las opciones de un bloque `{mermaid}` se escriben al comienzo, en líneas que empiezan con `%%|`, el equivalente de las líneas `#|` de un bloque de Python. Para <strong><font color='dodgerblue'>Mermaid</font></strong>, `%%` inicia un comentario, de modo que esas líneas no interfieren con la sintaxis del diagrama. Las opciones más útiles son:
+
+- **`label`:** El identificador de la figura, que debe comenzar con `fig-` para que <strong><font color='dodgerblue'>Quarto</font></strong> la numere y podamos referirla en el texto con `@fig-...`, igual que una figura de <strong><font color='darkmagenta'>Matplotlib</font></strong>.
+- **`fig-cap`:** El caption de la figura. Puede contener formato Markdown y, como en el blog, etiquetas HTML para los colores de las tecnologías.
+- **`fig-alt`:** Un texto alternativo para lectores de pantalla, que describe lo que muestra el diagrama a quien no puede verlo.
+- **`echo`.** Al especificar `%%| echo: true`, <strong><font color='dodgerblue'>Quarto</font></strong> muestra el código fuente inmediatamente antes del diagrama. Utilizaremos esta opción a lo largo de la clase. Si desean reproducir una figura en el editor de <strong><font color='dodgerblue'>Mermaid</font></strong>, copien el código que la precede, incluyendo el bloque de configuración entre líneas `---` cuando lo haya.
+- **`file`:** Lee el texto del diagrama desde un archivo externo, por ejemplo `%%| file: diagramas/circuito.mmd`, en lugar de escribirlo dentro del bloque. Es útil cuando un mismo diagrama aparece en varios documentos.
+- **`fig-width` y `fig-height`:** Fijan el tamaño de la figura. Sin ellas, <strong><font color='dodgerblue'>Quarto</font></strong> deja que el diagrama ocupe el ancho que necesita, hasta el ancho de la columna.
+
+¿Qué tendríamos que escribir en un archivo QMD para reproducir la @fig-primer-circuito? Incluyamos esta vez las instrucciones de <strong><font color='dodgerblue'>Quarto</font></strong> que enmarcan el código del diagrama.
+
+````markdown
+```{mermaid}
+%%| label: fig-primer-circuito
+%%| fig-cap: "Un circuito de molienda SAG descrito con tres líneas de Mermaid."
+%%| echo: true
+flowchart LR
+    acopio[Acopio de gruesos] --> sag[Molino SAG]
+    sag --> harnero[Harnero]
+    harnero -->|Bajo tamaño| bolas[Molienda secundaria]
+```
+````
+
+En los formatos que no son HTML, como PDF o Word, no hay un navegador que ejecute <strong><font color='dodgerblue'>Mermaid</font></strong>. En esos casos, <strong><font color='dodgerblue'>Quarto</font></strong> abre una instancia invisible de <strong><font color='dodgerblue'>Chrome</font></strong> durante la generación del documento, dibuja allí el diagrama y lo inserta como imagen PNG o SVG. La opción `mermaid-format` del formato decide cuál de los dos.
+
+::: {.callout-warning}
+## Lo que <font color='dodgerblue'>Quarto</font> no hace con los diagramas
+
+Hay dos detalles de la integración que conviene conocer antes de que nos sorprendan. El primero tiene que ver con los colores. Si el encabezado del documento no fija un tema de <strong><font color='dodgerblue'>Mermaid</font></strong>, <strong><font color='dodgerblue'>Quarto</font></strong> le entrega a la librería una hoja de estilo propia que pinta los nodos, las aristas y los textos con variables de color del tema del sitio. Así, los diagramas sin estilo cambian de color al alternar entre el modo claro y el oscuro del blog, pero esa hoja de estilo también prevalece sobre los temas que intentemos fijar dentro de un diagrama, como veremos en el ejemplo (1.7). El segundo tiene que ver con la interacción. <strong><font color='dodgerblue'>Quarto</font></strong> inicializa <strong><font color='dodgerblue'>Mermaid</font></strong> con su nivel de seguridad por defecto, llamado `strict`, que desactiva las instrucciones `click` con que un nodo podría convertirse en un enlace o ejecutar una función. En nuestras pruebas, un nodo con `click` se dibuja, pero no responde al clic.
+:::
+
+### Alternativas y cuándo preferirlas
+
+<strong><font color='dodgerblue'>Mermaid</font></strong> no es la única forma de dibujar un diagrama, ni siempre la mejor. La @tbl-alternativas-mermaid compara las alternativas que encontraremos con más frecuencia:
+
+| Herramienta | Cómo se describe el diagrama | Quién decide la posición | Conviene cuando |
+|---|---|---|---|
+| Dibujo a mano (<strong><font color='dodgerblue'>PowerPoint</font></strong>, <strong><font color='dodgerblue'>draw.io</font></strong>) | Arrastrando figuras con el cursor | Nosotros, figura por figura | El diagrama se usa una vez, o la posición tiene significado, como en un plano |
+| <strong><font color='dodgerblue'>Mermaid</font></strong> | Texto con una sintaxis propia de cada tipo | El algoritmo, con pistas nuestras | El diagrama vive junto al código o la prosa y cambia con ellos |
+| <strong><font color='dodgerblue'>Graphviz</font></strong> | Texto en el lenguaje DOT | El algoritmo, con más opciones de control | El grafo es grande o necesita un control fino de la disposición |
+| <strong><font color='darkmagenta'>NetworkX</font></strong> con <strong><font color='darkmagenta'>Matplotlib</font></strong> o <strong><font color='darkmagenta'>Plotly</font></strong> | Código de Python que construye el grafo | Nosotros, o un algoritmo que elegimos | El grafo proviene de datos y nos interesa analizarlo, no sólo dibujarlo |
+
+: Alternativas para dibujar un diagrama y criterios para preferir cada una. {#tbl-alternativas-mermaid}
+
+<strong><font color='dodgerblue'>Graphviz</font></strong> es el antecesor directo de <strong><font color='dodgerblue'>Mermaid</font></strong>: Un programa de los laboratorios AT&T, de comienzos de la década de 1990, que dibuja grafos descritos en un lenguaje de texto llamado DOT. Su algoritmo para grafos dirigidos, descrito por Gansner et al. (1993), es la base del que usa <strong><font color='dodgerblue'>Mermaid</font></strong>. <strong><font color='dodgerblue'>Quarto</font></strong> también acepta bloques `{dot}`, de modo que en un documento podemos usar uno u otro. La diferencia práctica es que <strong><font color='dodgerblue'>Graphviz</font></strong> ofrece muchos más controles de la disposición y maneja mejor los grafos grandes, mientras que <strong><font color='dodgerblue'>Mermaid</font></strong> tiene una sintaxis más simple, muchos más tipos de diagrama y se dibuja directamente en el navegador.
+
+La última fila de la tabla merece un ejemplo, porque es la alternativa que ya tenemos a mano: En la [clase de gráficos de correlación con <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-correlacion-con-plotly/) dibujamos redes con <strong><font color='darkmagenta'>NetworkX</font></strong>. Dibujemos con esa librería el mismo circuito de molienda y veamos qué decisiones nos toca tomar.
+
+**Ejemplo 1.2 – El circuito de molienda con <font color='darkmagenta'>NetworkX</font>:** Describamos un circuito de molienda SAG completo, con su chancador de pebbles y una etapa de molienda secundaria en circuito cerrado con una batería de hidrociclones. Un **hidrociclón** es un clasificador que separa la pulpa según el tamaño de las partículas: Las gruesas salen por abajo (la descarga, en inglés *underflow*) y vuelven al molino de bolas; las finas salen por arriba (el rebose, en inglés *overflow*) y siguen hacia flotación. Guardamos cada corriente del circuito como una fila de un DataFrame, con su origen, su destino y su nombre, y agregamos la etapa de cada equipo:
+
+```{python}
+# Describimos cada corriente del circuito como una arista con origen, destino y nombre.
+flowsheet_edges = pd.DataFrame(
+    [
+        ("Acopio de gruesos", "Molino SAG", "Alimentación fresca"),
+        ("Molino SAG", "Harnero", "Descarga"),
+        ("Harnero", "Chancador de pebbles", "Sobretamaño"),
+        ("Chancador de pebbles", "Molino SAG", "Pebbles chancados"),
+        ("Harnero", "Cajón de bombeo", "Bajo tamaño"),
+        ("Cajón de bombeo", "Hidrociclones", "Pulpa"),
+        ("Hidrociclones", "Molino de bolas", "Descarga gruesa"),
+        ("Molino de bolas", "Cajón de bombeo", "Descarga del molino"),
+        ("Hidrociclones", "Flotación", "Rebose"),
+    ],
+    columns=["source", "target", "stream"],
+)
+
+# Asignamos a cada equipo la etapa del circuito en que se encuentra.
+flowsheet_stage = {
+    "Acopio de gruesos": 0,
+    "Molino SAG": 1,
+    "Chancador de pebbles": 1,
+    "Harnero": 2,
+    "Cajón de bombeo": 3,
+    "Molino de bolas": 3,
+    "Hidrociclones": 4,
+    "Flotación": 5,
+}
+
+flowsheet_edges
+```
+
+<strong><font color='darkmagenta'>NetworkX</font></strong> representa un grafo dirigido mediante la clase `nx.DiGraph`. La función `nx.from_pandas_edgelist()` lo construye a partir de un DataFrame de aristas, y guarda las columnas que indiquemos como atributos de cada arista. Para dibujarlo necesitamos, además, una posición para cada nodo. Calculamos dos: La de `nx.spring_layout()`, que simula los nodos como partículas que se repelen y las aristas como resortes que las atraen, y la de `nx.multipartite_layout()`, que ubica los nodos en columnas según un atributo, en nuestro caso la etapa:
+
+```{python}
+# Construimos el grafo dirigido a partir de la tabla de aristas.
+flowsheet_graph = nx.from_pandas_edgelist(
+    flowsheet_edges,
+    source="source",
+    target="target",
+    edge_attr="stream",
+    create_using=nx.DiGraph,
+)
+
+# Guardamos la etapa de cada equipo como atributo de su nodo.
+nx.set_node_attributes(flowsheet_graph, flowsheet_stage, name="stage")
+
+# Calculamos dos disposiciones: Una de resortes y otra por etapas.
+spring_positions = nx.spring_layout(flowsheet_graph, seed=42)
+stage_positions = nx.multipartite_layout(flowsheet_graph, subset_key="stage")
+
+# Partimos los nombres largos en dos líneas para los rótulos.
+node_labels = {
+    node_i: node_i.replace(" de ", "\nde ") for node_i in flowsheet_graph.nodes
+}
+```
+
+Antes de dibujar el circuito, escribamos las mismas conexiones en <strong><font color='dodgerblue'>Mermaid</font></strong>. Asignemos a cada equipo un identificador corto y utilicemos el nombre de la corriente como rótulo de la arista. Así podremos seguir el recorrido del sobretamaño del harnero en cualquiera de las dos disposiciones que obtuvimos con <strong><font color='darkmagenta'>NetworkX</font></strong>.
+
+```{python}
+# Describimos el mismo grafo con la sintaxis de un diagrama de flujo.
+node_ids = {node: f"n{i}" for i, node in enumerate(flowsheet_graph)}
+circuit_lines = ["flowchart TB"]
+for node, node_id in node_ids.items():
+    label = node.replace(" de ", "<br/>de ")
+    circuit_lines.append(f'    {node_id}["{label}"]')
+
+circuit_lines.append("")
+for origin, destination, stream in flowsheet_edges.itertuples(index=False, name=None):
+    circuit_lines.append(
+        f'    {node_ids[origin]} -->|"{stream}"| {node_ids[destination]}'
+    )
+circuit_source = "\n".join(circuit_lines)
+```
+
+En la @fig-circuito-networkx utilizaremos `nx.draw_networkx()` sobre dos paneles de <strong><font color='darkmagenta'>Matplotlib</font></strong>. El código de <strong><font color='dodgerblue'>Mermaid</font></strong> que sigue describe las conexiones comunes a ambos paneles. Pueden copiarlo en el editor y comparar una tercera disposición de los mismos equipos.
+
+```{python}
+# Mostramos el código equivalente inmediatamente antes de la comparación.
+display(Markdown(f"```text\n{circuit_source}\n```"))
+```
+
+```{python}
+#| label: fig-circuito-networkx
+#| fig-cap: "Circuito de molienda de la tabla `flowsheet_edges` dibujado con NetworkX. Arriba, la disposición de resortes aproxima los equipos conectados entre sí. Abajo, cada columna agrupa los equipos que asignamos a una misma etapa."
+fig, axes = plt.subplots(
+    2,
+    1,
+    figsize=(9, 11),
+    layout="constrained",
+)
+for ax_i, positions_i, title_i in zip(
+    axes,
+    [spring_positions, stage_positions],
+    ["Disposición de resortes", "Disposición por etapas"],
+):
+    nx.draw_networkx(
+        flowsheet_graph,
+        pos=positions_i,
+        ax=ax_i,
+        labels=node_labels,
+        node_size=1550,
+        node_color="#374151",
+        edge_color="0.45",
+        font_size=9,
+        font_color="white",
+        bbox=dict(
+            boxstyle="round,pad=0.3",
+            facecolor="#374151",
+            edgecolor="#9CA3AF",
+        ),
+        arrowsize=12,
+        connectionstyle="arc3,rad=0.12",
+    )
+    ax_i.set_title(title_i, loc="left", fontweight="bold")
+    ax_i.margins(0.18)
+    ax_i.axis("off")
+plt.show()
+```
+
+En el panel superior la disposición de resortes aproxima el molino SAG, el harnero y el chancador de pebbles. Para averiguar hacia dónde avanza el mineral tenemos que seguir las flechas. En el panel inferior indicamos la etapa de cada equipo. Fíjense en que asignamos el molino de bolas y el cajón de bombeo a una misma columna. Si cambiamos el valor que le dimos al molino en `flowsheet_stage`, ¿qué conexiones del circuito se modificarán?
+
+Podemos comprobarlo sin volver a dibujar la figura. Enumeremos los ciclos del grafo dirigido.
+
+```{python}
+# Incluimos nuevamente el primer equipo para cerrar cada recorrido.
+cycles = list(nx.simple_cycles(flowsheet_graph))
+for cycle in cycles:
+    print(" → ".join(cycle + [cycle[0]]))
+assert len(cycles) == 2
+```
+
+Una recirculación pasa por el chancador de pebbles y la otra por el molino de bolas. Las dos dependen de las conexiones que declaramos en la tabla y se conservan al reubicar los equipos. En el ejemplo (1.4) dibujaremos el circuito con <strong><font color='dodgerblue'>Mermaid</font></strong> y más adelante utilizaremos `flowsheet_edges` para incorporar también las formas y colores que corresponden a cada equipo. ◼︎
+
+## Diagramas de flujo en profundidad
+
+El diagrama de flujo es el tipo de diagrama más versátil de <strong><font color='dodgerblue'>Mermaid</font></strong> y el que más usamos en el blog: Con él dibujamos circuitos de planta, arquitecturas de software, pipelines de datos y árboles de decisión. Un diagrama de flujo es, formalmente, un **grafo dirigido**: Un conjunto de nodos y un conjunto de aristas, cada una de las cuales va de un nodo de origen a un nodo de destino. Todo lo demás (formas, rótulos, colores, agrupaciones) es información adicional que se dibuja sobre esa estructura.
+
+### Dirección y nodos
+
+Todo diagrama de flujo comienza con la palabra `flowchart` (o su sinónimo más antiguo, `graph`) seguida de la **dirección** en que avanza: `TB` o `TD` de arriba hacia abajo (del inglés *top to bottom* y *top down*), `BT` de abajo hacia arriba, `LR` de izquierda a derecha y `RL` de derecha a izquierda. La dirección no obliga a que todas las flechas apunten hacia ese lado: Indica hacia dónde avanzan las capas en que el algoritmo organiza los nodos, como veremos al estudiar la disposición. En la práctica, conviene la dirección vertical cuando el diagrama tiene muchas etapas, porque la columna de texto del blog es más alta que ancha, y la horizontal cuando tiene pocas etapas con nodos de rótulos breves.
+
+Un nodo se declara la primera vez que aparece, con su identificador seguido de su rótulo entre delimitadores. Los delimitadores definen la **forma** del nodo. Si un nodo aparece sólo con su identificador, se dibuja como un rectángulo con el identificador como rótulo, y las apariciones posteriores pueden omitir el rótulo. La @tbl-formas-clasicas reúne las formas clásicas y un uso habitual de cada una en nuestros diagramas:
+
+| Sintaxis | Forma | Uso habitual |
+|---|---|---|
+| `A[Texto]` | Rectángulo | Un equipo o un paso de un proceso |
+| `A(Texto)` | Rectángulo redondeado | Un elemento central, como el molino de un circuito |
+| `A([Texto])` | Estadio | El inicio o el término de un proceso |
+| `A[[Texto]]` | Subrutina | Un paso que se detalla en otro diagrama |
+| `A[(Texto)]` | Cilindro | Una base de datos, un acopio o una pila |
+| `A((Texto))` | Círculo | Un punto de conexión o un evento |
+| `A{Texto}` | Rombo | Una decisión o una bifurcación |
+| `A{{Texto}}` | Hexágono | Una preparación o una condición |
+| `A[/Texto/]` | Paralelogramo | Una entrada o una salida de datos |
+| `A[/Texto\]` | Trapecio | Una operación manual |
+| `A>Texto]` | Bandera | Una señal o una alarma |
+
+: Formas clásicas de los nodos de un diagrama de flujo de <strong><font color='dodgerblue'>Mermaid</font></strong> y un uso habitual de cada una. {#tbl-formas-clasicas}
+
+Existen además el paralelogramo inclinado hacia el otro lado, `A[\Texto\]`, el trapecio invertido, `A[\Texto/]`, y el círculo doble, `A(((Texto)))`. La versión 11 de <strong><font color='dodgerblue'>Mermaid</font></strong> agregó una sintaxis general para las formas, que no depende de combinar corchetes y paréntesis: `A@{ shape: nombre, label: "Texto" }`. El nombre de la forma puede ser su nombre corto o uno de sus alias. Además de las formas clásicas, que también se pueden escribir así (`rect`, `rounded`, `stadium`, `cyl`, `diam`, `hex`), la sintaxis nueva da acceso a unas 30 formas inspiradas en los símbolos clásicos de los diagramas de flujo, entre ellas el documento (`doc`), varios documentos apilados (`docs`), la entrada manual (`sl-rect`), la demora (`delay`), el almacenamiento en disco (`lin-cyl`), el proceso múltiple (`st-rect`) y el comentario con llave (`brace`).
+
+**Ejemplo 1.3 – El recorrido de una muestra de sondaje:** Dibujemos el recorrido de una muestra desde que se extrae el testigo de un sondaje hasta que su ley queda en la base de datos que alimenta el modelo de bloques. El geólogo describe el testigo y registra a mano la litología y la alteración; el testigo se corta, se embolsa y se envía al laboratorio, donde se chanca, se pulveriza y se ensaya. Junto con las muestras se insertan **estándares** (muestras de ley conocida), **blancos** (muestras sin mineral) y **duplicados**, que permiten verificar la exactitud, la contaminación y la precisión del laboratorio. Si el lote no pasa ese control de calidad, se reensaya. Usamos las formas clásicas para los pasos y la decisión, y la sintaxis de la versión 11 para la entrada manual, la demora y los documentos:
+
+```{mermaid}
+%%| label: fig-recorrido-muestra
+%%| fig-cap: "Recorrido de una muestra de sondaje desde el testigo hasta la base de datos. La forma de cada nodo indica su función: El estadio marca el inicio, el rombo la decisión del control de calidad, el cilindro la base de datos, el paralelogramo inclinado la entrada manual del registro geológico, la forma de demora la espera del laboratorio y los documentos apilados los certificados de ensaye."
+%%| echo: true
+flowchart TB
+    sondaje([Testigo de sondaje]) --> logueo@{ shape: sl-rect, label: "Registro<br/>geológico" }
+    logueo --> corte[Corte y<br/>embolsado]
+    corte --> espera@{ shape: delay, label: "Espera del<br/>laboratorio" }
+    espera --> prep[Chancado y<br/>pulverizado]
+    prep --> ensaye[[Ensaye<br/>químico]]
+    ensaye --> qaqc{¿Pasa el<br/>control de<br/>calidad?}
+    qaqc -->|No| prep
+    qaqc -->|Sí| certificados@{ shape: docs, label: "Certificados<br/>de ensaye" }
+    certificados --> base[(Base de datos<br/>de sondajes)]
+    base --> modelo[/Modelo de<br/>bloques/]
+```
+
+Leamos el texto de arriba hacia abajo. Cada nodo se declara una sola vez, la primera vez que aparece; en las líneas siguientes basta con su identificador. Los rótulos de varias palabras se escriben tal cual dentro de los delimitadores, y el salto de línea `<br/>` los parte donde queremos. La pregunta del rombo lleva sus signos de apertura y cierre sin necesidad de comillas, porque no contiene ninguno de los caracteres que <strong><font color='dodgerblue'>Mermaid</font></strong> interpreta como sintaxis.
+
+Notemos la arista `qaqc -->|No| prep`, que vuelve hacia arriba. El diagrama avanza de arriba hacia abajo, pero nada impide una arista en sentido contrario: El algoritmo de disposición la reconoce como parte de un ciclo y la dibuja como una curva de retorno. En el diagrama, ese ciclo representa el costo de un lote que falla el control de calidad: Volver a preparar y ensayar las muestras, con la demora correspondiente para el modelo de bloques. ◼︎
+
+::: {.callout-warning}
+## Rótulos con caracteres reservados
+
+Algunos caracteres tienen significado en la sintaxis: Los paréntesis, corchetes y llaves delimitan formas, el punto y coma separa instrucciones y las barras verticales delimitan rótulos de aristas. Si un rótulo contiene alguno de ellos, por ejemplo “Potencia (kW)”, hay que escribirlo entre comillas dobles: `A["Potencia (kW)"]`. Las comillas dobles dentro de un rótulo, a su vez, se escriben con el código `#quot;`, y en general cualquier carácter se puede escribir con su código numérico, como `#35;` para el signo `#`. Un último cuidado: La palabra `end` en minúsculas cierra un subgrafo, de modo que un nodo con el identificador `end` rompe el diagrama. Basta con escribirla con alguna mayúscula o elegir otro identificador.
+:::
+
+### Aristas
+
+Una arista conecta dos nodos, y su sintaxis define su trazo y sus extremos. La @tbl-aristas-mermaid reúne las variantes:
+
+| Sintaxis | Trazo | Uso habitual |
+|---|---|---|
+| `A --> B` | Línea continua con flecha | Un flujo principal |
+| `A --- B` | Línea continua sin flecha | Una asociación sin sentido |
+| `A -.-> B` | Línea punteada con flecha | Un flujo secundario, una señal o un dato |
+| `A ==> B` | Línea gruesa con flecha | Un flujo que queremos destacar |
+| `A --o B` | Línea terminada en un círculo | Una conexión o un consumo |
+| `A --x B` | Línea terminada en una cruz | Un flujo interrumpido o descartado |
+| `A <--> B` | Flechas en ambos extremos | Un intercambio en ambos sentidos |
+| `A ~~~ B` | Invisible | Sólo una restricción para la disposición |
+
+: Tipos de aristas de un diagrama de flujo de <strong><font color='dodgerblue'>Mermaid</font></strong>. {#tbl-aristas-mermaid}
+
+Hay dos formas de rotular una arista: Con el texto entre barras verticales después del trazo, `A -->|Rebose| B`, o con el texto en medio del trazo, `A -- Rebose --> B`. Para los trazos punteados y gruesos, la segunda forma se escribe `A -. Agua .-> B` y `A == Mineral ==> B`. En el blog preferimos la primera, porque separa con claridad el trazo del rótulo.
+
+Agregar guiones a una arista la alarga. La arista `A ---> B` exige que $B$ quede al menos dos capas por debajo de $A$, y `A ----> B`, al menos tres. Lo mismo vale para los trazos punteados (`-..->`) y gruesos (`===>`). Más adelante veremos que esa longitud es una restricción del algoritmo de disposición. Finalmente, el símbolo `&` permite escribir varias aristas en una línea: `A --> B & C` conecta $A$ con $B$ y con $C$, y `A & B --> C` conecta ambos con $C$.
+
+**Ejemplo 1.4 – El circuito de molienda completo:** Dibujemos con <strong><font color='dodgerblue'>Mermaid</font></strong> el circuito del ejemplo (1.2). Usaremos la arista gruesa para el recorrido principal del mineral, desde el acopio hasta flotación; la continua para las demás corrientes de pulpa, y la punteada para el agua de proceso que se agrega al molino SAG y al cajón de bombeo. Para que el agua no compita con el mineral por la primera capa, alargamos su arista hacia el cajón con un guion adicional:
+
+```{mermaid}
+%%| label: fig-circuito-completo
+%%| fig-cap: "El circuito de molienda del ejemplo (1.2) dibujado con <strong><font color='dodgerblue'>Mermaid</font></strong>. Las aristas gruesas siguen el recorrido principal del mineral, las continuas las demás corrientes de pulpa y las punteadas el agua de proceso. El algoritmo de disposición ordena los equipos en capas sin que indiquemos la etapa de cada uno."
+%%| echo: true
+flowchart TB
+    acopio[(Acopio de<br/>gruesos)] ==>|Alimentación<br/>fresca| sag(Molino SAG)
+    agua[(Agua de<br/>proceso)] -.-> sag
+    sag ==>|Descarga| harnero[Harnero]
+    harnero -->|Sobretamaño| pebbles[Chancador<br/>de pebbles]
+    pebbles -->|Pebbles<br/>chancados| sag
+    harnero ==>|Bajo tamaño| cajon[Cajón de<br/>bombeo]
+    agua -..-> cajon
+    cajon ==>|Pulpa| ciclones[Hidrociclones]
+    ciclones -->|Descarga<br/>gruesa| bolas[Molino de<br/>bolas]
+    bolas -->|Descarga<br/>del molino| cajon
+    ciclones ==>|Rebose| flotacion([Flotación])
+```
+
+Comparemos este diagrama con la @fig-circuito-networkx. Ninguna línea del texto dice en qué capa va cada equipo y, sin embargo, el acopio quedó arriba, flotación abajo y las dos recirculaciones, la de pebbles y la del molino de bolas, se dibujan como curvas que regresan. Las aristas gruesas permiten seguir el mineral desde el acopio hasta flotación de un vistazo, sin leer los rótulos.
+
+El guion adicional de `agua -..-> cajon` merece una explicación. Sin él, el algoritmo intentaría acercar el cajón de bombeo al agua de proceso, que está en la primera capa, y competiría con la arista que llega desde el harnero. La longitud mínima de dos capas le permite ubicar el cajón donde lo exige el recorrido del mineral. En un diagrama tan pequeño la diferencia es modesta; en uno más grande, alargar una arista es una de las pocas herramientas que tenemos para ordenar el dibujo sin fijar posiciones. ◼︎
+
+::: {.callout-note}
+## Aristas con identificador y animación
+
+Desde la versión 11, una arista puede llevar un identificador, que se escribe antes del trazo seguido de una arroba: `acopio e1@==> sag`. Con él podemos modificar las propiedades de esa arista en una línea aparte, por ejemplo `e1@{ animate: true }`, que dibuja la línea con un trazo que avanza en el sentido de la flecha. La animación funciona en la versión de <strong><font color='dodgerblue'>Mermaid</font></strong> que trae <strong><font color='dodgerblue'>Quarto</font></strong>, pero conviene usarla con mesura: Un trazo en movimiento atrae la mirada, y en una página que se lee de arriba hacia abajo esa atracción rara vez coincide con lo que queremos que se lea primero.
+:::
+
+### Texto, comentarios y Markdown
+
+Cualquier línea que comience con `%%` es un **comentario**: <strong><font color='dodgerblue'>Mermaid</font></strong> la ignora. Los comentarios sirven para lo mismo que en el código, por ejemplo para separar las secciones de un diagrama largo o para explicar por qué alargamos una arista. Las opciones de <strong><font color='dodgerblue'>Quarto</font></strong> que comienzan con `%%|` son, para <strong><font color='dodgerblue'>Mermaid</font></strong>, comentarios como cualquier otro.
+
+Los rótulos admiten algunas etiquetas HTML, como `<br/>` para los saltos de línea y `<b>` o `<i>` para la negrita y la cursiva. Existe además una forma más legible de dar formato: Las **cadenas Markdown**, que se escriben entre comillas dobles y acentos graves, ``A["`texto`"]``. Dentro de ellas, `**texto**` se dibuja en negrita, `*texto*` en cursiva y un salto de línea del propio texto se respeta como salto de línea. Una cadena Markdown además parte automáticamente las líneas largas, comportamiento que podemos desactivar con la opción `markdownAutoWrap: false` de la configuración.
+
+### Estilos: `classDef`, `class`, `style` y `linkStyle`
+
+Hasta aquí todos nuestros nodos tienen los colores que el tema del blog asigna por defecto. <strong><font color='dodgerblue'>Mermaid</font></strong> ofrece cuatro instrucciones para modificarlos, todas basadas en propiedades de CSS, el lenguaje con que se describe la apariencia de una página web:
+
+- **`classDef nombre propiedades`:** Define una **clase**, es decir, un conjunto de propiedades con nombre. Las propiedades se separan por comas, sin espacios: `classDef mineral fill:#7A5A16,stroke:#FCD34D,color:#FFFFFF`. Las más usadas son `fill` (el relleno), `stroke` (el borde), `stroke-width` (el grosor del borde), `stroke-dasharray` (un borde punteado) y `color` (el texto).
+- **`class nodos nombre`:** Asigna una clase a uno o varios nodos separados por comas. La forma abreviada `A:::nombre`, escrita al declarar el nodo, hace lo mismo.
+- **`style nodo propiedades`:** Aplica propiedades a un solo nodo o subgrafo, sin definir una clase.
+- **`linkStyle índices propiedades`:** Aplica propiedades a las aristas, identificadas por el orden en que fueron declaradas, contando desde cero. `linkStyle 0,3 stroke:#60A5FA` modifica la primera y la cuarta arista, y `linkStyle default` modifica todas.
+
+Existe además una clase especial, `default`, que se aplica a todos los nodos que no tienen otra.
+
+**Ejemplo 1.5 – Colores con significado en el circuito:** Retomemos el circuito del ejemplo (1.4) y asignemos los colores según la función de cada elemento, con la paleta oscura que usamos en todos los diagramas del blog: Ocre para el mineral, azul para el agua, gris para los equipos, verde azulado para el producto y rojo para el molino SAG, el equipo central del circuito. Escribamos el molino con una cadena Markdown, para mostrar su potencia instalada en cursiva, y pintemos de azul las aristas del agua con `linkStyle`. Los comentarios separan las secciones del texto:
+
+```{mermaid}
+%%| label: fig-circuito-estilos
+%%| fig-cap: "El circuito del ejemplo (1.4) con los colores de la paleta del blog asignados por función: El mineral en ocre, el agua en azul, los equipos en gris, el producto que sigue a flotación en verde azulado y el molino SAG, equipo central del circuito, en rojo. Las aristas del agua de proceso se pintan de azul con `linkStyle`."
+%%| echo: true
+flowchart TB
+    %% Nodos y aristas del circuito.
+    acopio[(Acopio de<br/>gruesos)]:::ore ==>|Alimentación<br/>fresca| sag("`**Molino SAG**
+    *22 MW*`"):::mill
+    agua[(Agua de<br/>proceso)]:::water -.-> sag
+    sag ==>|Descarga| harnero[Harnero]
+    harnero -->|Sobretamaño| pebbles[Chancador<br/>de pebbles]
+    pebbles -->|Pebbles<br/>chancados| sag
+    harnero ==>|Bajo tamaño| cajon[Cajón de<br/>bombeo]
+    agua -..-> cajon
+    cajon ==>|Pulpa| ciclones[Hidrociclones]
+    ciclones -->|Descarga<br/>gruesa| bolas[Molino de<br/>bolas]
+    bolas -->|Descarga<br/>del molino| cajon
+    ciclones ==>|Rebose| flotacion([Flotación]):::product
+
+    %% Paleta del blog, asignada según la función de cada elemento.
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef water fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef product fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+
+    %% Las aristas del agua son la segunda y la séptima declaradas.
+    linkStyle 1,6 stroke:#60A5FA,stroke-width:2px
+```
+
+Revisemos las decisiones del texto. Asignamos las clases con la forma abreviada `:::` en la primera aparición de cada nodo, y usamos la clase `default` para los equipos, que son la mayoría, de modo que no hizo falta asignarla nodo por nodo. Para `linkStyle` contamos las aristas en el orden en que aparecen, desde cero: La arista del acopio al molino es la 0, la del agua al molino es la 1 y la del agua al cajón es la 6.
+
+Esa cuenta es el punto débil de `linkStyle`: Si mañana agregamos una arista al comienzo del texto, los índices se desplazan y el estilo cae sobre otras aristas sin ningún aviso. Por eso conviene declarar al final las aristas que llevan estilo propio, o dejar un comentario con los índices, como hicimos aquí. Los colores, en cambio, viven en las clases: Si quisiéramos cambiar el ocre del mineral en todos los diagramas de la entrada, bastaría con modificar una línea por diagrama. ◼︎
+
+### Subgrafos
+
+Un **subgrafo** agrupa varios nodos dentro de un recuadro con título. Se declara con la palabra `subgraph`, un identificador y un título opcional entre corchetes, y se cierra con `end`. Todo nodo declarado entre ambas palabras pertenece al subgrafo. Un subgrafo puede tener su propia dirección, con la instrucción `direction` en su primera línea, y puede ser origen o destino de una arista como si fuera un nodo: `molienda --> flotacion` conecta los recuadros completos. Su apariencia se modifica con `style`, igual que la de un nodo.
+
+**Ejemplo 1.6 – Las áreas de una planta concentradora:** Una planta concentradora se organiza en áreas, cada una con sus equipos: Chancado, molienda, flotación y espesamiento de relaves. Dibujemos las áreas una debajo de otra, pero con los equipos de cada área ordenados de izquierda a derecha, que es como suele leerse un flowsheet. Comencemos por la versión más directa, conectando el último equipo de cada área con el primero de la siguiente. Reutilizamos las clases del ejemplo (1.5) y le damos a cada subgrafo un fondo gris oscuro con `style`:
+
+```{mermaid}
+%%| label: fig-areas-planta-nodos
+%%| fig-cap: "Primera versión de las áreas de una planta concentradora, con aristas entre los equipos de áreas distintas. Aunque cada subgrafo declara `direction LR`, los equipos se ordenan de arriba hacia abajo: <strong><font color='dodgerblue'>Mermaid</font></strong> ignora la dirección de un subgrafo cuando alguno de sus nodos se conecta con un nodo externo."
+%%| echo: true
+flowchart TB
+    subgraph chancado [Chancado]
+        direction LR
+        ch1[Chancador<br/>primario] --> ac[(Acopio)]:::ore
+    end
+    subgraph molienda [Molienda]
+        direction LR
+        sag(Molino SAG):::mill --> bolas[Molino de<br/>bolas]
+    end
+    subgraph flotacion [Flotación]
+        direction LR
+        rougher[Rougher] --> cleaner[Cleaner]
+    end
+    ac --> sag
+    bolas --> rougher
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    style chancado fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style molienda fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style flotacion fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+Los equipos de cada área quedaron uno debajo del otro, como si la instrucción `direction LR` no existiera. No es un error del diagrama, sino una regla documentada de <strong><font color='dodgerblue'>Mermaid</font></strong>: Si un nodo de un subgrafo se conecta con un nodo de fuera, el subgrafo hereda la dirección del diagrama principal. La razón es que el algoritmo de disposición ubica todos los nodos conectados en un mismo sistema de capas; un subgrafo sólo puede tener una disposición propia si se comporta como un bloque cerrado.
+
+La corrección consiste en conectar los subgrafos entre sí, no sus nodos. Agregamos además el área de relaves, con su espesador y el tranque, y una arista punteada desde ella hacia molienda que representa el agua recuperada. Pintamos el tranque, destino final del relave, de verde azulado:
+
+```{mermaid}
+%%| label: fig-areas-planta-subgrafos
+%%| fig-cap: "Las áreas de la planta concentradora conectadas entre sí, no mediante sus equipos. Ahora cada subgrafo respeta su `direction LR`: Las áreas avanzan de arriba hacia abajo y los equipos de cada área, de izquierda a derecha. La arista punteada representa el agua recuperada en el espesador, que vuelve a molienda. El mineral se representa en ocre, los equipos en gris, el molino SAG en rojo y el tranque, destino del relave, en verde azulado."
+%%| echo: true
+flowchart TB
+    subgraph chancado [Chancado]
+        direction LR
+        ch1[Chancador<br/>primario] --> ac[(Acopio)]:::ore
+    end
+    subgraph molienda [Molienda]
+        direction LR
+        sag(Molino SAG):::mill --> bolas[Molino de<br/>bolas]
+    end
+    subgraph flotacion [Flotación]
+        direction LR
+        rougher[Rougher] --> cleaner[Cleaner]
+    end
+    subgraph relaves [Relaves]
+        direction LR
+        espesador[Espesador] --> tranque[(Tranque)]:::sink
+    end
+    chancado --> molienda
+    molienda --> flotacion
+    flotacion -->|Relave| relaves
+    relaves -.->|Agua<br/>recuperada| molienda
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    classDef sink fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    style chancado fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style molienda fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style flotacion fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style relaves fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+Hemos ganado la dirección propia de cada área, pero perdimos algo: El diagrama ya no dice qué equipo de molienda alimenta a flotación. En un diagrama de áreas eso suele ser aceptable, porque el detalle de cada área se dibuja en su propio diagrama. Si necesitamos ambos niveles de detalle, conviene dibujar dos figuras en lugar de forzar una sola. ◼︎
+
+## Configuración y disposición
+
+Hasta aquí hemos controlado el contenido del diagrama y la apariencia de sus elementos. Nos falta controlar el diagrama como un todo: El trazado de las aristas, el espacio entre los nodos o el tema de colores. Y nos falta entender la pieza que hace el trabajo más difícil, el algoritmo que decide dónde va cada nodo, porque conocerlo es la única forma de influir en él sin fijar posiciones a mano.
+
+### El bloque de configuración
+
+Cada diagrama puede comenzar con un **bloque de configuración** (en inglés, *frontmatter*), delimitado por dos líneas con tres guiones y escrito en YAML, el mismo formato del encabezado de un documento de <strong><font color='dodgerblue'>Quarto</font></strong>. Todas sus opciones van bajo la clave `config`:
+
+```yaml
+---
+config:
+  theme: neutral
+  look: classic
+  layout: dagre
+  flowchart:
+    curve: stepBefore
+    nodeSpacing: 70
+    rankSpacing: 40
+---
+```
+
+El bloque debe ir al comienzo del texto del diagrama; en <strong><font color='dodgerblue'>Quarto</font></strong>, después de las líneas `%%|`, que se eliminan antes de entregar el texto a <strong><font color='dodgerblue'>Mermaid</font></strong>. Las opciones generales más útiles son:
+
+- **`theme`:** El tema de colores: `default`, `neutral`, `dark`, `forest` o `base`. Sólo el tema `base` admite que modifiquemos sus colores mediante `themeVariables`, un diccionario con variables como `primaryColor` (el relleno de los nodos), `primaryTextColor` o `lineColor`.
+- **`look`:** El estilo del trazo: `classic`, el habitual, o `handDrawn`, que imita un dibujo a mano alzada.
+- **`layout`:** El algoritmo de disposición. El valor por defecto es `dagre`. La documentación menciona también `elk`, pero ese algoritmo se distribuye en un paquete aparte, que la librería incluida en <strong><font color='dodgerblue'>Quarto</font></strong> no trae. Lo comprobamos: Un diagrama con `layout: elk` se dibuja exactamente igual que con `dagre`, con las mismas posiciones, porque <strong><font color='dodgerblue'>Mermaid</font></strong> vuelve a <strong><font color='dodgerblue'>dagre</font></strong> en silencio.
+
+Cada tipo de diagrama tiene, además, su propia sección de opciones. Las de los diagramas de flujo van bajo `flowchart`:
+
+- **`curve`:** La forma de las aristas: `basis` (curvas suaves, el valor por defecto), `linear` (segmentos rectos), `step`, `stepBefore` y `stepAfter` (tramos horizontales y verticales), `cardinal`, `catmullRom`, `monotoneX` o `natural`.
+- **`nodeSpacing`:** La separación entre nodos de una misma capa, en píxeles.
+- **`rankSpacing`:** La separación entre capas consecutivas, en píxeles.
+- **`wrappingWidth`:** El ancho, en píxeles, a partir del cual <strong><font color='dodgerblue'>Mermaid</font></strong> parte automáticamente un rótulo. Su valor por defecto es 200.
+
+::: {.callout-note}
+## La directiva `init`
+
+En documentos escritos para versiones anteriores de <strong><font color='dodgerblue'>Mermaid</font></strong> encontraremos la configuración escrita como una **directiva**, en una línea con la forma `%%{init: {"theme": "neutral"}}%%`. La versión 11 todavía la acepta, pero la documentación la considera obsoleta y recomienda el bloque de configuración, que es más legible y admite comentarios.
+:::
+
+**Ejemplo 1.7 – Trazado, espaciado y temas:** Dibujemos el envío de mineral desde dos rajos: El rajo norte envía mineral al chancador primario y estéril al botadero; el rajo sur envía mineral al chancador y mineral de baja ley a un acopio, desde donde se remaneja hacia el chancador cuando falta alimentación. Usemos aristas con tramos horizontales y verticales, que recuerdan a las correas y caminos de un plano, y separemos más los nodos de una misma capa que las capas entre sí:
+
+```{mermaid}
+%%| label: fig-dos-rajos-config
+%%| fig-cap: "Envío de mineral desde dos rajos, con aristas de tramos horizontales y verticales (`curve: stepBefore`) y una separación de 70 píxeles entre los nodos de una capa y de 40 entre capas. El mineral se representa en ocre, el estéril en verde azulado, el acopio de baja ley en ocre con borde punteado, los equipos en gris y el molino SAG en rojo."
+%%| echo: true
+---
+config:
+  flowchart:
+    curve: stepBefore
+    nodeSpacing: 70
+    rankSpacing: 40
+---
+flowchart TB
+    norte[Rajo norte]:::ore --> chancador[Chancador<br/>primario]
+    norte --> botadero[(Botadero)]:::waste
+    sur[Rajo sur]:::ore --> chancador
+    sur --> stock[(Acopio de<br/>baja ley)]:::lowgrade
+    chancador --> sag(Molino SAG):::mill
+    stock -.->|Remanejo| chancador
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef lowgrade fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,stroke-dasharray:5 3,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+Las aristas de tramos rectos ordenan visualmente el diagrama, pero tienen un costo: Cuando dos aristas comparten un tramo, como las que llegan al chancador, se superponen y cuesta distinguir cuál viene de dónde. Las curvas suaves por defecto evitan ese problema, y por eso son las que usamos en casi todos los diagramas del blog. Notemos también el borde punteado del acopio, obtenido con la propiedad `stroke-dasharray` de su clase: Es la misma paleta del mineral, con una marca que lo distingue del mineral que viene directo del rajo.
+
+Probemos ahora a cambiar el tema. Agregamos `theme: forest` a un diagrama sin clases, que debería dibujar los nodos en tonos verdes:
+
+```{mermaid}
+%%| label: fig-tema-ignorado
+%%| fig-cap: "Un diagrama con `theme: forest` en su bloque de configuración. En este blog, los nodos conservan los colores del tema del sitio: La hoja de estilo que <strong><font color='dodgerblue'>Quarto</font></strong> entrega a <strong><font color='dodgerblue'>Mermaid</font></strong> prevalece sobre los colores del tema del diagrama."
+%%| echo: true
+---
+config:
+  theme: forest
+---
+flowchart LR
+    norte[Rajo norte] --> chancador[Chancador<br/>primario]
+    sur[Rajo sur] --> chancador
+```
+
+Los nodos no son verdes. Recordemos lo que advertimos al presentar la integración con <strong><font color='dodgerblue'>Quarto</font></strong>: Como el encabezado de esta página no fija un tema de <strong><font color='dodgerblue'>Mermaid</font></strong>, <strong><font color='dodgerblue'>Quarto</font></strong> le entrega a la librería una hoja de estilo con reglas como “el relleno de los nodos es la variable de color `--mermaid-node-bg-color` del sitio”. Esas reglas se aplican después de los colores del tema y prevalecen sobre ellos. El tema `forest` sí llega a <strong><font color='dodgerblue'>Mermaid</font></strong>, como prueba el estilo `handDrawn`, que en nuestras pruebas sí muestra el verde porque dibuja los nodos con trazos que esa hoja de estilo no alcanza, pero los nodos clásicos se pintan con los colores del blog.
+
+Tenemos entonces tres caminos para dar color a un diagrama. El primero es fijar el tema en el encabezado del documento, con la opción `mermaid: theme: forest` del formato HTML; <strong><font color='dodgerblue'>Quarto</font></strong> deja de entregar su hoja de estilo y los temas funcionan, pero los diagramas dejan de adaptarse al modo oscuro del sitio. El segundo es declarar clases con `classDef`: Sus propiedades se escriben con la marca `!important` de CSS, que prevalece sobre la hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong>. Es el camino que seguimos en el blog para los diagramas de flujo y de estados. El tercero sirve para los diagramas que no admiten clases, como una carta Gantt o un gráfico de torta, y lo resumimos en el callout siguiente. ◼︎
+
+::: {.callout-tip}
+## Cómo dar color a los diagramas que no admiten clases
+
+Los diagramas de datos y de planificación, como la carta Gantt, la torta o el Sankey, no admiten `classDef`. La hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong>, por su parte, está pensada para los diagramas de flujo, secuencia, clases, estados y entidad–relación, y alcanza a los demás sólo en parte. En la torta, la carta Gantt, el `xychart`, el cuadrante, la línea de tiempo, el radar y el treemap sí funcionan las variables de `themeVariables` con `theme: base`, por ejemplo `pie1` y `pie2` para los sectores de una torta o `taskBkgColor` para las tareas de una carta Gantt. Para los textos que quedan fuera de las cajas, como los rótulos de los ejes, y para los diagramas en que las variables no bastan, como el mapa mental, el kanban o el Sankey, usamos la opción `themeCSS`, que agrega reglas de CSS al diagrama y reemplaza, sólo para ese diagrama, la hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong>. En esas reglas podemos usar la misma variable de color del sitio que <strong><font color='dodgerblue'>Quarto</font></strong> usa para los textos, `var(--mermaid-fg-color)`, que vale gris oscuro en el modo claro y gris claro en el oscuro. Así, las cajas usan la paleta del blog, con texto blanco, y los textos sueltos se leen en ambos modos. Ojo con un detalle: Por seguridad, <strong><font color='dodgerblue'>Mermaid</font></strong> descarta en silencio un `themeCSS` que contenga los signos `<` o `>`, de modo que no podemos usar el selector de hijo directo (`a > b`) y escribimos en su lugar el selector de descendiente (`a b`).
+:::
+
+### Cómo decide <font color='dodgerblue'>dagre</font> la disposición
+
+El algoritmo que ubica los nodos de un diagrama de flujo es <strong><font color='dodgerblue'>dagre</font></strong>, una librería de <strong><font color='firebrick'>JavaScript</font></strong> que implementa el **método de disposición por capas** propuesto por Sugiyama, Tagawa y Toda (1981) para dibujar jerarquías, con las mejoras de Gansner et al. (1993) que también usa <strong><font color='dodgerblue'>Graphviz</font></strong>. Su objetivo es un dibujo en que las aristas apunten mayoritariamente en la dirección del diagrama, sean cortas y se crucen lo menos posible. Lo consigue en cuatro etapas:
+
+1. **Eliminación de ciclos:** Un dibujo por capas exige que todas las aristas avancen en la misma dirección, lo que es imposible si el grafo tiene ciclos, como la recirculación de pebbles. El algoritmo invierte temporalmente un conjunto de aristas hasta que el grafo queda sin ciclos y, al final, las dibuja de regreso. Por eso las recirculaciones aparecen como curvas que vuelven hacia arriba.
+2. **Asignación de capas:** Cada nodo recibe un número de capa (en inglés, *rank*), su “piso” en el dibujo.
+3. **Orden dentro de cada capa:** El algoritmo ordena los nodos de cada capa de izquierda a derecha, buscando reducir los cruces entre aristas.
+4. **Coordenadas:** Finalmente calcula la posición exacta de cada nodo y la trayectoria de cada arista, respetando las separaciones `nodeSpacing` y `rankSpacing`.
+
+La segunda etapa es la que más influye en la forma del dibujo. Denotemos por $V$ el conjunto de nodos, por $E$ el de aristas y por $r(v)$ la capa del nodo $v$, un número entero. Cada arista $(u,v)\in E$ tiene una **longitud mínima** $\delta(u,v)$, que es 1 para `-->`, 2 para `--->` y así sucesivamente, y un peso $\omega(u,v)$, que por defecto vale 1. Siguiendo a Gansner et al. (1993), <strong><font color='dodgerblue'>dagre</font></strong> elige las capas que resuelven el problema:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{r} \quad & \sum_{(u,v)\in E} \omega(u,v)\,\big(r(v) - r(u)\big) \\
+\text{s.a.:} \quad & r(v) - r(u) \geq \delta(u,v) \quad ;\quad (u,v)\in E
+\end{aligned}
+\tag{1.1}
+$$
+:::
+
+Dicho de otra forma: Cada arista debe bajar al menos su longitud mínima, y entre todas las asignaciones que lo cumplen se escoge la que hace más cortas las aristas en total, medidas en número de capas. Este problema es un programa lineal con una estructura de red, y se resuelve con una variante del método símplex llamada **símplex de redes**. Que las aristas sean cortas no es un capricho estético: Una arista larga cruza varias capas y tiene más oportunidades de cruzarse con otras.
+
+Para la tercera etapa, encontrar el orden con el mínimo de cruces es un problema computacionalmente difícil incluso con sólo dos capas, de modo que <strong><font color='dodgerblue'>dagre</font></strong> usa una heurística. Recorre las capas una a una y ubica cada nodo $v$ según el **baricentro** de sus vecinos en la capa anterior, $N(v)$, es decir, el promedio de sus posiciones $p(u)$:
+
+::: {.eq-scroll}
+$$
+b(v) = \frac{1}{\lvert N(v)\rvert}\sum_{u\in N(v)} p(u)
+\tag{1.2}
+$$
+:::
+
+y ordena los nodos de la capa según $b(v)$. Repite ese barrido varias veces, hacia abajo y hacia arriba, y conserva el orden con menos cruces. La intuición es simple: Si un nodo se conecta con nodos que están a la izquierda, conviene ubicarlo a la izquierda. Cuando dos nodos empatan, el orden inicial decide, y ese orden inicial es el orden en que los nodos aparecen en el texto.
+
+**Ejemplo 1.8 – ¿Por qué el rajo norte no queda arriba?:** Volvamos al diagrama de los dos rajos del ejemplo (1.7), ahora con las curvas por defecto. Esperaríamos ver los dos rajos en la primera fila, pero el algoritmo los ubica en capas distintas:
+
+```{mermaid}
+%%| label: fig-dos-rajos-capas
+%%| fig-cap: "El envío de mineral desde dos rajos con la disposición por defecto. El rajo norte queda en la segunda capa, no en la primera, porque así las aristas suman la menor longitud total, conforme a la ecuación (1.1). Los colores siguen el mismo código de la @fig-dos-rajos-config."
+%%| echo: true
+flowchart TB
+    norte[Rajo norte]:::ore --> chancador[Chancador<br/>primario]
+    norte --> botadero[(Botadero)]:::waste
+    sur[Rajo sur]:::ore --> chancador
+    sur --> stock[(Acopio de<br/>baja ley)]:::lowgrade
+    chancador --> sag(Molino SAG):::mill
+    stock -.->|Remanejo| chancador
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef lowgrade fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,stroke-dasharray:5 3,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+Apliquemos la ecuación (1.1). El camino del rajo sur al chancador pasa por el acopio, de modo que el chancador queda al menos dos capas por debajo del rajo sur: Si el rajo sur ocupa la capa 0, el acopio ocupa la 1, el chancador la 2 y el molino la 3. Ahora ubiquemos el rajo norte. Si lo ponemos en la capa 0, su arista hacia el chancador mide 2 capas y la del botadero puede medir 1, con el botadero en la capa 1: En total, 3 capas. Si lo ponemos en la capa 1, ambas aristas miden 1, con el botadero en la capa 2: En total, 2 capas. Sumando las demás aristas, que no cambian (2 de la arista del rajo sur al chancador y 1 por cada una de las otras tres), la longitud total es 8 en el primer caso y 7 en el segundo. El algoritmo escoge el segundo, que es justamente lo que vemos.
+
+Si queremos los dos rajos arriba, debemos cambiar el problema, no las posiciones. Alarguemos las aristas del rajo norte con un guion adicional, de modo que $\delta = 2$ para ambas:
+
+```{mermaid}
+%%| label: fig-dos-rajos-alargadas
+%%| fig-cap: "El mismo diagrama con las aristas del rajo norte alargadas (`--->`). Al exigir que bajen al menos dos capas, el rajo norte sólo puede ubicarse en la primera capa, junto al rajo sur."
+%%| echo: true
+flowchart TB
+    norte[Rajo norte]:::ore ---> chancador[Chancador<br/>primario]
+    norte ---> botadero[(Botadero)]:::waste
+    sur[Rajo sur]:::ore --> chancador
+    sur --> stock[(Acopio de<br/>baja ley)]:::lowgrade
+    chancador --> sag(Molino SAG):::mill
+    stock -.->|Remanejo| chancador
+
+    classDef ore fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef lowgrade fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,stroke-dasharray:5 3,color:#FFFFFF
+    classDef waste fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef mill fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+Con las nuevas restricciones, el chancador debe quedar al menos dos capas por debajo del rajo norte, y como el chancador está en la capa 2, el rajo norte sólo puede estar en la capa 0. La longitud total sube a 9, el mínimo compatible con las restricciones que impusimos. El botadero, en cambio, baja a la capa 2, a la altura del chancador.
+
+El orden de las líneas también influye, aunque de otra manera. En nuestras pruebas, si declaramos primero la arista del rajo norte al chancador y luego la del botadero, el chancador queda a la izquierda; si invertimos esas dos líneas, el botadero queda a la izquierda. Es el empate de la ecuación (1.2) resuelto por el orden del texto. Ojo con esto al editar un diagrama: Reordenar líneas sin cambiar ninguna conexión puede reflejar el dibujo, y en una revisión eso parecerá un cambio mayor de lo que es. ◼︎
+
+::: {.callout-note}
+## Herramientas para influir en la disposición
+
+Reunamos lo que acabamos de ver. Sin fijar posiciones, disponemos de cinco herramientas: La **dirección** del diagrama; la **longitud mínima** de las aristas, que cambia las restricciones de la ecuación (1.1); el **orden de las líneas**, que resuelve los empates de la ecuación (1.2); las **aristas invisibles** `~~~`, que agregan una restricción sin dibujar nada, por ejemplo para ubicar un nodo debajo de otro con el que no está conectado, y los **subgrafos**, que mantienen juntos ciertos nodos. Si con ellas no logramos la disposición que necesitamos, probablemente el diagrama tenga demasiados elementos o la posición tenga un significado que el algoritmo no conoce, como en un plano a escala. En ambos casos conviene otra herramienta.
+:::
+
+## Las convenciones de diagramas del blog
+
+Todos los diagramas del blog siguen cuatro convenciones de diseño. No son reglas arbitrarias: Cada una resuelve un problema que encontramos al publicar diagramas en un sitio con modo claro y oscuro, leído en navegadores y pantallas de todo tipo. Revisémoslas una a una, cada una con un diagrama que muestra el problema y otro con la corrección. Usaremos como caso un **sensor virtual** (en inglés, *soft sensor*) del tamaño de producto de la molienda: Un modelo que estima cada hora el P80, el tamaño bajo el cual pasa el 80% de la masa del producto, a partir de las señales de la planta, porque el laboratorio sólo lo mide una o dos veces por turno.
+
+### La paleta oscura por función
+
+En el modo claro del blog, el fondo es blanco; en el oscuro, casi negro. Un nodo con relleno pastel y texto azul, como los que dibuja el tema por defecto, se lee bien sobre el fondo blanco, pero un relleno claro escogido a mano puede quedar con muy poco contraste frente al texto que le asigna el tema. Y si cada nodo tiene un color distinto escogido al gusto, quien lee buscará un significado en esas diferencias que el diagrama no tiene. La @fig-convencion-paleta-problema muestra ambos problemas:
+
+```{mermaid}
+%%| label: fig-convencion-paleta-problema
+%%| fig-cap: "Problema: Colores escogidos nodo por nodo, sin significado. Los rellenos claros quedan con poco contraste frente al texto que asigna el tema, y el rosado del modelo y el amarillo de la sala de control no dicen nada sobre su función."
+%%| echo: true
+flowchart TB
+    hist[(Historizador<br/>tipo PI)] --> ext[Extracción<br/>horaria]
+    lab[(Laboratorio<br/>de P80)] --> ext
+    ext --> limpieza[Limpieza y<br/>validación]
+    limpieza --> modelo(Modelo de<br/>P80)
+    modelo --> sala[Sala de<br/>control]
+    style hist fill:#BFDBFE
+    style lab fill:#FDE68A
+    style ext fill:#E9D5FF
+    style limpieza fill:#BBF7D0
+    style modelo fill:#FBCFE8
+    style sala fill:#FEF08A
+```
+
+La convención del blog resuelve los dos problemas a la vez. Todos los nodos usan rellenos oscuros con texto blanco, que contrastan igual de bien sobre fondo blanco que sobre fondo negro, y cada color tiene una función fija dentro de la entrada: Azul para los datos, fuentes y almacenamiento; gris para los pasos, procesos y equipos; verde azulado para los resultados, destinos o modelos; ocre para las transformaciones o el mineral, y rojo para el elemento central del diagrama. Cada color lleva además un borde más claro de su misma familia, que separa el nodo del fondo oscuro:
+
+```{mermaid}
+%%| label: fig-convencion-paleta-correccion
+%%| fig-cap: "Corrección: La paleta oscura del blog asignada por función. Los datos de entrada se representan en azul, los pasos de procesamiento en gris, la sala de control, destino de la predicción, en verde azulado, y el modelo de P80, elemento central del diagrama, en rojo. El texto blanco se lee en ambos modos del sitio."
+%%| echo: true
+flowchart TB
+    hist[(Historizador<br/>tipo PI)]:::data --> ext[Extracción<br/>horaria]
+    lab[(Laboratorio<br/>de P80)]:::data --> ext
+    ext --> limpieza[Limpieza y<br/>validación]
+    limpieza --> modelo(Modelo de<br/>P80):::central
+    modelo --> sala([Sala de<br/>control]):::result
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+Dos detalles completan la convención. Primero, si los colores codifican categorías, el caption lo explica, porque un diagrama no tiene leyenda. Segundo, no mezclamos en una misma entrada diagramas con la paleta y diagramas con los colores del tema: Si el lector aprendió en la primera figura que el rojo es el equipo central, la segunda no puede usar el rojo para otra cosa. Las primeras figuras de esta clase, anteriores al ejemplo (1.5), son una excepción deliberada, porque todavía no habíamos presentado los estilos.
+
+### Los cortes manuales con `<br/>`
+
+<strong><font color='dodgerblue'>Mermaid</font></strong> parte automáticamente los rótulos que superan el ancho de `wrappingWidth`, 200 píxeles por defecto. Para hacerlo, calcula el tamaño de la caja como si el texto ya estuviera partido y le pide al navegador que lo dibuje dentro de ese ancho. El problema es que ese cálculo y el dibujo final no siempre coinciden: En algunos navegadores el texto se muestra en una sola línea y se sale de la caja que <strong><font color='dodgerblue'>Mermaid</font></strong> calculó para él. Y aun cuando coinciden, el corte automático decide por nosotros dónde partir, sin saber qué palabras deben quedar juntas. La @fig-convencion-cortes-problema muestra un rótulo largo sin cortes:
+
+```{mermaid}
+%%| label: fig-convencion-cortes-problema
+%%| fig-cap: "Problema: Rótulos largos sin cortes manuales. En el navegador con que verificamos este diagrama, <strong><font color='dodgerblue'>Mermaid</font></strong> partió el texto dentro de la caja, pero separó la cifra de su unidad (“22” de “MW”, “2.5” de “pulgadas”). En otros navegadores, el mismo texto puede dibujarse en una sola línea y salirse de la caja."
+%%| echo: true
+flowchart TB
+    sag("Molino SAG de 40 pies con motor sin engranajes de 22 MW y parrillas de 2.5 pulgadas"):::central --> harnero["Harnero vibratorio de descarga de doble bandeja"]
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+La convención del blog es cortar a mano cada rótulo con `<br/>`, en líneas de unos 20 caracteres como máximo, es decir, de dos o tres palabras. Así, la caja que calcula <strong><font color='dodgerblue'>Mermaid</font></strong> y el texto que dibuja el navegador coinciden en todos los navegadores, porque ninguna línea llega al ancho en que se activa el corte automático, y somos nosotros quienes decidimos qué queda junto. La regla vale también para los títulos de los subgrafos, con la excepción que veremos en la convención siguiente, y para los rótulos de las aristas. Los identificadores largos, como el nombre de una función `summarize_by_damage_node`, van solos en su línea, porque no se pueden partir:
+
+```{mermaid}
+%%| label: fig-convencion-cortes-correccion
+%%| fig-cap: "Corrección: Los mismos rótulos cortados a mano con `<br/>`, en líneas breves que conservan juntas las cifras y sus unidades. El diagrama además deja la información secundaria, como el tipo de motor, para el texto que lo acompaña."
+%%| echo: true
+flowchart TB
+    sag("Molino SAG<br/>40 pies, 22 MW<br/>parrillas de<br/>2.5 pulgadas"):::central --> harnero["Harnero de<br/>descarga<br/>(doble bandeja)"]
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+Notemos que la corrección no sólo cortó el texto: También lo acortó. Un rótulo que necesita más de cuatro líneas suele estar haciendo el trabajo del caption o de la prosa.
+
+### Los títulos de subgrafo en una línea y con estilo propio
+
+Los títulos de los subgrafos tienen dos problemas propios. El primero es que <strong><font color='dodgerblue'>Mermaid</font></strong> reserva espacio para una sola línea de título: Si lo partimos con `<br/>`, la segunda línea queda debajo de la franja reservada y los nodos la tapan. El segundo es que un subgrafo sin `style` toma los colores que el tema del sitio asigna a los grupos, un relleno gris con el título en azul, sobre el cual tanto el título como los nodos de la paleta se leen con dificultad. La @fig-convencion-subgrafo-problema muestra ambos:
+
+```{mermaid}
+%%| label: fig-convencion-subgrafo-problema
+%%| fig-cap: "Problema: Un subgrafo con el título partido en dos líneas y sin `style`. La segunda línea del título queda bajo la franja que <strong><font color='dodgerblue'>Mermaid</font></strong> reservó para él y la tapan los nodos, y el relleno gris del tema deja el título azul con poco contraste."
+%%| echo: true
+flowchart TB
+    subgraph prep ["Preparación<br/>de los datos"]
+        direction LR
+        ext[Extracción<br/>horaria] --> limpieza[Limpieza y<br/>validación]
+    end
+    prep --> modelo(Modelo de<br/>P80):::central
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+```
+
+La convención es escribir el título de cada subgrafo en una sola línea breve, sin `<br/>`, y declarar siempre su `style`, con el relleno gris oscuro `#1F2937`, un borde gris y texto blanco:
+
+```{mermaid}
+%%| label: fig-convencion-subgrafo-correccion
+%%| fig-cap: "Corrección: El título del subgrafo en una sola línea y un `style` propio, con relleno gris oscuro y texto blanco. El título queda en su franja y se lee en ambos modos del sitio."
+%%| echo: true
+flowchart TB
+    subgraph prep [Preparación de datos]
+        direction LR
+        ext[Extracción<br/>horaria] --> limpieza[Limpieza y<br/>validación]
+    end
+    prep --> modelo(Modelo de<br/>P80):::central
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    style prep fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+### Las flechas que no atraviesan el título de un subgrafo
+
+Cuando una arista va desde un nodo de un subgrafo hasta un nodo dentro de otro, <strong><font color='dodgerblue'>Mermaid</font></strong> la dibuja de centro a centro, y si el subgrafo de destino está debajo, la arista entra por su borde superior, justo donde está el título. La @fig-convencion-flecha-problema separa el entrenamiento y la operación del sensor virtual en dos subgrafos y conecta sus nodos directamente:
+
+```{mermaid}
+%%| label: fig-convencion-flecha-problema
+%%| fig-cap: "Problema: Aristas entre nodos de subgrafos distintos. La arista que llega al modelo en operación entra al subgrafo inferior por su borde superior y atraviesa su título."
+%%| echo: true
+flowchart TB
+    subgraph entrenamiento [Entrenamiento]
+        hist[(Historizador<br/>tipo PI)]:::data --> ajuste[Ajuste del<br/>modelo]
+    end
+    subgraph operacion [Operación]
+        prediccion(Modelo en<br/>operación):::central --> sala([Sala de<br/>control]):::result
+    end
+    ajuste --> prediccion
+    hist --> prediccion
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    style entrenamiento fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style operacion fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+La convención es no llevar flechas de un nodo de un subgrafo a un nodo de otro cuando la flecha atraviesa el título del subgrafo de destino. Hay dos correcciones. La primera es la que usamos en el ejemplo (1.6): Unir los subgrafos entre sí, con una sola arista que represente la relación entre ambos. La segunda es reorganizar el diagrama, por ejemplo dejando fuera de los subgrafos el nodo que se conecta con ambos. En la @fig-convencion-flecha-correccion el historizador alimenta tanto al entrenamiento como a la operación, de modo que lo sacamos de los subgrafos, y unimos el entrenamiento con la operación mediante una arista entre los subgrafos, rotulada con lo que pasa de uno a otro:
+
+```{mermaid}
+%%| label: fig-convencion-flecha-correccion
+%%| fig-cap: "Corrección: El historizador, que alimenta a ambas etapas, queda fuera de los subgrafos, y la relación entre el entrenamiento y la operación se dibuja como una arista entre los subgrafos. Ninguna flecha atraviesa un título."
+%%| echo: true
+flowchart TB
+    hist[(Historizador<br/>tipo PI)]:::data --> entrenamiento
+    hist --> operacion
+    subgraph entrenamiento [Entrenamiento]
+        direction LR
+        datos[Datos<br/>históricos] --> ajuste[Ajuste del<br/>modelo]
+    end
+    subgraph operacion [Operación]
+        direction LR
+        prediccion(Modelo en<br/>operación):::central --> sala([Sala de<br/>control]):::result
+    end
+    entrenamiento -->|Modelo<br/>aprobado| operacion
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    style entrenamiento fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+    style operacion fill:#1F2937,stroke:#9CA3AF,stroke-width:1px,color:#FFFFFF
+```
+
+Estas cuatro convenciones comparten un principio, que es también el último punto de la guía de diagramas del blog: Un diagrama debe explicar una estructura, no reproducir cada conexión disponible. Cuando un diagrama empieza a necesitar flechas que cruzan grupos, rótulos de cinco líneas o una docena de colores, suele ser señal de que contiene dos diagramas.
+
+## Los demás tipos de diagrama
+
+El diagrama de flujo puede dibujar casi cualquier estructura, pero para varias de ellas existen notaciones especializadas, con convenciones que quien lee ya conoce: La secuencia de mensajes entre sistemas, los estados de una máquina, las tablas de una base de datos o las tareas de un cronograma. <strong><font color='dodgerblue'>Mermaid</font></strong> 11.12 incluye más de veinte tipos de diagrama. Revisaremos los que más aportan en minería y análisis de datos, agrupados según lo que describen: Comportamientos, estructuras, sistemas, planificación e ideas. Los diagramas que se construyen a partir de datos, como la torta, el `xychart`, el Sankey, el treemap y el radar, los dejaremos para la última parte, donde los escribiremos desde Python.
+
+### Diagramas de secuencia
+
+Un **diagrama de secuencia** muestra los mensajes que intercambian varios participantes a lo largo del tiempo. Cada participante es una columna con una línea vertical, su **línea de vida**, y cada mensaje es una flecha horizontal entre dos líneas de vida; el tiempo avanza hacia abajo. A diferencia de un diagrama de flujo, aquí la posición sí tiene significado: Un mensaje más abajo ocurre después.
+
+El diagrama comienza con `sequenceDiagram`. Los participantes se declaran con `participant` (una caja) o `actor` (una figura humana), con un alias opcional: `participant F as Sistema de despacho`. Los mensajes se escriben `A->>B: texto`, y el trazo define su tipo: `->>` para un mensaje con flecha sólida, `-->>` para una respuesta punteada, `-x` para un mensaje que se pierde y `-)` para un mensaje asíncrono, que no espera respuesta. Además:
+
+- **`activate` y `deactivate`:** Dibujan una barra sobre la línea de vida mientras el participante está ocupado. La forma abreviada `A->>+B` activa a $B$ y `B-->>-A` lo desactiva.
+- **Bloques:** `loop` repite un grupo de mensajes, `alt` y `else` presentan alternativas, `opt` un grupo opcional, `par` mensajes en paralelo y `critical` una sección que debe completarse. Todos se cierran con `end`.
+- **`Note`:** Agrega una nota a la izquierda (`left of`), a la derecha (`right of`) o sobre uno o varios participantes (`over`).
+- **`autonumber`:** Numera los mensajes, lo que permite referirse a ellos en el texto.
+
+**Ejemplo 1.9 – La asignación de un camión:** En una mina con un sistema de despacho, cada camión que termina de descargar pide una nueva asignación. El sistema calcula a qué pala enviarlo, considerando las colas y los tiempos de viaje, y se la comunica. El camión viaja a la pala, espera su turno y recibe los pases de carguío. Cuando está cargado, el sistema le indica el destino: El chancador primario si está disponible, o un acopio si el chancador está detenido. Cada uno de esos eventos queda registrado con su hora, y de ese registro provienen las columnas de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>:
+
+```{mermaid}
+%%| label: fig-secuencia-despacho
+%%| fig-cap: "Secuencia de mensajes en la asignación de un camión por el sistema de despacho. Los mensajes numerados se leen de arriba hacia abajo; las barras sobre las líneas de vida indican los intervalos en que el despacho calcula una asignación. El bloque `loop` repite los pases de carguío y el bloque `alt` presenta las dos alternativas de destino. Como los diagramas de secuencia no admiten clases, los participantes en gris y los textos con la variable de color del sitio se fijan mediante `themeCSS`."
+%%| echo: true
+---
+config:
+  themeCSS: >-
+    .messageText, .loopText, .loopText tspan {
+      fill: var(--mermaid-fg-color) !important;
+    }
+    rect.actor {
+      fill: #374151 !important;
+      stroke: #9CA3AF !important;
+    }
+    text.actor tspan {
+      fill: #FFFFFF !important;
+    }
+    .labelBox {
+      fill: #374151 !important;
+      stroke: #9CA3AF !important;
+    }
+    .labelText, .labelText span {
+      fill: #FFFFFF !important;
+    }
+    .loopLine {
+      stroke: #9CA3AF !important;
+    }
+    .activation0 {
+      fill: #9CA3AF !important;
+      stroke: #9CA3AF !important;
+    }
+    .messageLine0, .messageLine1 {
+      stroke: #9CA3AF !important;
+    }
+    marker path, marker circle {
+      fill: #6B7280 !important;
+      stroke: #6B7280 !important;
+    }
+    .sequenceNumber {
+      fill: #FFFFFF !important;
+    }
+---
+sequenceDiagram
+    autonumber
+    participant C as Camión T03
+    participant F as Despacho
+    participant P as Pala 02
+    participant CH as Chancador
+    C->>+F: Fin de descarga<br/>(t_cycle_end)
+    F->>F: Calcula la<br/>asignación
+    F-->>-C: Asignación a la Pala 02
+    C->>P: Llega a la cola<br/>(t_load_start)
+    loop Hasta llenar la tolva
+        P->>C: Pase de carguío
+    end
+    C->>+F: Camión cargado<br/>(t_full_start)
+    alt Chancador disponible
+        F-->>C: Destino: Chancador
+        C->>CH: Descarga<br/>(t_dump_start)
+    else Chancador detenido
+        F-->>-C: Destino: Acopio
+    end
+    Note over C,F: Cada evento queda registrado<br/>con su hora en el FMS
+```
+
+Leamos el diagrama con la tabla de ciclos en mente. El mensaje 1 corresponde al fin de un ciclo y, a la vez, al comienzo del siguiente: La columna `t_cycle_end` de un ciclo y `t_empty_start` del ciclo siguiente son, en principio, el mismo instante. El tiempo entre los mensajes 3 y 4 es el viaje vacío; entre el 4 y el 6, la espera y el carguío. El diagrama hace visible algo que la tabla no muestra: Quién origina cada registro. Los instantes de llegada a la pala y de camión cargado los genera el camión, mientras que la asignación la genera el despacho. Si una columna de la tabla tuviera valores sospechosos, por ejemplo cargas de duración cero, este diagrama nos diría a qué participante preguntar. ◼︎
+
+### Diagramas de estados
+
+Un **diagrama de estados** describe los estados en que puede estar un sistema y las transiciones entre ellos. Cada estado es una caja con esquinas redondeadas y cada transición, una flecha rotulada con el evento que la provoca. El círculo negro `[*]` marca el estado inicial cuando es origen de una flecha y el final cuando es destino. Un **estado compuesto** contiene a su vez otros estados, con su propio estado inicial, y se declara con `state Nombre { ... }`. Los estados con espacios o tildes en su nombre se declaran con un rótulo aparte: `state "Viaje vacío" as ViajeVacio`.
+
+El diagrama comienza con `stateDiagram-v2`, la versión actual de la sintaxis. Admite `direction`, notas, `classDef` y `class`, de modo que podemos usar la paleta del blog igual que en un diagrama de flujo.
+
+**Ejemplo 1.10 – Los estados de un camión de acarreo:** La disponibilidad y la utilización de una flota se calculan clasificando cada minuto de cada camión en un estado. Mientras está **operativo**, el camión recorre los estados de su ciclo: Viaje vacío, cola, carguío, viaje cargado y descarga. Puede salir de ese ciclo por una **demora operacional**, como un cambio de turno o la colación, o por **mantención**, programada o por una falla. Dibujemos ese modelo con el ciclo como estado compuesto:
+
+```{mermaid}
+%%| label: fig-estados-camion
+%%| fig-cap: "Estados de un camión de acarreo. El estado compuesto Operativo contiene los estados del ciclo; las demoras operacionales (en ocre) y la mantención (en rojo) interrumpen el ciclo. Los estados del ciclo se representan en gris. Con esta clasificación, la disponibilidad física es la fracción del tiempo fuera de mantención, y la utilización, la fracción del tiempo disponible en que el camión está operativo."
+%%| echo: true
+stateDiagram-v2
+    state "Viaje vacío" as ViajeVacio
+    state "En cola" as EnCola
+    state "Carguío" as Carguio
+    state "Viaje cargado" as ViajeCargado
+    state "Descarga" as Descarga
+    state "Demora operacional" as Demora
+    state "Mantención" as Mantencion
+
+    [*] --> Operativo
+    state Operativo {
+        [*] --> ViajeVacio
+        ViajeVacio --> EnCola: Llega a la pala
+        EnCola --> Carguio: Pala libre
+        Carguio --> ViajeCargado: Tolva llena
+        ViajeCargado --> Descarga: Llega al destino
+        Descarga --> ViajeVacio: Nueva asignación
+    }
+    Operativo --> Demora: Cambio de turno
+    Demora --> Operativo: Reanuda
+    Operativo --> Mantencion: Falla
+    Mantencion --> Operativo: Liberado
+
+    classDef cycle fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef delay fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF
+    classDef maintenance fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class ViajeVacio,EnCola,Carguio,ViajeCargado,Descarga cycle
+    class Demora delay
+    class Mantencion maintenance
+```
+
+El diagrama de estados obliga a una disciplina que la tabla de ciclos no exige: Cada minuto pertenece a un solo estado. Esa exclusividad es la que permite calcular indicadores sin contar dos veces el mismo tiempo. Si $T$ es el tiempo calendario de un camión y $T_{\text{mant}}$ y $T_{\text{op}}$ son los tiempos en mantención y operativo, la **disponibilidad física** es $(T - T_{\text{mant}})/T$ y la **utilización**, $T_{\text{op}}/(T - T_{\text{mant}})$. Notemos también lo que el modelo simplifica: Un camión que falla mientras viaja cargado sale del ciclo con material en la tolva, y al volver no reanuda en “Viaje vacío”. UML resuelve ese caso con un **estado de historia**, que recuerda en qué subestado se interrumpió el estado compuesto, pero los diagramas de estados de <strong><font color='dodgerblue'>Mermaid</font></strong> no incluyen esa notación: Tendríamos que agregar transiciones explícitas desde `Mantencion` hacia cada estado del ciclo. Para el cálculo de la disponibilidad esa diferencia no importa; para reconstruir los ciclos desde los registros del FMS, sí. ◼︎
+
+### Diagramas de clases
+
+Un **diagrama de clases** describe las clases de un programa orientado a objetos, con sus atributos, sus métodos y las relaciones entre ellas. Sigue la notación del lenguaje unificado de modelado (UML, del inglés *unified modeling language*). Cada clase es una caja con tres compartimentos: El nombre, los atributos y los métodos. Un signo antes de cada miembro indica su visibilidad: `+` público, `-` privado, `#` protegido. Un método se escribe con paréntesis y, opcionalmente, su tipo de retorno a continuación: `+predict(X) Series`. Los tipos genéricos se escriben con virgulillas, `list~str~`, porque los signos `<` y `>` tienen otro significado.
+
+Las relaciones entre clases se escriben con flechas propias de UML:
+
+- **Herencia (`<|--`):** Una clase es un caso particular de otra y hereda sus atributos y métodos.
+- **Composición (`*--`):** Una clase contiene a otra, que no existe fuera de ella.
+- **Agregación (`o--`):** Una clase reúne a otras, que pueden existir por sí mismas.
+- **Asociación (`-->`) y dependencia (`..>`):** Una clase usa a otra, de forma permanente o sólo en un método.
+- **Realización (`..|>`):** Una clase implementa una interfaz.
+
+Una anotación como `<<abstract>>` marca una clase que no se instancia directamente, y las cardinalidades se escriben entre comillas a cada lado de la flecha, por ejemplo `"1" *-- "1..*"`.
+
+**Ejemplo 1.11 – Las clases de un sensor virtual de P80:** Diseñemos las clases del sensor virtual de la sección de convenciones. Una clase abstracta `DataSource` define la interfaz común de las fuentes de datos, con un método `read()` que devuelve un DataFrame entre dos fechas; de ella heredan `HistorianSource`, que lee las señales del historizador, y `LabSource`, que lee los análisis de P80 del laboratorio. La clase `SoftSensorPipeline` reúne las fuentes, contiene un limpiador de datos y un modelo, y ofrece un método `run()` que ejecuta todo el proceso:
+
+```{mermaid}
+%%| label: fig-clases-sensor-virtual
+%%| fig-cap: "Clases del sensor virtual de P80. Las dos fuentes de datos heredan la interfaz de la clase abstracta `DataSource`; el pipeline agrega una o más fuentes y se compone de un limpiador y un modelo, que no existen fuera de él. Las líneas usan un gris intermedio, legible en ambos modos del sitio, fijado con `lineColor`."
+%%| echo: true
+---
+config:
+  themeVariables:
+    lineColor: "#9CA3AF"
+---
+classDiagram
+    direction TB
+    class DataSource {
+        <<abstract>>
+        +name: str
+        +read(start, end) DataFrame
+    }
+    class HistorianSource {
+        +tags: list~str~
+        +read(start, end) DataFrame
+    }
+    class LabSource {
+        +sample_point: str
+        +read(start, end) DataFrame
+    }
+    class Cleaner {
+        +max_gap_h: int
+        +clean(frame) DataFrame
+    }
+    class P80Model {
+        -coefficients: Series
+        +fit(X, y) P80Model
+        +predict(X) Series
+    }
+    class SoftSensorPipeline {
+        +run(start, end) Series
+    }
+    DataSource <|-- HistorianSource
+    DataSource <|-- LabSource
+    SoftSensorPipeline "1" o-- "1..*" DataSource : reúne
+    SoftSensorPipeline *-- Cleaner
+    SoftSensorPipeline *-- P80Model
+```
+
+La diferencia entre agregación y composición es una decisión de diseño que el diagrama hace explícita. Las fuentes de datos se agregan: Una misma fuente del historizador podría alimentar a otro pipeline, por ejemplo uno de energía específica. El limpiador y el modelo, en cambio, pertenecen al pipeline; un modelo ajustado para el P80 de esta línea de molienda no tiene sentido fuera de ella. Notemos además que la herencia permite que el pipeline trate a todas las fuentes por igual: Sólo necesita saber que tienen un método `read()`.
+
+Este diagrama no usa la paleta del blog. Los diagramas de clases de la versión 11 admiten `classDef`, pero en nuestras pruebas el estilo no alcanzó a las cajas de las clases con la hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong> activa, de modo que lo dejamos con los colores del tema y sólo fijamos el color de las líneas, que en el modo oscuro se perdían sobre el fondo. ◼︎
+
+### Diagramas entidad–relación
+
+Un **diagrama entidad–relación** describe las tablas de una base de datos, sus columnas y las relaciones entre ellas. Cada **entidad** es una tabla, y cada relación une dos entidades con una línea cuyos extremos indican la **cardinalidad**, es decir, cuántas filas de una tabla pueden corresponder a una fila de la otra. <strong><font color='dodgerblue'>Mermaid</font></strong> usa la notación de **pata de gallo** (en inglés, *crow's foot*), en que cada extremo combina un mínimo y un máximo:
+
+| Extremo izquierdo | Extremo derecho | Significado |
+|---|---|---|
+| `\|o` | `o\|` | Cero o uno |
+| `\|\|` | `\|\|` | Exactamente uno |
+| `}o` | `o{` | Cero o más |
+| `}\|` | `\|{` | Uno o más |
+
+: Símbolos de cardinalidad de un diagrama entidad–relación de <strong><font color='dodgerblue'>Mermaid</font></strong>. {#tbl-cardinalidades-er}
+
+Una relación se escribe `TABLA1 ||--o{ TABLA2 : "rótulo"`, que se lee “a cada fila de la tabla 1 le corresponden cero o más filas de la tabla 2, y a cada fila de la tabla 2, exactamente una de la tabla 1”. El trazo `--` indica una relación **identificadora**, en que la tabla hija necesita a la madre para identificar sus filas, y `..` una no identificadora. Las columnas se declaran dentro de llaves, una por línea, con su tipo, su nombre, una clave opcional (`PK` para la clave primaria, `FK` para una clave foránea, `UK` para una única) y un comentario opcional entre comillas.
+
+**Ejemplo 1.12 – Una base de datos de sondajes:** Los datos de sondajes se organizan habitualmente en varias tablas. La tabla de **collares** guarda un registro por sondaje, con su identificador y las coordenadas de su boca. La de **desviaciones** (en inglés, *surveys*) guarda el azimut y la inclinación medidos a distintas profundidades, con los que se reconstruye la trayectoria. La de **ensayes** guarda un registro por muestra, con el tramo de profundidad que representa y sus leyes, y la de **litología**, los tramos descritos por el geólogo con un código que se traduce en una tabla de códigos:
+
+```{mermaid}
+%%| label: fig-er-sondajes
+%%| fig-cap: "Esquema de una base de datos de sondajes. Cada sondaje del collar tiene una o más mediciones de desviación y cero o más tramos de ensaye y de litología; cada tramo de litología usa un código de la tabla de códigos. Las líneas usan un gris intermedio, fijado con `lineColor`, para que los símbolos de cardinalidad se lean en ambos modos del sitio."
+%%| echo: true
+---
+config:
+  themeVariables:
+    lineColor: "#9CA3AF"
+---
+erDiagram
+    COLLARS ||--|{ SURVEYS : "se desvía"
+    COLLARS ||--o{ ASSAYS : "se muestrea"
+    COLLARS ||--o{ LITHOLOGY : "se describe"
+    LITH_CODES |o..o{ LITHOLOGY : "clasifica"
+    COLLARS {
+        TEXT hole_id PK
+        REAL east_m
+        REAL north_m
+        REAL elevation_m
+        REAL depth_m
+    }
+    SURVEYS {
+        TEXT hole_id FK
+        REAL depth_m
+        REAL azimuth_deg
+        REAL dip_deg
+    }
+    ASSAYS {
+        TEXT sample_id PK
+        TEXT hole_id FK
+        REAL from_m
+        REAL to_m
+        REAL cu_pct
+        REAL mo_ppm
+    }
+    LITHOLOGY {
+        TEXT hole_id FK
+        REAL from_m
+        REAL to_m
+        TEXT lith_code FK
+    }
+    LITH_CODES {
+        TEXT code PK
+        TEXT description
+    }
+```
+
+Cada decisión de cardinalidad del diagrama es una regla de validación de los datos. La relación `COLLARS ||--|{ SURVEYS` afirma que todo sondaje tiene al menos una medición de desviación (al menos la de su boca); un sondaje sin ninguna no podría ubicarse en el espacio, y una consulta que lo busque debería tratarlo como un error. La relación con los ensayes, en cambio, admite cero: Un sondaje recién perforado puede no tener todavía resultados del laboratorio. La relación de la litología con los códigos es no identificadora y admite cero en ambos lados, porque un tramo puede quedar sin código mientras el geólogo lo revisa. Si mañana alguien carga ensayes de un sondaje que no está en la tabla de collares, el diagrama nos dice que eso viola el esquema, aunque la base de datos no lo impida. ◼︎
+
+### Diagramas de arquitectura, bloques y paquetes
+
+Tres tipos de diagrama más recientes de <strong><font color='dodgerblue'>Mermaid</font></strong> describen sistemas desde ángulos distintos. El **diagrama de arquitectura** (`architecture-beta`) dibuja servicios con íconos dentro de grupos, como una red o una nube, y los conecta indicando el lado de cada servicio por el que sale la conexión: `a:R --> L:b` va del lado derecho de $a$ al izquierdo de $b$. Sus íconos incluidos son `cloud`, `database`, `disk`, `internet` y `server`. El **diagrama de bloques** (`block`) renuncia a la disposición automática: Fijamos el número de columnas con `columns` y los bloques se ubican en orden, de izquierda a derecha y de arriba hacia abajo, con un ancho que podemos ampliar (`a:2` ocupa dos columnas). El **diagrama de paquetes** (`packet`) dibuja la estructura de un mensaje binario como una sucesión de campos, cada uno con su rango de bits.
+
+**Ejemplo 1.13 – La plataforma de datos de la planta:** Supongamos que el sensor virtual de P80 lee las señales de un historizador tipo PI en la red de la planta, y que el modelo se ejecuta en un servidor de modelos que publica sus predicciones en un tablero. Dibujemos primero la arquitectura con sus dos redes. Ojo con un detalle de este tipo de diagrama: En la versión 11.12, sus rótulos no admiten letras con tilde, ni siquiera entre comillas, de modo que escogimos nombres que no las necesitan. Para que los rótulos se lean en ambos modos del sitio, agregamos con `themeCSS` una regla que pinta los textos con la variable de color del sitio, como explicamos en el ejemplo (1.7):
+
+```{mermaid}
+%%| label: fig-arquitectura-plataforma
+%%| fig-cap: "Arquitectura de la plataforma de datos del sensor virtual. Los controladores (PLC) envían las señales al historizador tipo PI de la red de planta; un servidor de modelos, en la red corporativa, las lee, ejecuta el modelo, guarda las predicciones y las publica en un tablero. Los íconos son los incluidos en el diagrama de arquitectura de <strong><font color='dodgerblue'>Mermaid</font></strong>."
+%%| echo: true
+---
+config:
+  themeCSS: >-
+    text {
+      fill: var(--mermaid-fg-color) !important;
+    }
+    .edge {
+      stroke: #9CA3AF !important;
+    }
+---
+architecture-beta
+    group planta(server)[Red de planta]
+    group oficina(cloud)[Red corporativa]
+
+    service plc(server)[PLC] in planta
+    service hist(database)[Historizador] in planta
+    service modelo(server)[Servidor de modelos] in oficina
+    service almacen(disk)[Predicciones] in oficina
+    service tablero(internet)[Tablero] in oficina
+
+    plc:R --> L:hist
+    hist:R --> L:modelo
+    modelo:B --> T:almacen
+    modelo:R --> L:tablero
+```
+
+El diagrama de arquitectura resalta las fronteras entre redes, que en una operación minera suelen ser la decisión técnica más importante: El historizador vive en la red de planta, protegida, y la flecha que cruza hacia la red corporativa es la conexión que el área de tecnología de operaciones tendrá que autorizar. Como contrapartida, su disposición es rígida y sus colores, propios: No admite clases, y sus íconos tienen un azul fijo.
+
+Dibujemos ahora la misma cadena como bloques, uno por capa, con la paleta del blog. Los bloques se ubican en una grilla de cinco columnas, sin algoritmo de disposición, y las flechas se declaran igual que en un diagrama de flujo:
+
+```{mermaid}
+%%| label: fig-bloques-plataforma
+%%| fig-cap: "La plataforma de datos del sensor virtual como diagrama de bloques, con una columna por capa. La disposición la fijamos nosotros con `columns 5`; el bloque de la fila inferior reserva con `:5` el ancho de las cinco columnas y se dibuja centrado bajo ellas. Los datos se representan en azul, los procesos en gris, el modelo en rojo y el tablero, destino de la predicción, en verde azulado."
+%%| echo: true
+block
+    columns 5
+    sensores["Sensores<br/>y PLC"]
+    hist[("Historizador<br/>tipo PI")]
+    limpieza["Limpieza"]
+    modelo("Modelo<br/>de P80")
+    tablero(["Tablero"])
+    lab[("Laboratorio de P80<br/>(una o dos muestras<br/>por turno)")]:5
+    sensores --> hist
+    hist --> limpieza
+    limpieza --> modelo
+    modelo --> tablero
+
+    classDef data fill:#1E3A5F,stroke:#60A5FA,stroke-width:2px,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF
+    classDef result fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF
+    classDef central fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF
+    class hist,lab data
+    class sensores,limpieza step
+    class modelo central
+    class tablero result
+```
+
+El diagrama de bloques sirve cuando la posición tiene un significado que el algoritmo no conoce, como las capas de un sistema o la disposición física de unos equipos. Aquí cada columna es una capa y el laboratorio, que alimenta el entrenamiento del modelo, se extiende bajo todas ellas.
+
+Finalmente, bajemos al nivel del cable. Los PLC suelen comunicarse con el historizador mediante **Modbus TCP**, un protocolo industrial en que cada petición es un mensaje binario. Una petición de lectura de registros comienza con una cabecera de siete bytes (el identificador de la transacción, el del protocolo, el largo del resto del mensaje y el identificador de la unidad), seguida del código de función, 3 para la lectura de registros, la dirección del primer registro y la cantidad de registros que se piden. Las líneas `inicio-fin: "rótulo"` del diagrama de paquetes declaran cada campo con sus bits:
+
+```{mermaid}
+%%| label: fig-paquete-modbus
+%%| fig-cap: "Estructura de una petición de lectura de registros en Modbus TCP, en filas de 32 bits. Los primeros siete bytes forman la cabecera del protocolo; los cinco siguientes, la petición propiamente tal."
+%%| echo: true
+---
+config:
+  themeCSS: >-
+    .packetTitle, .packetByte {
+      fill: var(--mermaid-fg-color) !important;
+    }
+    .packetBlock {
+      fill: #374151 !important;
+      stroke: #9CA3AF !important;
+    }
+    .packetLabel {
+      fill: #FFFFFF !important;
+    }
+---
+packet
+    title Petición Modbus TCP
+    0-15: "Identificador de transacción"
+    16-31: "Identificador de protocolo"
+    32-47: "Largo"
+    48-55: "Unidad"
+    56-63: "Función"
+    64-79: "Dirección inicial"
+    80-95: "Cantidad"
+```
+
+El diagrama de paquetes muestra de un vistazo algo que una tabla de campos oculta: Cuánto pesa la cabecera frente al dato. Para leer un solo registro de 16 bits, el PLC y el historizador intercambian una petición de 12 bytes y una respuesta de 11. Por eso los historizadores agrupan las lecturas de registros contiguos en una sola petición. ◼︎
+
+### Diagramas de Git
+
+Un **diagrama de Git** (`gitGraph`) dibuja la historia de un repositorio: Las **ramas**, que son líneas de trabajo paralelas, los **commits**, que son las versiones guardadas, y las **fusiones** (en inglés, *merges*), que integran una rama en otra. Las instrucciones reproducen los comandos de <strong><font color="dodgerblue">Git</font></strong>: `commit` agrega una versión a la rama actual, `branch nombre` crea una rama, `checkout nombre` (o `switch nombre`) cambia de rama, `merge nombre` fusiona una rama en la actual y `cherry-pick id: "..."` copia un commit de otra rama. Cada commit puede llevar un identificador (`id`), una etiqueta (`tag`) y un tipo: `NORMAL`, `REVERSE` para un commit que deshace otro, o `HIGHLIGHT` para destacarlo.
+
+**Ejemplo 1.14 – Un flujo de publicación con ramas `dev` y `main`:** Un sitio como este blog puede publicarse desde la rama `main`, de modo que todo lo que llega a ella queda en línea. Para no publicar un error, el trabajo se hace en una rama propia de cada tarea; al terminarla, se fusiona en una rama intermedia, `dev`, donde se revisa el sitio completo, y sólo después `dev` se lleva a `main`. Dibujemos ese flujo para una clase nueva, con la paleta del blog en las ramas:
+
+```{mermaid}
+%%| label: fig-git-publicacion
+%%| fig-cap: "Flujo de publicación con ramas: La clase se escribe en una rama propia, se fusiona en `dev` para revisar el sitio completo y luego se lleva a `main`, que es la rama publicada. El commit destacado marca la revisión del sitio y la etiqueta, la versión publicada."
+%%| echo: true
+---
+config:
+  theme: base
+  themeVariables:
+    git0: "#1E3A5F"
+    git1: "#7A5A16"
+    git2: "#12615A"
+    commitLabelColor: "#FFFFFF"
+    commitLabelBackground: "#374151"
+    tagLabelColor: "#FFFFFF"
+    tagLabelBackground: "#8B1E2D"
+    tagLabelBorder: "#F19CA8"
+  gitGraph:
+    rotateCommitLabel: false
+  themeCSS: >-
+    g.branchLabel text, g.branchLabel tspan {
+      fill: #FFFFFF !important;
+    }
+---
+gitGraph
+    commit id: "Plotly"
+    branch dev
+    checkout dev
+    branch clase
+    checkout clase
+    commit id: "Borrador"
+    commit id: "Figuras"
+    checkout dev
+    merge clase
+    commit id: "Revisión" type: HIGHLIGHT
+    checkout main
+    merge dev tag: "Publicación"
+```
+
+El diagrama tiene una limitación que conviene conocer. Cuando `main` no ha cambiado desde que se creó `dev`, <strong><font color="dodgerblue">Git</font></strong> puede llevar `dev` a `main` con un **avance directo** (en inglés, *fast-forward*): No crea un commit de fusión, sólo mueve el puntero de `main` hasta el último commit de `dev`. El diagrama de Git, en cambio, siempre dibuja la fusión como un commit nuevo en la rama de destino. Si la diferencia importa para lo que queremos explicar, conviene decirlo en el texto, como hacemos aquí. ◼︎
+
+### Cronogramas: Gantt y línea de tiempo
+
+Una **carta Gantt** muestra las tareas de un proyecto como barras sobre un eje de tiempo, con sus dependencias. En <strong><font color='dodgerblue'>Mermaid</font></strong>, el diagrama comienza con `gantt`; `dateFormat` indica cómo escribimos las fechas y `axisFormat` cómo se rotulan en el eje, con los códigos de formato de fechas de <strong><font color='dodgerblue'>D3.js</font></strong> (por ejemplo, `%d` para el día y `%H:%M` para la hora). Las tareas se agrupan en secciones, y cada tarea se escribe `Nombre :etiquetas, id, inicio, duración`. El inicio puede ser una fecha o `after id`, que inicia la tarea cuando termina otra, y la duración se escribe con su unidad, como `4h` o `2d`. Las etiquetas `done`, `active` y `crit` marcan tareas terminadas, en curso y críticas, y `milestone` un hito sin duración.
+
+**Ejemplo 1.15 – La detención para cambiar los revestimientos del SAG:** Los revestimientos de un molino SAG se desgastan con el impacto de la carga y se cambian cada algunos meses, en una detención programada de tres a cinco días. Las tareas críticas son las que usan la **máquina de revestimientos**, que retira e instala una pieza a la vez; en paralelo se aprovecha la detención para cambiar las parrillas de descarga e inspeccionar los descansos. Dibujemos el plan de una detención de 86 h, con la paleta del blog en las tareas y los textos con la variable de color del sitio:
+
+```{mermaid}
+%%| label: fig-gantt-revestimientos
+%%| fig-cap: "Plan de una detención programada de 86 h para cambiar los revestimientos de un molino SAG. Las tareas críticas (en rojo) usan la máquina de revestimientos y fijan la duración total; las tareas en gris se ejecutan en paralelo. El rombo marca la entrega del molino a operaciones."
+%%| echo: true
+---
+config:
+  theme: base
+  themeVariables:
+    taskBkgColor: "#374151"
+    taskBorderColor: "#9CA3AF"
+    taskTextColor: "#FFFFFF"
+    taskTextLightColor: "#FFFFFF"
+    critBkgColor: "#8B1E2D"
+    critBorderColor: "#F19CA8"
+    sectionBkgColor: "rgba(156, 163, 175, 0.15)"
+    altSectionBkgColor: "rgba(156, 163, 175, 0.05)"
+    sectionBkgColor2: "rgba(156, 163, 175, 0.15)"
+    gridColor: "#9CA3AF"
+  gantt:
+    barHeight: 22
+    fontSize: 12
+    sectionFontSize: 12
+    leftPadding: 110
+  themeCSS: >-
+    .titleText, .sectionTitle, .tick text, .taskTextOutsideLeft, .taskTextOutsideRight, .milestoneText {
+      fill: var(--mermaid-fg-color) !important;
+    }
+---
+gantt
+    dateFormat YYYY-MM-DD HH:mm
+    axisFormat %d %Hh
+    tickInterval 12hour
+    todayMarker off
+    section Preparación
+    Molienda hasta vaciar :p1, 2026-03-02 08:00, 2h
+    Bloqueo :p2, after p1, 2h
+    Ingreso de máquina :p3, after p2, 3h
+    section Revestimientos
+    Retiro :crit, r1, after p3, 30h
+    Instalación :crit, r2, after r1, 40h
+    Torque de pernos :crit, r3, after r2, 4h
+    section En paralelo
+    Parrillas :c1, after p3, 12h
+    Descansos :c2, after p3, 8h
+    Alimentador :c3, after p2, 10h
+    section Cierre
+    Retiro de equipos :e1, after r3, 3h
+    Puesta en marcha :e2, after e1, 2h
+    Molino en servicio :milestone, m1, after e2, 0h
+```
+
+La carta Gantt hace visible la **ruta crítica**: La cadena de tareas que, si se atrasa, atrasa la entrega del molino. Aquí son 2 + 2 + 3 h de preparación, 30 + 40 + 4 h de revestimientos y 3 + 2 h de cierre, que suman las 86 h. Las parrillas, los descansos y el alimentador tienen holgura; podrían demorar decenas de horas sin cambiar la fecha de entrega. Notemos también lo que el diagrama no sabe: Las duraciones son estimaciones, y el retiro de revestimientos puede alargarse si hay pernos agripados. <strong><font color='dodgerblue'>Mermaid</font></strong> dibuja el plan, pero no calcula la ruta crítica ni simula su incertidumbre; para eso existen herramientas de planificación de proyectos.
+
+Una **línea de tiempo** (`timeline`) muestra, en cambio, una secuencia de períodos con los eventos de cada uno, sin una escala de tiempo proporcional. Sirve para escalas mucho más largas que una detención, como la vida de un proyecto minero, que va desde la exploración hasta el cierre. Los períodos se agrupan en secciones, y cada línea `período : evento : evento` agrega los eventos de un período. La paleta se asigna con las variables `cScale0`, `cScale1` y siguientes, una por sección:
+
+```{mermaid}
+%%| label: fig-linea-tiempo-proyecto
+%%| fig-cap: "Etapas de la vida de un proyecto minero, desde la exploración hasta el cierre. A diferencia de la carta Gantt, la línea de tiempo no dibuja una escala proporcional: Cada período ocupa el mismo ancho, aunque la operación dure décadas y los estudios unos pocos años."
+%%| echo: true
+---
+config:
+  theme: base
+  themeVariables:
+    cScale0: "#1E3A5F"
+    cScale1: "#374151"
+    cScale2: "#7A5A16"
+    cScale3: "#12615A"
+    cScale4: "#8B1E2D"
+    cScaleLabel0: "#FFFFFF"
+    cScaleLabel1: "#FFFFFF"
+    cScaleLabel2: "#FFFFFF"
+    cScaleLabel3: "#FFFFFF"
+    cScaleLabel4: "#FFFFFF"
+  themeCSS: >-
+    text[font-size='4ex'] {
+      fill: var(--mermaid-fg-color) !important;
+    }
+    line[stroke='black'] {
+      stroke: #9CA3AF !important;
+    }
+    marker path {
+      fill: #9CA3AF !important;
+      stroke: #9CA3AF !important;
+    }
+---
+timeline
+    title Vida de un proyecto minero
+    Exploración : Sondajes de descubrimiento : Estimación de recursos
+    Estudios : Perfil : Prefactibilidad : Factibilidad
+    Construcción : Permisos ambientales : Obras y montaje
+    Operación : Puesta en marcha : Expansiones
+    Cierre : Plan de cierre : Monitoreo post cierre
+```
+
+La línea de tiempo y la carta Gantt responden preguntas distintas. La carta Gantt responde “¿cuánto dura cada tarea y qué depende de qué?”, y por eso necesita una escala proporcional. La línea de tiempo responde “¿qué ocurre en cada etapa y en qué orden?”, y renunciar a la proporción le permite mostrar en un mismo ancho etapas de duraciones muy distintas. ◼︎
+
+### Mapa mental, cuadrante y kanban
+
+Tres tipos de diagrama sirven para ordenar ideas más que para describir sistemas. Un **mapa mental** (`mindmap`) organiza conceptos alrededor de una idea central, y su jerarquía se escribe sólo con la sangría de cada línea. Un **diagrama de cuadrante** (`quadrantChart`) ubica elementos en un plano dividido en cuatro cuadrantes, con coordenadas entre 0 y 1. Un **tablero kanban** (`kanban`) organiza tareas en columnas según su estado, con metadatos como el responsable o la prioridad. Los tres se combinan bien en una misma historia: Identificar causas, priorizar acciones y seguirlas.
+
+**Ejemplo 1.16 – Del diagnóstico a las tareas en un molino SAG:** Supongamos que el tratamiento de un molino SAG lleva varias semanas bajo el plan, y que el equipo de la planta se reúne para decidir qué hacer. Primero ordena las variables que podrían explicar la brecha en un mapa mental. Las agrupa en cuatro ramas: El mineral que llega, la operación del molino, el estado del equipo y las restricciones aguas abajo, como la capacidad de los hidrociclones o de las bombas:
+
+```{mermaid}
+%%| label: fig-mapa-mental-sag
+%%| fig-cap: "Mapa mental de las variables que pueden limitar el tratamiento de un molino SAG, agrupadas en mineral, operación, equipo y restricciones aguas abajo. La idea central se representa en rojo y las demás en gris, con estilos fijados mediante `themeCSS`, porque el mapa mental no admite clases."
+%%| echo: true
+---
+config:
+  themeCSS: >-
+    g.mindmap-node rect, g.mindmap-node path, g.mindmap-node circle {
+      fill: #374151 !important;
+      stroke: #9CA3AF !important;
+    }
+    g.section-root circle {
+      fill: #8B1E2D !important;
+      stroke: #F19CA8 !important;
+    }
+    g.mindmap-node .nodeLabel {
+      color: #FFFFFF !important;
+    }
+    path.edge {
+      stroke: #9CA3AF !important;
+    }
+---
+mindmap
+    root((Tratamiento<br/>del SAG))
+        Mineral
+            Dureza
+            Granulometría
+            Arcillas
+        Operación
+            Nivel de llenado
+            Velocidad
+            Agua de proceso
+        Equipo
+            Revestimientos
+            Parrillas
+        Aguas abajo
+            Hidrociclones
+            Bombas
+            Pebbles
+```
+
+Con las variables a la vista, el equipo propone iniciativas y las ubica en un diagrama de cuadrante según su impacto esperado en el tratamiento y el esfuerzo que exigen. Las posiciones son juicios del equipo, no mediciones, y así lo dice el caption. Los nombres de los cuadrantes y de los puntos que llevan tildes deben escribirse entre comillas: Sin ellas, el analizador sintáctico del diagrama de cuadrante los rechaza, como comprobamos al preparar este ejemplo:
+
+```{mermaid}
+%%| label: fig-cuadrante-iniciativas
+%%| fig-cap: "Iniciativas para recuperar el tratamiento del SAG, ubicadas según el impacto esperado y el esfuerzo que exigen. Las posiciones son una evaluación cualitativa de un equipo hipotético, no el resultado de un cálculo. El cuadrante de las ganancias rápidas (en ocre) concentra las iniciativas que conviene ejecutar primero."
+%%| echo: true
+---
+config:
+  theme: base
+  themeVariables:
+    quadrant1Fill: "#8B1E2D"
+    quadrant2Fill: "#7A5A16"
+    quadrant3Fill: "#374151"
+    quadrant4Fill: "#12615A"
+    quadrant1TextFill: "#FFFFFF"
+    quadrant2TextFill: "#FFFFFF"
+    quadrant3TextFill: "#FFFFFF"
+    quadrant4TextFill: "#FFFFFF"
+    quadrantPointFill: "#FFFFFF"
+    quadrantPointTextFill: "#FFFFFF"
+    quadrantXAxisTextFill: "#9CA3AF"
+    quadrantYAxisTextFill: "#9CA3AF"
+    quadrantTitleFill: "#9CA3AF"
+    quadrantInternalBorderStrokeFill: "#9CA3AF"
+    quadrantExternalBorderStrokeFill: "#9CA3AF"
+---
+quadrantChart
+    title Iniciativas para el tratamiento
+    x-axis "Esfuerzo bajo" --> "Esfuerzo alto"
+    y-axis "Impacto bajo" --> "Impacto alto"
+    quadrant-1 "Proyectos mayores"
+    quadrant-2 "Ganancias rápidas"
+    quadrant-3 "Mejoras menores"
+    quadrant-4 "Postergar"
+    "Ajustar el control experto": [0.25, 0.72]
+    "Mezcla de frentes": [0.38, 0.62]
+    "Parrillas de 3 pulgadas": [0.30, 0.38]
+    "Tronadura de alta energía": [0.78, 0.82]
+    "Segundo chancador de pebbles": [0.74, 0.58]
+    "Recalibrar balanzas": [0.15, 0.22]
+    "Cambiar las bombas": [0.70, 0.30]
+```
+
+Finalmente, el equipo sigue las iniciativas escogidas en un tablero kanban. Cada columna es un estado y cada tarjeta una tarea, con metadatos entre `@{ }`: El responsable (`assigned`), el número de la orden de trabajo (`ticket`) y la prioridad (`priority`), que se dibuja como una franja de color en el borde de la tarjeta:
+
+```{mermaid}
+%%| label: fig-kanban-iniciativas
+%%| fig-cap: "Seguimiento de las iniciativas escogidas en un tablero kanban. La franja de color en el borde izquierdo de cada tarjeta indica su prioridad, y los metadatos, el área responsable y la orden de trabajo."
+%%| echo: true
+---
+config:
+  themeCSS: >-
+    .cluster rect {
+      fill: rgba(156, 163, 175, 0.15) !important;
+      stroke: #9CA3AF !important;
+    }
+    .cluster-label .nodeLabel {
+      color: var(--mermaid-fg-color) !important;
+    }
+    .node rect {
+      fill: #374151 !important;
+      stroke: #9CA3AF !important;
+    }
+    .node .nodeLabel, .node text {
+      color: #FFFFFF !important;
+      fill: #FFFFFF !important;
+    }
+---
+kanban
+    pendiente[Por hacer]
+        t1[Mezcla de frentes]@{ assigned: 'Mina', priority: 'High' }
+        t2[Recalibrar balanzas]@{ assigned: 'Instr.', ticket: 'OT-1042', priority: 'Low' }
+    curso[En curso]
+        t3[Ajustar el control experto]@{ assigned: 'Control', priority: 'Very High' }
+    hecho[Hecho]
+        t4[Parrillas de 3 pulgadas]@{ assigned: 'Mant.', ticket: 'OT-0987' }
+```
+
+Los tres diagramas cuentan una historia que va de lo abierto a lo concreto: El mapa mental no descarta nada, el cuadrante prioriza y el kanban asigna. Ojo con lo que el cuadrante aparenta: Su aspecto de gráfico de dispersión sugiere una precisión que una evaluación cualitativa no tiene. Una iniciativa ubicada en $(0.38, 0.62)$ no tiene un impacto “mayor” que otra en $(0.30, 0.38)$ en ningún sentido medible; sólo refleja la opinión del equipo. Cuando sea posible, conviene reemplazar esos juicios por una estimación, por ejemplo el aumento de tratamiento que predice un modelo, y entonces el gráfico adecuado ya no es un cuadrante de <strong><font color='dodgerblue'>Mermaid</font></strong>, sino una dispersión con sus incertidumbres. ◼︎
+
+## Diagramas generados desde Python
+
+Todos los diagramas que hemos escrito hasta aquí los tecleamos a mano. Pero el texto de un diagrama es, al fin y al cabo, una cadena de caracteres, y una cadena se puede construir con un programa. Eso abre dos posibilidades. La primera es dibujar estructuras que ya existen en otro lugar, como el esquema de una base de datos o un circuito guardado en una tabla, sin transcribirlas: Si la estructura cambia, el diagrama se actualiza al volver a ejecutar el código. La segunda es dibujar datos, con los tipos de diagrama de <strong><font color='dodgerblue'>Mermaid</font></strong> que representan cantidades.
+
+### Cómo insertar en la página un diagrama escrito por Python
+
+Para que un diagrama escrito por Python se dibuje en la página, necesitamos que <strong><font color='dodgerblue'>Quarto</font></strong> lo trate igual que un bloque `{mermaid}` escrito a mano. La salida de un bloque de Python puede ser texto, una imagen, HTML o **Markdown**, y esta última es la clave: La función `Markdown()` de <strong><font color='darkmagenta'>IPython</font></strong> marca una cadena como Markdown, y `display()` la entrega como salida del bloque. <strong><font color='dodgerblue'>Quarto</font></strong> inserta esa salida en el documento antes de procesarlo, de modo que si la cadena contiene un bloque `{mermaid}` completo, con sus opciones `%%|`, el resultado es una figura con su número, su caption y su referencia cruzada, igual que si la hubiéramos escrito a mano.
+
+Si inspeccionamos el HTML de una figura veremos que <strong><font color='dodgerblue'>Quarto</font></strong> agrega, entre otras cosas, el identificador que utilizamos al referirnos a ella en el texto. Insertar por nuestra cuenta un elemento `<pre class="mermaid">` con `HTML()` dejaría pendiente la numeración y, en esta página, el inicializador busca la clase `mermaid-js`. Podríamos utilizar `output: asis` para entregar el bloque completo. Utilizaremos `display(Markdown(...))` para separar la figura de las demás salidas de la celda.
+
+Construyamos el bloque que acabamos de estudiar. Notemos que la función recibe el texto de un solo diagrama. Al incorporar `%%| echo: true` obtendremos tanto el código para copiar como la figura numerada. En los ejemplos utilizaremos pies de figura sin comillas dobles, pues las empleamos para delimitar el valor de `fig-cap`.
+
+```{python}
+def show_mermaid(diagram, label, caption):
+    """
+    Inserta en la página un diagrama de Mermaid escrito como texto.
+
+    Parámetros:
+    -----------
+    diagram : Texto del diagrama, sin las opciones de Quarto.
+    label : Identificador de la figura, que debe comenzar con "fig-".
+    caption : Caption de la figura, sin comillas dobles.
+
+    Retorna:
+    --------
+    None. La función entrega como salida un bloque Markdown que Quarto
+    convierte en una figura numerada.
+    """
+    # Armamos el bloque completo, con las opciones de Quarto al comienzo.
+    block = "\n".join(
+        [
+            "```{mermaid}",
+            f"%%| label: {label}",
+            f'%%| fig-cap: "{caption}"',
+            "%%| echo: true",
+            diagram.strip(),
+            "```",
+        ]
+    )
+    display(Markdown(block))
+```
+
+Al abrir el notebook por separado, la presentación del bloque dependerá del visor que utilicemos. En nuestro caso es <strong><font color='dodgerblue'>Quarto</font></strong> el que interpreta las opciones, numera la figura y resuelve las referencias cruzadas.
+
+### Un esquema leído desde la base de datos
+
+En las clases de <strong><font color='darkmagenta'>Pandas</font></strong> consultamos <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong> con <strong><font color='firebrick'>SQL</font></strong> y unimos sus tablas mediante sus columnas comunes. Ese conocimiento del esquema vivía en nuestra cabeza. <strong><font color='dodgerblue'>SQLite</font></strong> guarda la descripción de la base en la propia base: La tabla especial `sqlite_master` contiene el nombre y la definición de cada tabla, y dos instrucciones llamadas `PRAGMA` entregan los detalles. `PRAGMA table_info(tabla)` devuelve una fila por columna, con su nombre, su tipo y si forma parte de la clave primaria (`pk`), y `PRAGMA foreign_key_list(tabla)` devuelve las claves foráneas declaradas.
+
+**Ejemplo 1.17 – El esquema de `mrds_chile.sqlite`:** Leamos el esquema de la base de depósitos y dibujémoslo como un diagrama entidad–relación. Comencemos por las tablas, sus columnas y sus claves foráneas declaradas:
+
+```{python}
+# Leemos los nombres de las tablas, sus columnas y sus claves foráneas declaradas.
+with sqlite3.connect("datasets/mrds_chile.sqlite") as connection:
+    table_names = pd.read_sql(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        connection,
+    )["name"].tolist()
+    table_columns = {
+        table_i: pd.read_sql(f"PRAGMA table_info({table_i})", connection)
+        for table_i in table_names
+    }
+    declared_keys = {
+        table_i: pd.read_sql(f"PRAGMA foreign_key_list({table_i})", connection)
+        for table_i in table_names
+    }
+
+# Resumimos cada tabla con su número de columnas, de claves primarias y de claves foráneas.
+pd.DataFrame(
+    {
+        "columns": {table_i: len(table_columns[table_i]) for table_i in table_names},
+        "primary_keys": {
+            table_i: int(table_columns[table_i]["pk"].gt(0).sum())
+            for table_i in table_names
+        },
+        "foreign_keys": {table_i: len(declared_keys[table_i]) for table_i in table_names},
+    }
+)
+```
+
+La base tiene tres tablas, pero ninguna declara una clave primaria ni una clave foránea. Es lo habitual cuando una base se construye escribiendo DataFrames con `to_sql()`, como hicimos en las clases de <strong><font color='darkmagenta'>Pandas</font></strong>: Las tablas se crean con sus columnas y sus tipos, pero sin restricciones. Las relaciones existen en los datos, no en el esquema. Por eso las declaramos nosotros, con lo que sabemos de la base: Cada depósito se identifica por `dep_id`; cada fila de `commodities` asocia un depósito con una materia prima, de modo que su clave es el par `dep_id` y `commodity`, y la columna `prod_size` de `deposits` usa los códigos de `production_sizes`:
+
+```{python}
+# Declaramos las claves primarias que la base no declara.
+primary_keys = {
+    "commodities": ["dep_id", "commodity"],
+    "deposits": ["dep_id"],
+    "production_sizes": ["code"],
+}
+
+# Declaramos las relaciones, con su cardinalidad en la notación de Mermaid.
+relationships = pd.DataFrame(
+    [
+        ("deposits", "||--|{", "commodities", "contiene", "dep_id", "dep_id"),
+        ("production_sizes", "|o..o{", "deposits", "clasifica", "code", "prod_size"),
+    ],
+    columns=["parent", "cardinality", "child", "label", "parent_key", "child_key"],
+)
+
+relationships
+```
+
+Una cardinalidad declarada es una afirmación sobre los datos, y podemos verificarla. La relación `deposits ||--|{ commodities` afirma que todo depósito tiene al menos una materia prima y que toda fila de `commodities` corresponde a un depósito existente. La relación `production_sizes |o..o{ deposits` afirma que cada depósito tiene cero o un código de tamaño, y que todo código usado existe en la tabla de códigos. Contemos las filas que contradicen cada afirmación:
+
+```{python}
+# Contamos las filas que contradicen las cardinalidades declaradas.
+with sqlite3.connect("datasets/mrds_chile.sqlite") as connection:
+    checks = pd.read_sql(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM deposits
+             WHERE dep_id NOT IN (SELECT dep_id FROM commodities))
+                AS deposits_without_commodity,
+            (SELECT COUNT(*) FROM commodities
+             WHERE dep_id NOT IN (SELECT dep_id FROM deposits))
+                AS orphan_commodities,
+            (SELECT COUNT(*) FROM deposits
+             WHERE prod_size IS NOT NULL
+               AND prod_size NOT IN (SELECT code FROM production_sizes))
+                AS unknown_size_codes,
+            (SELECT COUNT(*) FROM deposits WHERE prod_size IS NULL)
+                AS deposits_without_size
+        """,
+        connection,
+    )
+
+checks.T
+```
+
+Las tres primeras cuentas son cero: Las cardinalidades que declaramos se cumplen en los datos. La última confirma que el extremo `|o` es correcto, porque 150 depósitos no tienen código de tamaño. Escribamos ahora una función que convierta las columnas, las claves y las relaciones en el texto de un diagrama entidad–relación. Para cada tabla, recorremos sus columnas y marcamos con `PK` las que forman la clave primaria y con `FK` las que aparecen como clave de una tabla hija:
+
+```{python}
+def er_diagram_text(table_columns, primary_keys, relationships):
+    """
+    Escribe el texto de un diagrama entidad-relación de Mermaid.
+
+    Parámetros:
+    -----------
+    table_columns : Diccionario con el resultado de PRAGMA table_info por tabla.
+    primary_keys : Diccionario con la lista de columnas de la clave primaria.
+    relationships : DataFrame con las relaciones entre tablas.
+
+    Retorna:
+    --------
+    Texto del diagrama, con su bloque de configuración.
+    """
+    # Comenzamos con la configuración y las relaciones entre tablas.
+    lines = [
+        "---",
+        "config:",
+        "  themeVariables:",
+        '    lineColor: "#9CA3AF"',
+        "---",
+        "erDiagram",
+    ]
+    for row_i in relationships.itertuples():
+        lines.append(f'    {row_i.parent} {row_i.cardinality} {row_i.child} : "{row_i.label}"')
+
+    # Agregamos las columnas de cada tabla, con sus claves.
+    for table_i, columns_i in table_columns.items():
+        foreign_i = set(relationships.loc[relationships["child"] == table_i, "child_key"])
+        lines.append(f"    {table_i} {{")
+        for column_j in columns_i.itertuples():
+            keys_j = []
+            if column_j.name in primary_keys.get(table_i, []):
+                keys_j.append("PK")
+            if column_j.name in foreign_i:
+                keys_j.append("FK")
+            lines.append(f"        {column_j.type} {column_j.name} {', '.join(keys_j)}".rstrip())
+        lines.append("    }")
+    return "\n".join(lines)
+```
+
+Ejecutamos la función y miramos las primeras líneas del texto que produce:
+
+```{python}
+# Escribimos el texto del diagrama a partir del esquema leído.
+mrds_er_text = er_diagram_text(
+    table_columns,
+    primary_keys,
+    relationships,
+)
+
+print("\n".join(mrds_er_text.splitlines()[:14]))
+```
+
+Comparemos las primeras líneas que acabamos de imprimir con las del ejemplo (1.12). ¿Reconocen los nombres de las tablas? Revisemos ahora el código completo y, en particular, qué columnas aparecen marcadas como claves primarias.
+
+```{python}
+# Mostramos el diagrama entidad-relación generado.
+show_mermaid(
+    mrds_er_text,
+    "fig-esquema-mrds-generado",
+    "Esquema de <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong> generado desde la propia base con `sqlite_master` y `PRAGMA table_info`. Las columnas y sus tipos provienen de la base; las claves primarias y las relaciones, que la base no declara, las declaramos nosotros y verificamos que los datos las cumplen.",
+)
+```
+
+El diagrama resume en una figura lo que en las clases de <strong><font color='darkmagenta'>Pandas</font></strong> fuimos descubriendo consulta a consulta: Que la tabla de depósitos es el centro, que las materias primas viven en una tabla aparte porque un depósito puede tener varias, y que el tamaño de producción es un código que se traduce en otra tabla. Si mañana agregamos una columna a `deposits`, basta con volver a ejecutar el bloque para que el diagrama la incluya. Las relaciones, en cambio, seguirán dependiendo de nuestra declaración, y por eso conviene acompañarlas siempre de la verificación que hicimos: Un diagrama que afirma una cardinalidad que los datos no cumplen es peor que no tener diagrama. ◼︎
+
+### Un circuito escrito desde una tabla
+
+El ejemplo (1.2) guardó el circuito de molienda en la tabla `flowsheet_edges`. Esa tabla puede alimentar también un diagrama de <strong><font color='dodgerblue'>Mermaid</font></strong>, y al escribirlo desde Python podemos aplicar las convenciones del blog de forma automática.
+
+**Ejemplo 1.18 – El circuito de molienda desde su tabla de aristas:** Escribamos una función que convierta una tabla de aristas en un diagrama de flujo. Los nombres de los equipos tienen espacios y tildes, que no sirven como identificadores, de modo que le asignamos a cada equipo un identificador neutro, `n0`, `n1` y siguientes, en el orden en que aparece. Los rótulos los partimos con `textwrap.wrap()`, que divide un texto en líneas de un ancho máximo sin cortar palabras, y unimos las líneas con `<br/>`: Es la convención de los cortes manuales, aplicada por el programa. Cada equipo recibe además una forma y una clase según su función:
+
+```{python}
+def flowchart_text(edges, node_roles, role_shapes, role_styles, width=20):
+    """
+    Escribe el texto de un diagrama de flujo de Mermaid a partir de una tabla de aristas.
+
+    Parámetros:
+    -----------
+    edges : DataFrame con las columnas source, target y stream.
+    node_roles : Diccionario con la función de cada nodo; los demás usan "default".
+    role_shapes : Diccionario con los delimitadores de la forma de cada función.
+    role_styles : Diccionario con las propiedades de la clase de cada función.
+    width : Número máximo de caracteres por línea de los rótulos.
+
+    Retorna:
+    --------
+    Texto del diagrama.
+    """
+    # Asignamos un identificador neutro a cada nodo, en orden de aparición.
+    names = pd.unique(edges[["source", "target"]].to_numpy().ravel())
+    node_ids = {name_i: f"n{i}" for i, name_i in enumerate(names)}
+
+    # Partimos un texto en líneas breves, unidas con saltos de línea de Mermaid.
+    def wrap(text):
+        return "<br/>".join(textwrap.wrap(text, width=width))
+
+    lines = ["flowchart TB"]
+
+    # Declaramos cada nodo con su forma y su clase.
+    for name_i, id_i in node_ids.items():
+        role_i = node_roles.get(name_i, "default")
+        opening_i, closing_i = role_shapes[role_i]
+        lines.append(f'    {id_i}{opening_i}"{wrap(name_i)}"{closing_i}:::{role_i}')
+
+    # Agregamos las aristas con sus rótulos.
+    for row_i in edges.itertuples():
+        lines.append(
+            f'    {node_ids[row_i.source]} -->|"{wrap(row_i.stream)}"| {node_ids[row_i.target]}'
+        )
+
+    # Definimos una clase por función.
+    for role_i, style_i in role_styles.items():
+        lines.append(f"    classDef {role_i} {style_i}")
+    return "\n".join(lines)
+```
+
+Notemos que la clase `default` se asigna también de forma explícita a los equipos sin función especial. No es necesario, porque <strong><font color='dodgerblue'>Mermaid</font></strong> la aplica sola, pero hace que todas las líneas de nodos tengan la misma forma y simplifica la función. Definimos ahora la función, la forma y el estilo de los elementos del circuito, con la paleta del blog:
+
+```{python}
+# Asignamos una función a los elementos que no son equipos de proceso.
+flowsheet_roles = {
+    "Acopio de gruesos": "ore",
+    "Molino SAG": "mill",
+    "Flotación": "product",
+}
+
+# Definimos la forma de cada función con sus delimitadores de Mermaid.
+flowsheet_shapes = {
+    "ore": ("[(", ")]"),
+    "mill": ("(", ")"),
+    "product": ("([", "])"),
+    "default": ("[", "]"),
+}
+
+# Definimos la clase de cada función con la paleta del blog.
+flowsheet_styles = {
+    "ore": "fill:#7A5A16,stroke:#FCD34D,stroke-width:2px,color:#FFFFFF",
+    "mill": "fill:#8B1E2D,stroke:#F19CA8,stroke-width:2px,color:#FFFFFF",
+    "product": "fill:#12615A,stroke:#5EEAD4,stroke-width:2px,color:#FFFFFF",
+    "default": "fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF",
+}
+
+# Escribimos el texto del diagrama a partir de la tabla de aristas.
+flowsheet_text = flowchart_text(
+    flowsheet_edges,
+    flowsheet_roles,
+    flowsheet_shapes,
+    flowsheet_styles,
+)
+
+print(f"Líneas del diagrama: {len(flowsheet_text.splitlines())}")
+```
+
+Fíjense en las formas que asignamos a los nodos según su función. En el código que precede a la figura podemos revisar también dónde insertamos los saltos de línea de cada rótulo.
+
+```{python}
+# Mostramos el circuito escrito desde la tabla de aristas.
+show_mermaid(
+    flowsheet_text,
+    "fig-circuito-generado",
+    "El circuito de molienda escrito desde la tabla `flowsheet_edges` del ejemplo (1.2). Los rótulos se partieron automáticamente en líneas de no más de 20 caracteres. El acopio se representa en ocre, el molino SAG en rojo, flotación, destino del circuito, en verde azulado y los demás equipos en gris.",
+)
+```
+
+Comparemos la @fig-circuito-generado con la @fig-circuito-networkx, construida a partir de la misma tabla. No asignamos ninguna etapa y, sin embargo, <strong><font color='dodgerblue'>dagre</font></strong> ubicó los equipos en capas que siguen el avance del mineral, porque la eliminación de ciclos y la asignación de capas de la ecuación (1.1) hacen ese trabajo. Lo que perdimos respecto de la @fig-circuito-estilos son las decisiones que un programa no puede inferir de la tabla, como distinguir con aristas gruesas el recorrido principal del mineral. Si esas decisiones importan, podemos agregar a la tabla una columna con el tipo de corriente y traducirla al trazo de cada arista; la función crece, pero la tabla sigue siendo la única fuente del circuito. ◼︎
+
+### Diagramas con datos
+
+Varios tipos de diagrama de <strong><font color='dodgerblue'>Mermaid</font></strong> representan cantidades: El gráfico de torta (`pie`), el gráfico de barras y líneas (`xychart`), el diagrama de Sankey (`sankey`), el treemap (`treemap-beta`) y el radar (`radar-beta`). Son mucho más limitados que sus equivalentes de <strong><font color='darkmagenta'>Matplotlib</font></strong> y <strong><font color='darkmagenta'>Plotly</font></strong>, que estudiamos en los módulos anteriores: No tienen etiquetas emergentes, sus ejes admiten pocas opciones y no escalan a muchos datos. Su ventaja es otra. Viven donde no hay Python: En el archivo README de un repositorio, que <strong><font color='dodgerblue'>GitHub</font></strong> y <strong><font color='dodgerblue'>GitLab</font></strong> dibujan directamente; en la documentación de un proyecto, o en un informe en Markdown que alguien editará sin ejecutar código. Y cuando los generamos desde Python, el número que aparece en el diagrama es el mismo que calculamos, sin transcripciones.
+
+Comencemos por el diagrama de Sankey, el más útil en una planta. Un **diagrama de Sankey** representa flujos entre nodos con bandas cuyo ancho es proporcional a la magnitud del flujo. En <strong><font color='dodgerblue'>Mermaid</font></strong>, su texto es simplemente una tabla en formato CSV, con tres columnas: Origen, destino y valor. Un nombre que contenga una coma se escribe entre comillas dobles. Ojo con las tildes: En la versión 11.12, el analizador sintáctico del Sankey sólo acepta caracteres ASCII en los nombres, ni siquiera entre comillas, como comprobamos al preparar el ejemplo siguiente. Por eso escogimos nombres que no las necesitan.
+
+**Ejemplo 1.19 – El balance de agua de una concentradora:** Dibujemos el balance de agua de una planta concentradora que trata 2000 t/h de mineral seco. Los valores son sintéticos, pero calculados para que el balance cierre con magnitudes verosímiles. La pulpa de flotación tiene un 35% de sólidos, de modo que la planta mueve unos 3700 m³/h de agua. De ellos, 3540 m³/h salen con el relave hacia los espesadores y 160 m³/h con el concentrado. El relave espesado sale con un 62% de sólidos: Las 1940 t/h de sólidos arrastran 1189 m³/h de agua hacia el tranque, y los espesadores recuperan el resto. El concentrado, unas 60 t/h, sale del filtro con un 9% de humedad, unos 6 m³/h. En el tranque se recuperan 400 m³/h, y el resto se pierde por evaporación, por retención en los poros del relave depositado y por infiltración. El mineral, con un 3% de humedad, aporta 62 m³/h, y el agua fresca repone lo que se pierde.
+
+Un balance exige que, en cada nodo interior $v$, el caudal que entra sea igual al que sale. Si $Q_{uv}$ es el caudal de agua desde el nodo $u$ hacia el nodo $v$, en m³/h:
+
+::: {.eq-scroll}
+$$
+\sum_{u} Q_{uv} = \sum_{w} Q_{vw}
+\tag{1.3}
+$$
+:::
+
+Hay un obstáculo. El agua recuperada vuelve a la planta, de modo que el balance tiene ciclos, y el diagrama de Sankey de <strong><font color='dodgerblue'>Mermaid</font></strong> no los admite: Su algoritmo ordena los nodos en columnas de izquierda a derecha, y un flujo de regreso lo rompe. La solución habitual es cortar el ciclo: Dibujamos el agua recuperada dos veces, como un destino a la derecha (“Retorno a la planta”) y como una fuente a la izquierda (“Agua recuperada”), y verificamos que ambos valores coincidan. Con `showValues` el diagrama muestra el valor de cada nodo junto a su nombre, y `linkColor: source` pinta cada banda con el color de su origen:
+
+```{mermaid}
+%%| label: fig-sankey-agua
+%%| fig-cap: "Balance de agua sintético de una concentradora que trata 2000 t/h, en m³/h. El ciclo del agua recuperada se cortó: Los 2905 m³/h que vuelven a la planta desde los espesadores y el tranque (Retorno a la planta) son los mismos que entran a ella como Agua recuperada. Las pérdidas (agua retenida en los poros del relave, evaporada, infiltrada y humedad del concentrado) suman 795 m³/h, igual que el agua fresca y la humedad del mineral."
+%%| echo: true
+---
+config:
+  sankey:
+    showValues: true
+    linkColor: source
+    nodeAlignment: justify
+  themeCSS: ".node-labels text { fill: var(--mermaid-fg-color) !important; } .link { mix-blend-mode: normal !important; stroke-opacity: 0.45 !important; }"
+---
+sankey
+Agua recuperada,Planta concentradora,2905
+Agua fresca,Planta concentradora,733
+Humedad del mineral,Planta concentradora,62
+Planta concentradora,Espesadores de relaves,3540
+Planta concentradora,Espesador de concentrado,160
+Espesadores de relaves,Retorno a la planta,2351
+Espesadores de relaves,Tranque de relaves,1189
+Espesador de concentrado,Retorno a la planta,154
+Espesador de concentrado,Humedad del concentrado,6
+Tranque de relaves,Retorno a la planta,400
+Tranque de relaves,Retenida en poros,480
+Tranque de relaves,Agua evaporada,260
+Tranque de relaves,Agua infiltrada,49
+```
+
+Verifiquemos la ecuación (1.3) en cada nodo interior. A la planta entran 2905 + 733 + 62 = 3700 m³/h y salen 3540 + 160 = 3700 m³/h. Los espesadores de relaves reciben 3540 m³/h y entregan 2351 + 1189 = 3540 m³/h; el tranque recibe 1189 m³/h y entrega 400 + 480 + 260 + 49 = 1189 m³/h. Por último, el retorno a la planta suma 2351 + 154 + 400 = 2905 m³/h, el valor con que el agua recuperada entra a la planta: El corte del ciclo es consistente.
+
+El diagrama muestra de un vistazo una idea que la tabla de caudales oculta: El agua fresca, que es la que se compra, se extrae de un acuífero o se desaliniza, es apenas un 20% del agua que circula por la planta, y su magnitud la fija lo que se pierde, no lo que se usa. Para reducir el consumo de agua fresca hay que actuar sobre las pérdidas, y el diagrama dice cuál es la mayor: La retención en los poros del relave, que a su vez depende de cuánto se espese el relave antes de enviarlo al tranque. Con un relave espesado al 65% de sólidos, el agua que arrastra bajaría de 1189 a unos 1045 m³/h, y esa diferencia se recuperaría en los espesadores. ◼︎
+
+Los demás diagramas de datos los escribiremos desde Python. Definimos primero, como constantes, los bloques de configuración que fijan la paleta del blog y los colores de los textos en cada tipo de diagrama, siguiendo el camino de `themeVariables` y `themeCSS` que describimos en el ejemplo (1.7):
+
+```{python}
+# Configuración del gráfico de torta: Sectores con la paleta y textos del sitio.
+PIE_CONFIG = """
+---
+config:
+  theme: base
+  themeVariables:
+    pie1: "#7A5A16"
+    pie2: "#12615A"
+    pieOpacity: 1
+    pieStrokeColor: "#FFFFFF"
+    pieOuterStrokeColor: "#9CA3AF"
+    pieSectionTextColor: "#FFFFFF"
+  themeCSS: ".pieTitleText, .legend text { fill: var(--mermaid-fg-color) !important; }"
+---
+"""
+
+# Configuración del gráfico de barras: Fondo transparente y textos del sitio.
+XYCHART_CONFIG = """
+---
+config:
+  theme: base
+  themeVariables:
+    xyChart:
+      backgroundColor: "transparent"
+      plotColorPalette: "#1E3A5F, #F19CA8"
+      xAxisLineColor: "#9CA3AF"
+      yAxisLineColor: "#9CA3AF"
+      xAxisTickColor: "#9CA3AF"
+      yAxisTickColor: "#9CA3AF"
+  themeCSS: "text { fill: var(--mermaid-fg-color) !important; }"
+---
+"""
+
+# Configuración del diagrama de Sankey: Bandas del color de su origen.
+SANKEY_CONFIG = """
+---
+config:
+  sankey:
+    showValues: true
+    linkColor: source
+  themeCSS: >-
+    .node-labels text { fill: var(--mermaid-fg-color) !important; }
+    .link { mix-blend-mode: normal !important; stroke-opacity: 0.45 !important; }
+---
+"""
+```
+
+Estos bloques comienzan y terminan con un salto de línea por comodidad de escritura; `show_mermaid()` los elimina con `strip()` al armar el bloque. Para que las reglas largas de `themeCSS` no produzcan líneas interminables, las escribimos con el indicador `>-` de YAML, que une las líneas siguientes en una sola cadena separada por espacios. Ese signo `>` pertenece a la sintaxis de YAML y no queda dentro de la cadena, de modo que no choca con la restricción que vimos para `themeCSS`.
+
+**Ejemplo 1.20 – El destino del material acarreado:** Con los ciclos de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, respondamos tres preguntas sobre el material que movió la flota en tres días: Qué fracción fue al chancador y qué fracción al botadero, cuánto movió cada camión y desde qué frentes salió el material de cada destino. Calculemos los tonelajes, en miles de toneladas (kt), agrupando las cargas útiles por destino, por camión y por cota de origen y destino:
+
+```{python}
+# Calculamos el tonelaje por destino, en kt.
+tonnage_by_sink = (
+    haul
+    .groupby("sink")["payload_t"]
+    .sum()
+    .div(1000)
+    .round(1)
+)
+
+# Calculamos el tonelaje por camión, en kt.
+tonnage_by_truck = (
+    haul
+    .groupby("machine")["payload_t"]
+    .sum()
+    .div(1000)
+    .round(1)
+)
+
+# Calculamos el tonelaje por cota de origen y destino, en kt.
+tonnage_by_bench = (
+    haul
+    .groupby(["source_z", "sink"])["payload_t"]
+    .sum()
+    .div(1000)
+    .round(1)
+    .reset_index()
+)
+
+print(tonnage_by_sink)
+print(f"Media por camión: {tonnage_by_truck.mean():.1f} kt")
+```
+
+La flota movió 285.7 kt en tres días: 211.7 kt al chancador primario y 74.0 kt al botadero. Escribamos el gráfico de torta. Su texto declara el título y una línea por sector, con el nombre entre comillas y el valor después de dos puntos; la opción `showData` agrega el valor a la leyenda:
+
+```{python}
+# Escribimos el gráfico de torta del tonelaje por destino.
+pie_lines = [f'    "{sink_i}" : {tonnage_i}' for sink_i, tonnage_i in tonnage_by_sink.items()]
+sink_pie_text = PIE_CONFIG + "pie showData title Tonelaje por destino (kt)\n" + "\n".join(pie_lines)
+
+print(f"Destinos representados: {len(pie_lines)}")
+```
+
+Comparemos los valores que siguen al nombre de cada destino con los tonelajes que calculamos anteriormente.
+
+```{python}
+# Mostramos el gráfico de torta generado.
+show_mermaid(
+    sink_pie_text,
+    "fig-torta-destinos",
+    "Tonelaje acarreado por destino durante los tres días de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, en kt, en un gráfico de torta de <strong><font color='dodgerblue'>Mermaid</font></strong> generado desde Python. El mineral enviado al chancador se representa en ocre y el estéril enviado al botadero, en verde azulado.",
+)
+```
+
+Tres de cada cuatro toneladas fueron mineral. Con sólo dos categorías, la torta funciona: El ángulo de un cuarto de vuelta se reconoce sin esfuerzo. Con más categorías, comparar ángulos se vuelve difícil, y conviene un gráfico de barras. Construyamos uno con el tonelaje de cada camión y una línea con la media de la flota. El `xychart` declara las categorías del eje horizontal entre corchetes, el título y el rango del eje vertical, y una serie por línea, `bar` o `line`, con sus valores entre corchetes:
+
+```{python}
+# Escribimos el gráfico de barras del tonelaje por camión, con la media de la flota.
+trucks = ", ".join(tonnage_by_truck.index)
+truck_values = ", ".join(f"{value_i}" for value_i in tonnage_by_truck)
+fleet_mean = ", ".join([f"{tonnage_by_truck.mean():.1f}"] * len(tonnage_by_truck))
+truck_xychart_text = XYCHART_CONFIG + "\n".join(
+    [
+        "xychart",
+        '    title "Tonelaje por camión"',
+        f"    x-axis [{trucks}]",
+        '    y-axis "Tonelaje (kt)" 0 --> 45',
+        f"    bar [{truck_values}]",
+        f"    line [{fleet_mean}]",
+    ]
+)
+
+print(f"Camiones representados: {len(tonnage_by_truck)}")
+```
+
+Fíjense en el orden en que aparecen los camiones en el eje horizontal. Es el mismo que utilizamos al construir la serie de tonelajes.
+
+```{python}
+# Mostramos el gráfico de barras generado.
+show_mermaid(
+    truck_xychart_text,
+    "fig-xychart-camiones",
+    "Tonelaje acarreado por cada camión en los tres días de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, en kt. La línea marca la media de la flota. El gráfico es un `xychart` de <strong><font color='dodgerblue'>Mermaid</font></strong> generado desde Python.",
+)
+```
+
+Los ocho camiones movieron entre 34.3 y 37.3 kt, con una media de 35.7 kt. El `xychart` deja ver esa dispersión moderada, pero no permite mucho más: No hay etiqueta emergente para leer el valor exacto de cada barra ni forma de agregar barras de error. Para un análisis de la productividad por camión volveríamos a <strong><font color='darkmagenta'>Plotly</font></strong>; para el README del repositorio del modelo de despacho, este gráfico basta.
+
+Finalmente, el diagrama de Sankey de los frentes. Cada fila de `tonnage_by_bench` es un flujo desde una cota de origen hacia un destino, de modo que el texto del diagrama es casi la tabla misma:
+
+```{python}
+# Escribimos el diagrama de Sankey del tonelaje por cota de origen y destino.
+sankey_lines = [
+    f"Cota {row_i.source_z} m,{row_i.sink},{row_i.payload_t}"
+    for row_i in tonnage_by_bench.itertuples()
+]
+bench_sankey_text = SANKEY_CONFIG + "sankey\n" + "\n".join(sankey_lines)
+
+print(f"Flujos representados: {len(sankey_lines)}")
+```
+
+Leamos cada fila del diagrama de Sankey como una terna compuesta por la cota de origen, el destino y el tonelaje transportado.
+
+```{python}
+# Mostramos el diagrama de Sankey generado.
+show_mermaid(
+    bench_sankey_text,
+    "fig-sankey-frentes",
+    "Tonelaje acarreado desde cada cota de carguío hacia cada destino en los tres días de <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong>, en kt. El ancho de cada banda es proporcional al tonelaje; los colores de los nodos los asigna <strong><font color='dodgerblue'>Mermaid</font></strong> y cada banda toma el color de su origen.",
+)
+```
+
+El diagrama de Sankey agrega una dimensión que la torta no tenía: El origen. Las cotas 110 y 190 sólo enviaron mineral, mientras que las cotas 185 y 290 enviaron tanto mineral como estéril, de modo que en esos frentes la pala trabaja en el contacto entre ambos. Ese contacto es justamente donde una mala asignación de destino, mineral al botadero o estéril al chancador, cuesta más, y donde convendría revisar con más cuidado el control de leyes. Los colores de los nodos, eso sí, no tienen significado: <strong><font color='dodgerblue'>Mermaid</font></strong> los asigna de una paleta propia, y el diagrama de Sankey no permite fijarlos nodo por nodo. ◼︎
+
+El treemap y el radar completan los diagramas con datos. Un **treemap** representa una jerarquía mediante rectángulos anidados, con un área proporcional al valor de cada elemento; su texto declara la jerarquía con la sangría, igual que el mapa mental, y los valores después de dos puntos. Un **radar** representa varias variables en ejes que parten de un mismo centro, y une los valores de cada serie con un polígono.
+
+**Ejemplo 1.21 – El origen y el perfil del mineral de cada mina:** Con <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, dibujemos primero de dónde provino el mineral enviado a chancado entre 2017 y 2021, en millones de toneladas (Mt), con la jerarquía mina, fase o acopio. Para que el treemap no se llene de rectángulos diminutos, conservamos las tres fases o acopios de mayor tonelaje de cada mina y agrupamos el resto:
+
+```{python}
+# Sumamos el tonelaje de cada fase o acopio, en Mt.
+tonnage_by_pushback = (
+    mineralogy
+    .groupby(["mine", "pushback"])["tonnage_kt"]
+    .sum()
+    .div(1000)
+)
+
+# Escribimos la jerarquía del treemap: Las tres fases o acopios mayores de cada mina.
+treemap_lines = ['"Mineral enviado a chancado"']
+for mine_i, tonnage_i in tonnage_by_pushback.groupby(level="mine"):
+    tonnage_i = tonnage_i.droplevel("mine").sort_values(ascending=False)
+    if len(tonnage_i) == 1:
+        treemap_lines.append(f'    "{mine_i}": {tonnage_i.iloc[0]:.1f}')
+        continue
+    treemap_lines.append(f'    "{mine_i}"')
+    for pushback_j, value_j in tonnage_i.head(3).items():
+        treemap_lines.append(f'        "{pushback_j}": {value_j:.1f}')
+    treemap_lines.append(f'        "Otras": {tonnage_i.iloc[3:].sum():.1f}')
+
+print("\n".join(treemap_lines))
+```
+
+Agregamos el bloque de configuración, con la paleta del blog por sección y el formato de los valores con un decimal (`valueFormat: ".1f"`), que evita la coma de miles con que el treemap escribe los números por defecto:
+
+```{python}
+# Configuración del treemap: Paleta por sección, valores con un decimal y textos blancos.
+TREEMAP_CONFIG = """
+---
+config:
+  theme: base
+  themeVariables:
+    cScale0: "#7A5A16"
+    cScale1: "#12615A"
+    cScale2: "#1E3A5F"
+    cScale3: "#374151"
+  treemap:
+    valueFormat: ".1f"
+  themeCSS: >-
+    .treemapLabel, .treemapValue, .treemapSectionLabel, .treemapSectionValue
+    { fill: #FFFFFF !important; }
+---
+"""
+
+# Escribimos el texto completo del treemap.
+origin_treemap_text = TREEMAP_CONFIG + "treemap-beta\n" + "\n".join(treemap_lines)
+```
+
+Revisemos la sangría de las líneas que describen cada nivel de la jerarquía antes de comparar las áreas de los rectángulos.
+
+```{python}
+# Mostramos el treemap generado.
+show_mermaid(
+    origin_treemap_text,
+    "fig-treemap-origen",
+    "Origen del mineral enviado a chancado entre 2017 y 2021 según <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>, en Mt. El área de cada rectángulo es proporcional a su tonelaje; dentro de la Mina A se muestran las tres fases o acopios de mayor tonelaje y el resto se agrupa en Otras.",
+)
+```
+
+La Mina A aportó 221.0 de los 284.2 Mt, y una sola de sus fases, la A-002, 126.8 Mt, más que las minas B y D juntas. El treemap comunica bien esa concentración, porque comparar áreas de rectángulos alineados es más fácil que comparar ángulos. Notemos también que el tercer origen de la Mina A es un acopio, el A-011, y que en total sus acopios aportaron 61.4 Mt, el 28% del mineral de esa mina: Una parte importante del mineral no vino directo de las fases, sino de material remanejado, lo que importa al interpretar su ley y su dureza.
+
+Dibujemos ahora el perfil del mineral de cada mina en un radar, con cinco variables: El índice de trabajo de Bond, el índice de potencia SAG, la ley de cobre y el contenido de caolinita y de muscovita, dos minerales de arcilla. Cada variable tiene su propia unidad, de modo que no podemos dibujarlas en un mismo eje sin normalizarlas. Calculamos la media de cada variable en cada mina, ponderada por el tonelaje, y la dividimos por el máximo entre las tres minas, de modo que la mina con el mayor valor de cada variable queda en 1. Calculamos la media ponderada de cada variable con `np.average()`, descartando los registros con `NaN`:
+
+```{python}
+# Calculamos la media de cada variable ponderada por el tonelaje, para cada mina.
+profile_variables = ["met_wi", "met_spi", "grade_cut", "clay_cao", "clay_mus"]
+mine_profile = pd.DataFrame(
+    {
+        variable_i: {
+            mine_j: np.average(
+                group_j.dropna(subset=[variable_i, "tonnage_kt"])[variable_i],
+                weights=group_j.dropna(subset=[variable_i, "tonnage_kt"])["tonnage_kt"],
+            )
+            for mine_j, group_j in mineralogy.groupby("mine")
+        }
+        for variable_i in profile_variables
+    }
+)
+
+# Normalizamos cada variable por su máximo entre las minas.
+mine_profile_normalized = mine_profile / mine_profile.max()
+
+mine_profile.round(2)
+```
+
+El radar declara cada eje con un identificador y un rótulo entre comillas, y cada serie con su nombre y sus valores entre llaves, en el orden de los ejes. Escribimos el texto con la paleta del blog en las series:
+
+```{python}
+# Configuración del radar: Paleta por serie, polígonos rectos y textos del sitio.
+RADAR_CONFIG = """
+---
+config:
+  theme: base
+  themeVariables:
+    cScale0: "#FCD34D"
+    cScale1: "#5EEAD4"
+    cScale2: "#F19CA8"
+  radar:
+    curveTension: 0
+  themeCSS: >-
+    .radarAxisLabel, .radarLegendText, .radarTitle { fill: var(--mermaid-fg-color) !important; }
+    .radarGraticule { fill: none !important; stroke: #9CA3AF !important; }
+    .radarAxisLine { stroke: #9CA3AF !important; }
+---
+"""
+
+# Escribimos los ejes y una serie por mina, con los valores normalizados.
+axis_labels = {
+    "met_wi": "Wi",
+    "met_spi": "SPI",
+    "grade_cut": "Ley de Cu",
+    "clay_cao": "Caolinita",
+    "clay_mus": "Muscovita",
+}
+axes_line = ", ".join(f'{variable_i}["{label_i}"]' for variable_i, label_i in axis_labels.items())
+curve_lines = [
+    f'    curve c{i}["{mine_i}"]{{{", ".join(f"{value_j:.2f}" for value_j in row_i)}}}'
+    for i, (mine_i, row_i) in enumerate(mine_profile_normalized.iterrows())
+]
+mine_radar_text = RADAR_CONFIG + "\n".join(
+    [
+        "radar-beta",
+        f"    axis {axes_line}",
+        *curve_lines,
+        "    max 1",
+        "    min 0",
+    ]
+)
+
+print(f"Líneas del diagrama: {len(mine_radar_text.splitlines())}")
+```
+
+Identifiquemos primero los ejes del radar y luego las series que corresponden a cada mina.
+
+```{python}
+# Mostramos el radar generado.
+show_mermaid(
+    mine_radar_text,
+    "fig-radar-minas",
+    "Perfil del mineral de cada mina según <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong>: Medias ponderadas por tonelaje del índice de trabajo de Bond (Wi), del índice de potencia SAG (SPI), de la ley de cobre y del contenido de caolinita y muscovita, cada una dividida por su máximo entre las tres minas.",
+)
+```
+
+El radar resume en una figura tres perfiles distintos. La Mina A es la más dura según el índice de Bond y la de más muscovita, con más de cinco veces el contenido de las otras dos. La Mina B tiene el mayor índice de potencia SAG y la mayor caolinita, pero la menor ley. La Mina D tiene la mayor ley y casi no tiene caolinita. Ojo con dos cosas al leer esta figura. La primera es que, al normalizar por el máximo, la escala esconde las magnitudes: Las tres minas tienen índices de Bond entre 12.5 y 13.9 kWh/t, una diferencia del orden del 10%, que en el radar se ve igual de grande que la diferencia entre 0.4% y 4.1% de caolinita. La segunda es que el área del polígono depende del orden de los ejes, de modo que no conviene comparar áreas. La tabla `mine_profile` que imprimimos antes es, para un informe técnico, el complemento necesario de este radar. ◼︎
+
+## Exportar e incrustar diagramas
+
+Un diagrama de <strong><font color='dodgerblue'>Mermaid</font></strong> no siempre termina en una página de <strong><font color='dodgerblue'>Quarto</font></strong>. A veces lo necesitamos en una presentación, en un documento de Word o en un correo. Hay tres caminos para convertirlo en una imagen.
+
+El primero es el **editor en línea** de <strong><font color='dodgerblue'>Mermaid</font></strong>, [Mermaid Live Editor](https://mermaid.live/), que muestra el diagrama a medida que escribimos el texto, señala los errores de sintaxis y permite descargar el resultado como SVG o PNG. Es la forma más rápida de probar una idea. Su enlace para compartir guarda el texto del diagrama codificado en la propia dirección, de modo que no conviene usarlo para diagramas con información reservada de una operación.
+
+El segundo es **mermaid-cli**, el programa de línea de comandos oficial, que se distribuye mediante <strong><font color='dodgerblue'>npm</font></strong>, el gestor de paquetes de <strong><font color='dodgerblue'>Node.js</font></strong>. Su comando `mmdc` lee un archivo con el texto del diagrama, que por convención lleva la extensión `.mmd`, y escribe la imagen. Por dentro abre una instancia invisible de <strong><font color='dodgerblue'>Chrome</font></strong>, igual que <strong><font color='dodgerblue'>Quarto</font></strong> en los formatos que no son HTML. Por ejemplo, para convertir el circuito de molienda en un SVG con fondo transparente y en un PNG con el triple de resolución, ejecutaríamos:
+
+```bash
+# Convertimos el diagrama en un SVG con fondo transparente.
+npx -p @mermaid-js/mermaid-cli mmdc -i circuito.mmd -o circuito.svg -b transparent
+
+# Convertimos el diagrama en un PNG con el triple de resolución.
+npx -p @mermaid-js/mermaid-cli mmdc -i circuito.mmd -o circuito.png -s 3
+```
+
+El comando `npx` descarga y ejecuta el paquete sin instalarlo de forma permanente. Las opciones `-t` y `-c` permiten fijar el tema o un archivo de configuración, y `-C` una hoja de estilo propia. Como mermaid-cli no usa la hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong>, un diagrama sin clases saldrá con los colores del tema por defecto de <strong><font color='dodgerblue'>Mermaid</font></strong>; los diagramas con `classDef`, en cambio, conservan la paleta.
+
+El tercero es dejar que <strong><font color='dodgerblue'>Quarto</font></strong> lo haga: Al generar un documento PDF o Word, convierte cada bloque `{mermaid}` en imagen con la opción `mermaid-format`.
+
+¿SVG o PNG? Un **SVG** es un dibujo vectorial: Se amplía sin perder nitidez, pesa poco y su texto se puede seleccionar y buscar. Un **PNG** es una grilla de píxeles: Pierde nitidez al ampliarlo, pero cualquier programa lo muestra igual. Para una página web o un informe en PDF, el SVG es la mejor opción. Para una presentación, conviene revisar antes. <strong><font color='dodgerblue'>Mermaid</font></strong> escribe los rótulos de los diagramas de flujo como pequeños fragmentos de HTML dentro del SVG, en elementos llamados `foreignObject`, y algunos programas de presentaciones y de edición vectorial no los dibujan: El diagrama aparece con sus cajas, pero sin texto. Hay dos salidas. La primera es la opción `htmlLabels: false` de la configuración, que hace que los rótulos se escriban como texto SVG puro, a cambio de perder el formato HTML dentro de los rótulos. La segunda, más simple, es exportar un PNG con una resolución alta, con la opción `-s 3` del ejemplo.
+
+## Límites de <font color='dodgerblue'>Mermaid</font>
+
+A lo largo de la clase fuimos encontrando los límites de la herramienta: Los colores que la hoja de estilo de <strong><font color='dodgerblue'>Quarto</font></strong> reemplaza, la dirección de los subgrafos que se pierde al conectar sus nodos, las tildes que el diagrama de cuadrante sólo acepta entre comillas y que los diagramas de arquitectura y de Sankey no aceptan en absoluto, el Sankey que no admite ciclos. Son límites puntuales, y casi todos tienen una solución. Hay dos límites de fondo que no la tienen.
+
+El primero es el **control de la posición**. <strong><font color='dodgerblue'>Mermaid</font></strong> no permite fijar las coordenadas de un nodo en un diagrama de flujo: Sólo podemos influir en el algoritmo con las herramientas que reunimos al estudiar la disposición. Si la posición tiene un significado propio, como en el plano de un nivel de producción, la disposición de los equipos en una nave o una sección geológica, el diagrama de flujo no es la herramienta. El diagrama de bloques ayuda cuando basta con una grilla, y más allá de eso conviene dibujar con <strong><font color='darkmagenta'>Matplotlib</font></strong>, que nos da control total de cada coordenada, como hicimos con el esquema acotado del molino en la [clase de texto y anotaciones](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/texto-y-anotaciones/).
+
+El segundo es el **tamaño**. El algoritmo por capas produce dibujos claros cuando cada nodo tiene pocas conexiones y el grafo avanza en una dirección, y se degrada rápidamente cuando muchos nodos se conectan con muchos otros.
+
+**Ejemplo 1.22 – Un grafo demasiado conectado:** En <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong>, muchos depósitos tienen más de una materia prima: El cobre aparece con oro, plata o molibdeno; el plomo, con zinc y plata. Construyamos el grafo de **co-ocurrencia** de las ocho materias primas más frecuentes, en que dos materias primas se conectan si aparecen juntas en al menos un depósito, con el número de depósitos como rótulo de la arista. Leamos las materias primas y contemos los pares, uniendo la tabla consigo misma por `dep_id`:
+
+```{python}
+# Leemos las materias primas de cada depósito.
+with sqlite3.connect("datasets/mrds_chile.sqlite") as connection:
+    commodities = pd.read_sql("SELECT dep_id, commodity FROM commodities", connection)
+
+# Conservamos las ocho materias primas más frecuentes.
+top_commodities = commodities["commodity"].value_counts().head(8).index
+top_rows = commodities[commodities["commodity"].isin(top_commodities)]
+
+# Contamos los depósitos en que aparece cada par de materias primas.
+pairs = (
+    top_rows
+    .merge(top_rows, on="dep_id", suffixes=("_a", "_b"))
+    .query("commodity_a < commodity_b")
+    .groupby(["commodity_a", "commodity_b"])
+    .size()
+    .rename("deposits")
+    .reset_index()
+    .sort_values("deposits", ascending=False)
+)
+
+print(f"Materias primas: {len(top_commodities)}, pares que co-ocurren: {len(pairs)}")
+pairs.head()
+```
+
+Las ocho materias primas forman 28 pares posibles, y 25 de ellos aparecen en al menos un depósito. Traduzcamos los nombres al español y escribamos el grafo con aristas sin flecha, porque la co-ocurrencia no tiene una dirección, con la paleta del blog:
+
+```{python}
+# Traducimos al español los nombres de las materias primas.
+commodity_names = {
+    "Copper": "Cobre",
+    "Gold": "Oro",
+    "Silver": "Plata",
+    "Lead": "Plomo",
+    "Iron": "Hierro",
+    "Zinc": "Zinc",
+    "Molybdenum": "Molibdeno",
+    "Manganese": "Manganeso",
+}
+
+# Escribimos el grafo de co-ocurrencia con aristas sin flecha.
+commodity_ids = {name_i: f"m{i}" for i, name_i in enumerate(top_commodities)}
+cooccurrence_lines = ["flowchart TB"]
+for name_i, id_i in commodity_ids.items():
+    cooccurrence_lines.append(f'    {id_i}["{commodity_names.get(name_i, name_i)}"]')
+for row_i in pairs.itertuples():
+    cooccurrence_lines.append(
+        f"    {commodity_ids[row_i.commodity_a]} ---|{row_i.deposits}| "
+        f"{commodity_ids[row_i.commodity_b]}"
+    )
+cooccurrence_lines.append(
+    "    classDef default fill:#374151,stroke:#9CA3AF,stroke-width:1.5px,color:#FFFFFF"
+)
+cooccurrence_text = "\n".join(cooccurrence_lines)
+```
+
+Antes de seguir las aristas en la figura, escojamos una materia prima y contemos en cuántas de las conexiones del código aparece su identificador.
+
+```{python}
+# Mostramos el grafo de co-ocurrencia generado.
+show_mermaid(
+    cooccurrence_text,
+    "fig-coocurrencia-materias-primas",
+    "Grafo de co-ocurrencia de las ocho materias primas más frecuentes de <strong><font color='forestgreen'>`mrds_chile.sqlite`</font></strong>, dibujado con <strong><font color='dodgerblue'>Mermaid</font></strong>. Cada arista une dos materias primas que aparecen juntas en al menos un depósito y su rótulo indica en cuántos. Con tantas aristas por nodo, el algoritmo por capas no logra separarlas.",
+)
+```
+
+Intentemos responder con la figura una pregunta simple: ¿Con qué materia prima aparece más a menudo el molibdeno? Hay que encontrar el nodo, seguir cada una de sus aristas entre las demás y leer rótulos que se superponen. La tabla `pairs` responde en una línea: El molibdeno aparece en 123 depósitos con cobre, casi cinco veces más que con el oro, su segundo compañero más frecuente, con 25. El problema no es de estilo. El algoritmo por capas asume que el grafo avanza en una dirección, y un grafo de co-ocurrencia no tiene dirección: Casi todos sus nodos se conectan con casi todos, de modo que cualquier asignación de capas produce aristas largas que se cruzan. Para este tipo de grafo, una matriz de co-ocurrencia dibujada como mapa de calor, como los de la [clase de gráficos de correlación con <strong><font color='darkmagenta'>Plotly</font></strong>](/clases/data-analytics/visualizacion-de-datos/visualizacion-interactiva-con-plotly-y-dash/graficos-de-correlacion-con-plotly/), muestra todos los pares sin un solo cruce. ◼︎
+
+¿Habría bastado con contar los nodos para anticipar este problema? En el último ejemplo utilizamos apenas ocho materias primas. Si todas apareciesen de a pares en algún depósito, tendríamos hasta $8(8-1)/2 = 28$ pares distintos. Una cadena de ocho equipos tendría sólo siete conexiones. Para estudiar los pares podríamos utilizar una matriz de coocurrencia o explorar la red con <strong><font color='darkmagenta'>NetworkX</font></strong> y <strong><font color='darkmagenta'>Plotly</font></strong>. Si nos interesase controlar con mayor detalle la disposición de un grafo dirigido, podríamos recurrir a <strong><font color='darkmagenta'>Graphviz</font></strong>.
+
+## Comentarios finales
+
+Volvamos al chancador de pebbles. Agregamos dos líneas al código del circuito de molienda. Si hubiésemos escrito únicamente la primera, habríamos indicado qué alimenta al chancador y habríamos dejado sin especificar el destino de su producto. Les propongo eliminar la segunda línea y comparar el diagrama resultante con la @fig-primer-circuito-pebbles.
+
+Notemos que para revisar la recirculación nos bastó con seguir las conexiones entre los equipos. Si además quisiésemos verificar el balance de sólidos, tendríamos que conocer los flujos de cada corriente. Al construir los diagramas de Sankey vimos cómo incorporar esas cantidades y cómo obtenerlas agrupando los registros de una tabla.
+
+En el caso de la base de datos ocurrió algo parecido. Pudimos recuperar desde SQLite los nombres y tipos de las columnas. En cambio, tuvimos que indicar cuáles utilizaríamos como claves y verificar las relaciones propuestas. Conviene conservar junto al diagrama las consultas que nos permitieron efectuar esa comprobación.
+
+Todos nuestros diagramas siguen ciertas decisiones de color, de jerarquía y de densidad que hasta aquí justificamos caso a caso. En la [próxima clase](/clases/data-analytics/visualizacion-de-datos/herramientas-de-diseno-y-comunicacion-visual/principios-de-diseno-visual/) estudiaremos los principios que hay detrás de esas decisiones, desde la percepción visual hasta el color y la jerarquía, y los aplicaremos a figuras de datos de la operación.
