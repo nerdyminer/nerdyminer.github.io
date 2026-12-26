@@ -1599,7 +1599,169 @@ axes[1].legend(loc="upper right")
 plt.show()
 ```
 
-En la @fig-kirsch-verificacion, los esfuerzos de elementos finitos caen sobre las curvas de Kirsch. En el panel (a) hay un detalle: Los esfuerzos se calculan en los puntos de cuadratura, y la fila más cercana a la pared no está exactamente en ella, sino a menos de 6 mm. Por eso los comparamos con la solución de Kirsch evaluada en esos mismos puntos, la curva discontinua, que en $\theta = 90°$ ya es 0.3 MPa menor que en la pared misma: Así de rápido decae el esfuerzo junto a una excavación. El panel (b) muestra el problema geomecánico: Según el modelo elástico, la roca está sobreesforzada hasta casi 1.5 radios de distancia en la dirección de $\theta = 90°$. Una roca real no soportaría esos esfuerzos: Se plastificaría y se fracturaría, formando una zona de daño alrededor de la chimenea, y por eso necesita fortificación. El modelo elástico no representa ese comportamiento, pero sí identifica dónde y en cuánto se excede la resistencia, que es la primera pregunta del diseño. ◼︎
+En la @fig-kirsch-verificacion, los esfuerzos de elementos finitos caen sobre las curvas de Kirsch. En el panel (a) hay un detalle: Los esfuerzos se calculan en los puntos de cuadratura, y la fila más cercana a la pared no está exactamente en ella, sino a menos de 6 mm. Por eso los comparamos con la solución de Kirsch evaluada en esos mismos puntos, la curva discontinua, que en $\theta = 90°$ ya es 0.3 MPa menor que en la pared misma: Así de rápido decae el esfuerzo junto a una excavación. En el panel (b), el esfuerzo tangencial supera los 25 MPa hasta casi 1.5 radios de distancia en la dirección de $\theta = 90°$. En la pared libre, el esfuerzo radial es nulo y podemos usar la resistencia a la compresión uniaxial como primera referencia. A medida que nos alejamos de ella, también aumenta la compresión radial. Para estudiar dónde podría plastificarse o fracturarse la roca y evaluar la necesidad de fortificación, incorporemos ese cambio en el cálculo. El modelo elástico permite identificar las solicitaciones, aunque no reproduce la redistribución de esfuerzos que acompañaría al daño.
+
+Hasta aquí recorrimos la pared y dos radios de la chimenea. Ahora bien... ¿Qué ocurre entre esos radios? Para visualizar la **anisotropía del estado tensional** usaremos la diferencia $\sigma_{1}-\sigma_{3}$ entre los esfuerzos principales mayor y menor, con la compresión positiva. Si sumamos la misma presión a las tres direcciones, la diferencia no cambia. En cambio, en la pared libre perdemos el confinamiento radial justo donde puede concentrarse la compresión tangencial.
+
+Partamos por el plano horizontal. En el círculo de Mohr, los dos esfuerzos principales del plano son el promedio de los esfuerzos normales más y menos el radio del círculo. Ese radio es el máximo esfuerzo de corte en el plano. Aprovechemos de calcular también la dirección del esfuerzo mayor, que usaremos más adelante en el talud:
+
+```{python}
+#| label: principales-seccion
+def principal_stresses(sxx, syy, sxy):
+    """
+    Calcula los esfuerzos principales en el plano de la sección.
+
+    Parámetros:
+    -----------
+    sxx, syy, sxy : Componentes del esfuerzo, en MPa, con la tracción positiva.
+
+    Retorna:
+    --------
+    El esfuerzo principal mayor y el menor, en MPa, con la compresión positiva,
+    y el ángulo del esfuerzo mayor con el eje x, en radianes.
+    """
+    center = -(sxx + syy) / 2
+    radius = np.sqrt(((sxx - syy) / 2) ** 2 + sxy**2)
+    angle = 0.5 * np.arctan2(-2 * sxy, -(sxx - syy))
+    return center + radius, center - radius, angle
+```
+
+La función `principal_stresses()` entrega los dos esfuerzos del plano. Nos falta el vertical, que también es principal porque en el modelo no hay cortes en la dirección de la chimenea. Ojo con la ecuación (8.20). Ya teníamos una compresión vertical de 16.2 MPa antes de excavar, de modo que aplicamos la condición de deformación plana al **cambio** de esfuerzos. A la compresión vertical inicial le sumamos $\nu[(\sigma_{xx}+\sigma_{yy})-(\sigma_{H}+\sigma_{h})]$. Recién entonces elegimos el mayor y el menor de los tres.
+
+Para construir el segundo mapa necesitamos decidir qué entenderemos por falla. Conocemos la resistencia a la compresión uniaxial de la roca, $\sigma_{c}=25$ MPa. En ese ensayo, al fallar la probeta, el corte máximo es $\sigma_{c}/2$. El [**criterio de Tresca**](https://hpc.mtech.edu/comsol/pdf/Structural_Mechanics_Module/StructuralMechanicsModuleUsersGuide.pdf#page=262) supone que la falla se inicia al alcanzar ese mismo corte máximo bajo cualquier estado tensional. Como el corte máximo en la roca es $(\sigma_{1}-\sigma_{3})/2$, el **factor de seguridad local** resulta $FS=\sigma_{c}/(\sigma_{1}-\sigma_{3})$. Así, la curva $FS=1$ del segundo mapa debe coincidir con la de 25 MPa del primero.
+
+Para dibujar los mapas, proyectamos las tres componentes del esfuerzo horizontal desde los puntos de cuadratura a los nodos de la malla. Usamos la proyección de la ecuación (8.9) con funciones bilineales sobre cada cuadrilátero. Luego dividimos cada cuadrilátero en dos triángulos sólo para interpolar los colores:
+
+```{python}
+#| label: campos-kirsch
+# Proyectamos los esfuerzos sobre la misma malla que usamos para los desplazamientos.
+raise_scalar = unlined_basis.with_element(skfem.ElementQuad1())
+raise_stress = {
+    component_i: raise_scalar.project(values_i)
+    for component_i, values_i in kirsch_stress.items()
+}
+horizontal_major, horizontal_minor, _ = principal_stresses(
+    raise_stress["xx"],
+    raise_stress["yy"],
+    raise_stress["xy"],
+)
+
+# Recuperamos el esfuerzo vertical total y ordenamos los tres esfuerzos principales.
+initial_vertical = 0.027 * 600
+initial_horizontal_sum = 1.5 * sigma_h + sigma_h
+axial_stress = initial_vertical + rock_poisson * (
+    horizontal_major + horizontal_minor - initial_horizontal_sum
+)
+raise_major = np.maximum(horizontal_major, axial_stress)
+raise_minor = np.minimum(horizontal_minor, axial_stress)
+
+# Calculamos la diferencia en MPa y el factor de seguridad adimensional.
+stress_gap = raise_major - raise_minor
+rock_ucs = 25.0
+raise_safety = np.divide(
+    rock_ucs,
+    stress_gap,
+    out=np.full_like(stress_gap, np.inf),
+    where=stress_gap > 0,
+)
+
+print(f"Factor de seguridad local mínimo: {raise_safety.min():.3f}")
+
+# Preparamos los triángulos de los cuatro cuadrantes.
+quad_nodes = unlined_mesh.t
+raise_triangles = np.vstack([quad_nodes[[0, 1, 2]].T, quad_nodes[[0, 2, 3]].T])
+raise_quadrants = [
+    mtri.Triangulation(
+        sign_x_i * unlined_mesh.p[0],
+        sign_y_i * unlined_mesh.p[1],
+        raise_triangles.copy(),
+    )
+    for sign_x_i, sign_y_i in [(1, 1), (-1, 1), (-1, -1), (1, -1)]
+]
+
+# Limitamos sólo la escala de colores para distinguir mejor la vecindad de la pared.
+raise_maps = [
+    (
+        stress_gap,
+        "inferno",
+        0,
+        60,
+        "(a) Diferencia de esfuerzos",
+        r"$\sigma_{1}-\sigma_{3}$ [MPa]",
+    ),
+    (np.minimum(raise_safety, 2), "RdBu", 0, 2, "(b) Factor de seguridad local", "FS"),
+]
+```
+
+La simetría nos permite reconstruir la sección completa porque una reflexión cambia la orientación de las direcciones principales, pero conserva los esfuerzos principales. En la @fig-kirsch-mapas dejamos en blanco el hueco de la chimenea y marcamos el mismo límite en ambos paneles:
+
+```{python}
+#| label: fig-kirsch-mapas
+#| echo: false
+#| fig-cap: "Chimenea sin revestimiento en sección horizontal, con el esfuerzo horizontal mayor paralelo al eje x. (a) Diferencia entre los esfuerzos principales extremos. (b) Factor de seguridad local de Tresca. La línea negra marca el límite de 25 MPa o FS igual a 1. El azul más oscuro reúne los valores de FS iguales o superiores a 2."
+fig, axes = plt.subplots(
+    ncols=2,
+    figsize=(9, 4.8),
+    layout="constrained",
+)
+
+# Dibujamos la sección con la misma escala espacial en ambos paneles.
+for ax_i, (field_i, cmap_i, low_i, high_i, title_i, label_i) in zip(axes, raise_maps):
+    for quadrant_j in raise_quadrants:
+        image_ij = ax_i.tripcolor(
+            quadrant_j,
+            field_i,
+            shading="gouraud",
+            cmap=cmap_i,
+            vmin=low_i,
+            vmax=high_i,
+        )
+        ax_i.tricontour(
+            quadrant_j,
+            stress_gap,
+            levels=[rock_ucs],
+            colors="black",
+            linewidths=1.2,
+        )
+    ax_i.add_patch(
+        plt.Circle(
+            (0, 0),
+            excavation_radius,
+            facecolor="white",
+            edgecolor="0.2",
+            linewidth=0.9,
+        )
+    )
+    ax_i.text(
+        0,
+        0,
+        "Chimenea\nØ 3.4 m",
+        ha="center",
+        va="center",
+        fontsize=11,
+    )
+    ax_i.set(
+        aspect="equal",
+        xlim=(-5, 5),
+        ylim=(-5, 5),
+        xlabel="$x$ [m]",
+        ylabel="$y$ [m]",
+    )
+    ax_i.set_title(title_i, loc="left")
+    fig.colorbar(
+        image_ij,
+        ax=ax_i,
+        orientation="horizontal",
+        label=label_i,
+        pad=0.12,
+        shrink=0.9,
+    )
+plt.show()
+```
+
+En la @fig-kirsch-mapas aparecen dos lóbulos sobre el eje $y$. Podemos comprobar su ubicación con la ecuación (8.22). A $90°$ de la dirección del esfuerzo horizontal mayor, la compresión tangencial en la pared llega a $3(24.3)-16.2=56.7$ MPa y la radial es nula. El esfuerzo vertical queda entre ambas, por lo que $FS=25/56.7\approx 0.44$. En los nodos de la malla, el mínimo de $FS$ es 0.442. En cambio, sobre el eje $x$ obtenemos $FS=25/24.3\approx 1.03$. ¡Y estamos a la misma distancia del eje de la chimenea!
+
+Los dos mapas muestran la misma información en escalas distintas. La línea negra indica dónde el cálculo elástico alcanza el umbral de Tresca. Hacia el interior de la roca vuelve a aparecer la compresión radial y, con ella, el confinamiento. Para estimar cuánto aumenta la resistencia del macizo con ese confinamiento necesitaríamos, por ejemplo, ensayos triaxiales. Por eso la línea no delimita una zona de daño medida ni entrega un factor de seguridad global de la chimenea. ◼︎
 
 ### El revestimiento como cilindro de pared gruesa
 
@@ -1976,35 +2138,16 @@ def build_slope_mesh(height, face_angle, toe_x, length, base, size_near, growth,
     return mesh
 ```
 
-Esta vez la geometría es un polígono, así que usamos el módulo `geo` de <strong><font color='dodgerblue'>gmsh</font></strong>, que construye las superficies a partir de puntos y líneas. La sección se extiende 100 m detrás del pie, en el fondo del rajo, y casi 180 m detrás de la cresta, para que los bordes laterales no perturben los esfuerzos cerca del talud. Definimos también la carga del peso propio y una función que calcula los esfuerzos principales:
+Esta vez la geometría es un polígono, así que usamos el módulo `geo` de <strong><font color='dodgerblue'>gmsh</font></strong>, que construye las superficies a partir de puntos y líneas. La sección se extiende 100 m detrás del pie, en el fondo del rajo, y casi 180 m detrás de la cresta, para que los bordes laterales no perturben los esfuerzos cerca del talud. Definimos también la carga del peso propio:
 
 ```{python}
 @skfem.LinearForm
 def self_weight(v, w):
     """Integrando del peso propio, una fuerza de cuerpo vertical hacia abajo."""
     return -w["unit_weight"] * v[1]
-
-
-def principal_stresses(sxx, syy, sxy):
-    """
-    Calcula los esfuerzos principales en el plano de la sección.
-
-    Parámetros:
-    -----------
-    sxx, syy, sxy : Componentes del esfuerzo, en MPa, con la tracción positiva.
-
-    Retorna:
-    --------
-    El esfuerzo principal mayor y el menor, en MPa, con la compresión positiva,
-    y el ángulo del esfuerzo mayor con el eje x, en radianes.
-    """
-    center = -(sxx + syy) / 2
-    radius = np.sqrt(((sxx - syy) / 2) ** 2 + sxy**2)
-    angle = 0.5 * np.arctan2(-2 * sxy, -(sxx - syy))
-    return center + radius, center - radius, angle
 ```
 
-La función `principal_stresses()` usa el círculo de Mohr: Su centro es el promedio de los esfuerzos normales y su radio, el corte máximo. Generamos la malla del talud:
+Para los esfuerzos principales reutilizaremos la función `principal_stresses()` del ejemplo (8.4). Generamos la malla del talud:
 
 ```{python}
 # Fijamos la geometría del talud y las propiedades del macizo, en m, MPa y MN/m³.
@@ -2623,6 +2766,136 @@ plt.show()
 
 En el panel (a) de la @fig-cuna-talud, el esfuerzo normal alcanza sus valores más altos a lo largo de la línea de intersección, en la mitad inferior de la cuña, donde la columna de roca sobre los planos es mayor, y se anula hacia la cresta, donde esa columna se adelgaza. El panel (b) compara las fuerzas normales: El reparto entre los planos es parecido, con más carga en el plano A, que es más tendido, pero el modelo elástico entrega menos fuerza normal en ambos.
 
+La planta nos muestra qué ocurre en las caras de la cuña, pero perdemos de vista los 60 m de desnivel entre el pie y la cresta. Volvamos a la sección completa del talud. Si en un mismo punto del macizo hiciéramos pasar un plano paralelo a la familia A y otro paralelo a la familia B... ¿Cuál de los dos quedaría más comprimido?
+
+Para responder, calculamos el **esfuerzo normal** en cada nodo del talud para las dos orientaciones. Si $n_{x}$, $n_{y}$ y $n_{z}$ son las componentes de la normal unitaria en los ejes de la sección, la compresión sobre el plano es $-\left(n_{x}^{2}\sigma_{xx}+2n_{x}n_{y}\sigma_{xy}+n_{y}^{2}\sigma_{yy}+n_{z}^{2}\sigma_{zz}\right)$. El signo menos nos permite pasar de la convención de tracción positiva del cálculo a la de compresión positiva del mapa. Aunque dibujemos una sección, necesitamos la componente $n_{z}$ a lo largo del rumbo del talud:
+
+```{python}
+#| label: campos-normales-cuna
+# Recuperamos el esfuerzo a lo largo del rumbo mediante la ecuación (8.20).
+slope_zz = slope_poisson * (slope_stress["xx"] + slope_stress["yy"])
+
+# Proyectamos el mismo estado tensional sobre las normales de ambas familias.
+wedge_fields = []
+for normal_i in [normal_a, normal_b]:
+    nx_i, ny_i, nz_i = section_rotation.T @ normal_i
+    compression_i = -(
+        nx_i**2 * slope_stress["xx"]
+        + 2 * nx_i * ny_i * slope_stress["xy"]
+        + ny_i**2 * slope_stress["yy"]
+        + nz_i**2 * slope_zz
+    )
+    wedge_fields.append(compression_i)
+
+# Proyectamos el pie, la cresta y el vértice posterior sobre la sección vertical.
+wedge_profile = np.array([wedge_toe, crest_a, wedge_apex, wedge_toe])
+profile_x = toe_x + wedge_profile[:, :2] @ section_axis[:2]
+profile_y = wedge_profile[:, 2]
+
+# Compartimos la escala de compresión y el contorno del terreno.
+wedge_limit = np.ceil(10 * np.max(wedge_fields)) / 10
+wedge_scale = mpl.colors.PowerNorm(
+    gamma=0.5,
+    vmin=0,
+    vmax=wedge_limit,
+    clip=True,
+)
+surface_x = [slope_mesh.p[0].min(), toe_x, crest_x, slope_mesh.p[0].max()]
+surface_y = [0, 0, slope_height, slope_height]
+wedge_titles = [
+    "(a) Familia A, manteo de 45° hacia 105°",
+    "(b) Familia B, manteo de 55° hacia 215°",
+]
+```
+
+La compresión cerca de la superficie es pequeña en comparación con la de la base. Para distinguir mejor esos valores bajos, distribuimos los colores según la raíz cuadrada de la compresión. La barra se lee directamente en MPa y los dos paneles usan la misma escala. Los pequeños valores de tracción de la proyección nodal, de menos de 0.002 MPa en magnitud, quedan en el extremo de cero de la escala.
+
+Al mirar a lo largo del rumbo, los dos vértices de la cresta se proyectan en el mismo punto. Por eso el tetraedro de la planta aparece como un triángulo en la @fig-cuna-seccion. Su lado discontinuo une el pie con el vértice posterior y corresponde a la proyección de la línea de intersección de A y B:
+
+```{python}
+#| label: fig-cuna-seccion
+#| echo: false
+#| fig-cap: "Sección completa del talud en la dirección 340°. El color indica el esfuerzo normal sobre planos paralelos a las familias A y B, con la compresión positiva. El triángulo delimita la proyección de la cuña. La zona coloreada fuera de él muestra el estado del macizo para esas mismas orientaciones."
+fig, axes = plt.subplots(
+    nrows=2,
+    figsize=(9, 7.6),
+    sharex=True,
+    layout="constrained",
+)
+
+# Representamos los dos campos sobre los mismos elementos del talud.
+for ax_i, field_i, title_i in zip(axes, wedge_fields, wedge_titles):
+    image_i = ax_i.tripcolor(
+        slope_triangulation,
+        field_i,
+        shading="gouraud",
+        cmap="viridis",
+        norm=wedge_scale,
+    )
+    ax_i.plot(
+        surface_x,
+        surface_y,
+        color="0.15",
+        linewidth=1,
+    )
+    ax_i.plot(
+        profile_x[:3],
+        profile_y[:3],
+        color=okabe_ito[1],
+        linewidth=2.2,
+    )
+    ax_i.plot(
+        profile_x[2:],
+        profile_y[2:],
+        color="white",
+        linestyle="--",
+        linewidth=1.6,
+    )
+    ax_i.text(
+        147,
+        43,
+        "Cuña",
+        color="white",
+        ha="center",
+        va="center",
+        fontsize=11,
+    )
+    ax_i.set(
+        aspect="equal",
+        xlim=(surface_x[0], surface_x[-1]),
+        ylim=(-60, 72),
+        ylabel="Cota [m]",
+    )
+    ax_i.set_title(title_i, loc="left")
+
+# Identificamos los extremos de la cara y la escala común de los dos paneles.
+axes[0].text(
+    toe_x - 5,
+    4,
+    "Pie",
+    ha="right",
+)
+axes[0].text(
+    crest_x - 5,
+    slope_height,
+    "Cresta",
+    ha="right",
+)
+axes[1].set_xlabel("Distancia horizontal en la sección [m]")
+fig.colorbar(
+    image_i,
+    ax=axes,
+    label=r"$\sigma_{n}$ [MPa]",
+    ticks=[0, 0.1, 0.25, 0.5, 1, 1.5, 2],
+    shrink=0.85,
+)
+plt.show()
+```
+
+En la @fig-cuna-seccion podemos seguir el aumento de la compresión desde la superficie superior hacia la base del modelo. A la derecha de la cuña, lejos de la cara del talud, el esfuerzo vertical supera al horizontal. Allí la normal del plano A, de menor manteo, está más cerca de la vertical y recibe más compresión que la del plano B. Cerca de la cara también interviene el corte $\sigma_{xy}$, que cambia el reparto.
+
+Para obtener las fuerzas de la @fig-cuna-talud integramos sólo sobre las dos caras triangulares en el espacio. Si sumáramos los colores dentro del triángulo de la sección, estaríamos usando el área proyectada en lugar del área real de cada cara. Y si extendiéramos la suma al resto del talud, incluiríamos roca que no pertenece a la cuña.
+
 En este ejemplo nos bastó modificar la hipótesis relativa al corte transversal para obtener dos factores de seguridad a uno y otro lado de la unidad. Podríamos repetir el cálculo de equilibrio límite con las orientaciones medidas en el mapeo del banco y con distintos ángulos de fricción. Si lo que nos interesa es evaluar el efecto de los extremos de la cuña sobre las solicitaciones de ambas caras, tendríamos que representar explícitamente las discontinuidades en un modelo tridimensional. ◼︎
 
 ## El crown pillar de un nivel de producción
@@ -3227,7 +3500,7 @@ pd.DataFrame(
 ).round(2)
 ```
 
-La función `principal_stresses()` del ejemplo (8.6) espera los esfuerzos con la tracción positiva, por eso le pasamos las componentes con el signo cambiado. Los porcentajes se cuentan sobre los puntos de cuadratura de cada unidad, que se concentran donde la malla es fina, es decir, cerca de las galerías. La brecha, con una resistencia de 35 MPa y un GSI de 40, tiene más de un tercio de sus puntos con factor de resistencia menor que 1, contra menos de un 8% en la andesita. El pórfido, lejos de las galerías y del frente, no se acerca a su resistencia.
+La función `principal_stresses()` del ejemplo (8.4) espera los esfuerzos con la tracción positiva, por eso le pasamos las componentes con el signo cambiado. Los porcentajes se cuentan sobre los puntos de cuadratura de cada unidad, que se concentran donde la malla es fina, es decir, cerca de las galerías. La brecha, con una resistencia de 35 MPa y un GSI de 40, tiene más de un tercio de sus puntos con factor de resistencia menor que 1, contra menos de un 8% en la andesita. El pórfido, lejos de las galerías y del frente, no se acerca a su resistencia.
 
 Para las figuras, promediamos los esfuerzos de cada elemento y evaluamos la dirección del esfuerzo mayor en el plano en una grilla regular. El método `element_finder()` de la malla entrega una función que, dadas unas coordenadas, retorna el índice del elemento que las contiene:
 
