@@ -1,14 +1,4 @@
-/**
- * Visor interactivo del acopio intermedio anonimizado.
- *
- * El protagonista es el acopio. Los tres planos ortogonales encabezan la pagina
- * para poder compararlos de un vistazo y la vista tridimensional orbitable ocupa
- * el ancho completo debajo. La documentacion del modelo queda al final,
- * disponible pero subordinada.
- *
- * El indice de dias se descarga una vez y los cuadros solo del rango en
- * pantalla, acotado a una semana.
- */
+/** El visor y los cortes comparten la selección temporal del acopio. */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -16,7 +6,7 @@ import type { ColourMapId } from "./colormaps";
 import { colourMap, sample } from "./colormaps";
 import { HeightReconciliation } from "./components/HeightReconciliation";
 import { OrthogonalView } from "./components/OrthogonalViews";
-import { Playback } from "./components/Playback";
+import { Playback, SPEED_OPTIONS } from "./components/Playback";
 import type { WeekOption } from "./components/Playback";
 import { Stockpile3D } from "./components/Stockpile3D";
 import type { FramesIndex, LoadedRange } from "./frames";
@@ -54,7 +44,7 @@ export function App(): JSX.Element {
   if (!index) {
     return (
       <main className="loading">
-        <h1>Cargando el indice de dias…</h1>
+        <h1>Carga del calendario...</h1>
       </main>
     );
   }
@@ -84,6 +74,8 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
     let cancelled = false;
     setLoading(true);
     setRangeError(null);
+    setRange(null);
+    setFrameIndex(0);
 
     loadRange(FRAMES_BASE, index, fromDay, toDay)
       .then((loaded) => {
@@ -183,7 +175,7 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
   const frame = range?.frames[Math.min(frameIndex, frameCount - 1)];
   const [minSize, maxSize] = index.sizeRangeIn;
   const activeFrame = Math.min(frameIndex, Math.max(frameCount - 1, 0));
-  const activeTimestamp = range?.timestamps[activeFrame] ?? "—";
+  const activeTimestamp = range?.timestamps[activeFrame] ?? "–";
   const activeApex = range?.apexHeightM[activeFrame];
   const activeInventory = range?.inventoryKt[activeFrame];
 
@@ -194,34 +186,35 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
   return (
     <div className="app-shell">
       <header className="lab-bar">
-        <a className="lab-back" href="../">← Volver al proyecto</a>
-        <span className="lab-crumb">NerdyMiner<i>/</i>Proyectos<i>/</i>Acopio 3D<i>/</i><b>Laboratorio</b></span>
-        <span className="lab-bar-note">Escenario sintético</span>
+        <h1>
+          <svg viewBox="0 0 44 38" width="40" aria-hidden="true">
+            <path d="M2 33 18 11h8l16 22M11 33l11-15 11 15M2 5h21v3" stroke="currentColor" strokeWidth="3.5" fill="none" />
+          </svg>
+          Acopio 3D
+        </h1>
+        <div className="sub">Autómata celular de un acopio de mineral<br />Escenario sintético de {index.days.length} días</div>
+        <div className="clock"><small>Fecha y hora</small><strong>{activeTimestamp}</strong></div>
+        <div className="actions">
+          <button className="play" onClick={togglePlay} disabled={loading || !frameCount}>
+            {playing ? "Pausar" : "Iniciar"}
+          </button>
+          <select aria-label="Velocidad de reproducción" value={framesPerSecond}
+            onChange={event => setFramesPerSecond(Number(event.target.value))}>
+            {SPEED_OPTIONS.map(option => (
+              <option key={option.framesPerSecond} value={option.framesPerSecond}>
+                {option.framesPerSecond} cuadros/s
+              </option>
+            ))}
+          </select>
+          <button disabled={!frameCount} onClick={() => { setPlaying(false); setFrameIndex(0); }}>
+            Reiniciar
+          </button>
+        </div>
       </header>
-
       <main className="studio-main">
-        <header className="lab-title">
-          <div className="lab-title-copy">
-            <span className="lab-kicker">Laboratorio digital</span>
-            <h1>Autómata celular de un acopio de mineral</h1>
-            <p>
-              Cada cuadro es el estado interno del acopio en un intervalo de {index.frameIntervalMinutes} min.
-              La geometría muestra el llenado; el color, el tamaño medio de partícula. Recorre una detención
-              prolongada, el vaciado de la carga viva y la recuperación posterior.
-            </p>
-          </div>
-          <dl className="lab-facts">
-            <div><dt>Datos</dt><dd>Sintéticos</dd></div>
-            <div><dt>Periodo</dt><dd>{index.days.length} días</dd></div>
-            <div><dt>Paso</dt><dd>{index.frameIntervalMinutes} min</dd></div>
-            <div><dt>Retícula</dt><dd>{grid.nEast} × {grid.nNorth} × {grid.nVertical}</dd></div>
-            <div className="lab-facts-wide"><dt>Ventana disponible</dt><dd>{firstDay} a {lastDay}</dd></div>
-          </dl>
-        </header>
-
-        {rangeError ? <p className="range-error">{rangeError}</p> : null}
+        {rangeError ? <p className="range-error" role="alert">{rangeError}</p> : null}
         {range && range.discardedKt > 0.5 ? (
-          <p className="range-notice"><strong>{formatNumber(range.discardedKt, 1)} kt no modeladas</strong> en esta ventana para respetar la capacidad física de la grilla.</p>
+          <p className="range-notice"><strong>{formatNumber(range.discardedKt, 1)} kt fuera del balance del modelo.</strong> En este período, el ingreso neto de mineral supera la capacidad disponible en la grilla.</p>
         ) : null}
         {range && range.invalidDays.length > 0 ? (
           <p className="range-error"><strong>{range.invalidDays.length} días fuera del dominio físico.</strong> En ellos la superficie alcanza un límite de diseño o de grilla.</p>
@@ -230,9 +223,8 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
         <section className="workspace-grid">
           <figure className="visual-workspace lab-fig">
             <figcaption className="panel-heading">
-              <span className="fig-tag" />
-              <strong>Estado tridimensional</strong>
-              <span className="live-time">{activeTimestamp}</span>
+              <strong>Geometría del acopio</strong>
+              <span>Retícula de {grid.nEast} × {grid.nNorth} × {grid.nVertical} celdas</span>
             </figcaption>
             <section className="stage">
               {frame ? (
@@ -241,33 +233,31 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
                   colourMapId={COLOUR_MAP_ID} />
               ) : <Placeholder width={1320} height={720} loading={loading} />}
             </section>
-            <div className="transport-dock">
-              <Playback index={index} days={days} fromDay={fromDay} toDay={toDay}
-                frameIndex={frameIndex} frameCount={frameCount} timestamps={range?.timestamps ?? []}
-                apexHeightM={range?.apexHeightM ?? []} inventoryKt={range?.inventoryKt ?? []}
-                playing={playing} loading={loading} framesPerSecond={framesPerSecond}
-                onFromDayChange={handleFromDay} onToDayChange={handleToDay}
-                onWeekChange={handleWeek} onFrameChange={setFrameIndex}
-                onTogglePlay={togglePlay} onSpeedChange={setFramesPerSecond} />
-            </div>
+            <dl className="metric-grid">
+              <Metric label="Altura del ápice" value={activeApex?.toFixed(1) ?? "–"} unit="m" />
+              <Metric label="Inventario" value={activeInventory?.toFixed(1) ?? "–"} unit="kt" />
+              <Metric label="Cuadro" value={frameCount ? String(activeFrame + 1) : "–"} unit={frameCount ? "de " + frameCount : ""} />
+              <Metric label="Paso temporal" value={String(index.frameIntervalMinutes)} unit="min" />
+            </dl>
+            {range && frameCount > 0 && (
+              <InventoryTrace range={range} position={activeFrame}
+                onChange={value => { setPlaying(false); setFrameIndex(value); }} />
+            )}
           </figure>
 
           <aside className="control-rail">
-            <section className="rail-card live-card">
-              <h2 className="rail-title">Lectura del cuadro</h2>
-              <dl className="metric-grid">
-                <Metric label="Altura del ápice" value={activeApex?.toFixed(1) ?? "—"} unit="m" />
-                <Metric label="Inventario" value={activeInventory?.toFixed(1) ?? "—"} unit="kt" />
-                <Metric label="Cuadro" value={frameCount ? `${activeFrame + 1}` : "—"} unit={`de ${frameCount}`} />
-                <Metric label="Exageración vertical" value={exaggeration.toFixed(1)} unit="×" />
-              </dl>
+            <section className="rail-card">
+              <h2>Período de simulación</h2>
+              <p className="dates">{firstDay} a {lastDay}</p>
+              <Playback days={days} fromDay={fromDay} toDay={toDay}
+                loading={loading} onFromDayChange={handleFromDay}
+                onToDayChange={handleToDay} onWeekChange={handleWeek} />
             </section>
-
             <section className="rail-card stage-options">
               <h2 className="rail-title">Visualización</h2>
               <label>
                 Exageración vertical
-                <input type="range" min={1} max={2} step={0.2} value={exaggeration}
+                <input aria-label="Exageración vertical" type="range" min={1} max={2} step={0.2} value={exaggeration}
                   onChange={(event) => setExaggeration(Number(event.target.value))} />
                 <span>{exaggeration.toFixed(1)}×</span>
               </label>
@@ -285,7 +275,7 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
                 </select>
               </label>
               <div className="legend">
-                <span className="legend-title">Tamaño medio de partícula</span>
+                <span className="legend-title">Tamaño característico de partícula</span>
                 <div className="legend-ramp">
                   {Array.from({ length: 40 }, (_, position) => (
                     <span key={position} style={{ background: sample(colourMap(COLOUR_MAP_ID), position / 39) }} />
@@ -297,11 +287,11 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
             </section>
 
             <section className="rail-card spatial-key">
-              <h2 className="rail-title">Lectura espacial</h2>
+              <h2 className="rail-title">Alimentación y descarga</h2>
               <div className="key-row"><i className="key-line conveyor" /><span><strong>Correa de alimentación</strong><small>{index.conveyor?.inclinationDeg ?? 15}° de inclinación. Estructura fija, con descarga {(index.conveyor?.dischargeClearanceM ?? 1.32).toFixed(2)} m sobre la cota de diseño.</small></span></div>
-              <div className="key-row"><i className="key-line feeders-a" /><span><strong>Alimentadores A</strong><small>Puntos de recuperación bajo la pila, línea 1.</small></span></div>
-              <div className="key-row"><i className="key-line feeders-b" /><span><strong>Alimentadores B</strong><small>Puntos de recuperación bajo la pila, línea 2.</small></span></div>
-              <p>La correa deposita desde arriba y los alimentadores extraen desde la base: No comparten cota ni función, por eso no tienen que estar alineados.</p>
+              <div className="key-row"><i className="key-line feeders-a" /><span><strong>Alimentadores A</strong><small>Recuperación de mineral para la línea 1.</small></span></div>
+              <div className="key-row"><i className="key-line feeders-b" /><span><strong>Alimentadores B</strong><small>Recuperación de mineral para la línea 2.</small></span></div>
+              <p>La correa deposita mineral sobre la pila. Los alimentadores extraen desde la base y pueden quedar desplazados respecto del punto de descarga.</p>
             </section>
           </aside>
         </section>
@@ -309,7 +299,7 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
         <section className="diagnostic-section">
           <header className="section-heading">
             <h2>Cortes del modelo</h2>
-            <p>Tres planos del mismo cuadro. La planta muestra la segregación y los conos de extracción; los cortes verticales, la estratificación que un sensor de superficie no ve.</p>
+            <p>En planta podemos seguir la segregación y los conos de extracción. Los cortes verticales muestran las capas que quedan bajo la superficie.</p>
           </header>
           <div className="planes">
             <ViewPanel title="Planta X–Y" caption="Segregación y conos de extracción">
@@ -327,25 +317,70 @@ function Viewer({ index }: { index: FramesIndex }): JSX.Element {
         {range ? <section className="reconciliation-section">
           <header className="section-heading">
             <h2>Reconciliación con el sensor de altura</h2>
-            <p>La altura simulada frente a la medida, junto con el balance que el modelo no logra alojar dentro de la grilla.</p>
+            <p>Al seleccionar un instante en el gráfico, la vista tridimensional y los tres cortes se desplazan al mismo cuadro.</p>
           </header>
           <div className="reconciliation-grid">
             <HeightReconciliation range={range} frameIndex={frameIndex}
-              designHeightM={index.designHeightM ?? null} onFrameChange={setFrameIndex} />
+              designHeightM={index.designHeightM ?? null} onFrameChange={value => { setPlaying(false); setFrameIndex(value); }} />
           </div>
           {range.reconciliation === null ? (
             <p className="range-notice">
-              Este export no incluye series de reconciliación. Regenerar los cuadros con{" "}
+              El archivo no incluye series de reconciliación. Podemos regenerar los cuadros con{" "}
               <code>uv run stockpile-frames</code> para obtenerlas.
             </p>
           ) : null}
         </section> : null}
       </main>
       <footer className="brand-footer">
-        <span>NerdyMiner – Proyecto Acopio 3D</span>
-        <span>Demostración pedagógica con datos sintéticos y equipos de nomenclatura ficticia</span>
+        <a href="../">← Volver al proyecto</a>
+        <span>NERDYMINER / DATOS Y EQUIPOS SINTÉTICOS</span>
       </footer>
     </div>
+  );
+}
+
+function InventoryTrace({ range, position, onChange }: {
+  range: LoadedRange;
+  position: number;
+  onChange: (position: number) => void;
+}): JSX.Element {
+  const trace = useMemo(() => {
+    const values = range.inventoryKt;
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = max - min;
+    const y = values.map(value => span ? 92 - (value - min) * 84 / span : 50);
+    const step = 1000 / Math.max(1, values.length - 1);
+    const points = y.map((value, i) => (i * step) + "," + value).join(" ");
+    return { min, max, points, y, step };
+  }, [range]);
+  const last = range.timestamps.length - 1;
+
+  return (
+    <section className="trace">
+      <div className="panel-heading">
+        <h2>Inventario de mineral</h2>
+        <span>{trace.min.toFixed(1)} a {trace.max.toFixed(1)} kt</span>
+      </div>
+      <div className="plot">
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+          <polygon points={"0,100 " + trace.points + " 1000,100"} fill="#dde6ce" />
+          <polyline points={trace.points} fill="none" stroke="#215c4a" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+        </svg>
+        <i style={{ left: (position * trace.step / 10) + "%" }}>
+          <b style={{ top: trace.y[position] + "%" }} />
+        </i>
+        <input aria-label="Cuadro de la simulación" type="range" min={0} max={last}
+          value={position} aria-valuetext={range.timestamps[position]}
+          onChange={event => onChange(Number(event.target.value))} />
+      </div>
+      <div className="trace-times">
+        <span>{range.timestamps[0]}</span>
+        <button disabled={!position} aria-label="Cuadro anterior" onClick={() => onChange(position - 1)}>←</button>
+        <button disabled={position === last} aria-label="Cuadro siguiente" onClick={() => onChange(position + 1)}>→</button>
+        <span>{range.timestamps[last]}</span>
+      </div>
+    </section>
   );
 }
 
@@ -365,7 +400,6 @@ function ViewPanel({
   return (
     <figure className="view-panel">
       <figcaption>
-        <span className="fig-tag" />
         <strong>{title}</strong>
         <span>{caption}</span>
       </figcaption>
@@ -385,7 +419,7 @@ function Placeholder({
 }): JSX.Element {
   return (
     <div className="placeholder" style={{ width: "100%", aspectRatio: `${width} / ${height}` }}>
-      {loading ? "Descargando cuadros…" : "Sin datos para el rango"}
+      {loading ? "Carga de cuadros..." : "Sin datos para el rango"}
     </div>
   );
 }

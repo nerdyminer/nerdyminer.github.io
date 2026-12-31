@@ -18,7 +18,7 @@ export const MILLIMETRES_PER_INCH = 25.4;
 
 export const SIZE_UNITS: readonly { id: SizeUnit; label: string }[] = [
   { id: "in", label: "Pulgadas" },
-  { id: "mm", label: "Milimetros" },
+  { id: "mm", label: "Milímetros" },
 ] as const;
 
 export const DEFAULT_SIZE_UNIT: SizeUnit = "in";

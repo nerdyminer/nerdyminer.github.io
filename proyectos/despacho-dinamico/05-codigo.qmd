@@ -1,0 +1,160 @@
+---
+title: "5. Código fuente, paso a paso"
+description: "Cómo reproducir los turnos, seguir un camión por la agenda de eventos y verificar qué cambia al intervenir en el despacho."
+toc: true
+toc-depth: 2
+page-layout: full
+number-offset: 5
+---
+
+[← Volver al proyecto](index.qmd)
+
+Volvamos al camión número 15, que en la maqueta identificamos como V15. Mientras discutíamos si enviarlo a Ámbar o a Jade, el reloj de [Relevo](04-laboratorio.qmd) se quedó quietecito. En el experimento del tercer capítulo tomamos miles de decisiones de ese tipo sin detenernos a mirar la pantalla... ¿Dónde habría que intervenir para cambiar una de ellas y dejar intacto el resto de las reglas de la mina?
+
+Vamos a recorrer el código con esa pregunta en mente. Podemos abrir los archivos por separado en el explorador o descargar la carpeta completa. La descarga incluye el generador de la mina sintética, de modo que podemos partir sin una sola fila de datos.
+
+[Abrir el explorador](source/){.btn .btn-outline-primary target="_blank"}
+[Descargar el proyecto](relevo.zip){.dataset-download-btn download="relevo.zip"}
+
+<iframe class="source-explorer-frame" src="source/" title="Explorador del código fuente de Relevo" width="100%" height="920" loading="lazy" allow="clipboard-write"></iframe>
+
+## Preparación del entorno y pruebas del modelo
+
+Descomprimamos el archivo y abramos una terminal en la carpeta `relevo`. Deberíamos ver tres directorios, `model`, `app` y `dag`, junto a los programas de orquestación, las instrucciones y el listado de dependencias. Para aislar las versiones de las librerías de las que ya tenemos instaladas en el equipo, creemos un entorno virtual con Python 3.12. En macOS o Linux podemos hacerlo así:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Con el entorno activo, `python` apunta al intérprete que acabamos de preparar. Antes de generar los resultados, ejecutemos las seis pruebas del [paso 14](source/#paso-14):
+
+```bash
+python model/test_model.py
+```
+
+Detengámonos en la primera. Un camión empieza a viajar a los 70 s y necesita 45 s efectivos para completar el trayecto. El camino cierra en el segundo 100 y vuelve a abrir en el 160. Alcanzamos a avanzar 30 s antes del cierre. Los 15 s pendientes nos dejan en el segundo 175. Con una resta de marcas de tiempo habríamos medido 105 s de viaje.
+
+La prueba `test_clock()` le hace las dos preguntas al mismo calendario. Primero avanza 45 s efectivos desde el segundo 70. Luego mide cuánto tiempo hábil hubo entre los segundos 70 y 175. Si una de las dos operaciones incluye la detención y la otra la excluye, terminaremos cobrándole a una ruta un atraso que ya descontamos de su disponibilidad.
+
+Las otras cinco pruebas nos sirven de guía para leer el proyecto:
+
+- **`test_slot()`:** Recuperamos las 2700 t/h del ejemplo (2.1) y retiramos los seis camiones para comprobar qué rutas quedan activas.
+- **`test_integral()`:** Acumulamos 15 min a 2400 t/h y 5 min a 1200 t/h. El compromiso a los 20 min es de 700 t.
+- **`test_invalid_capacity()`:** Intentamos operar con una tolva de 100 t. Si ni siquiera vacía admite la carga de un camión, esperar a que el chancador consuma mineral jamás resolverá el problema.
+- **`test_cycle()`:** Examinamos las marcas de tiempo de un turno, los destinos admisibles, la ocupación de cada pala y la separación entre dos volteos consecutivos.
+- **`test_seeds()`:** Repetimos el mismo turno con la misma semilla y comparamos los indicadores que entrega el motor.
+
+## Secuencia de eventos de un ciclo de transporte
+
+Partamos por [la construcción del turno](source/#paso-08). La función `make_shift()` reúne los equipos, los tiempos de viaje y las ventanas de operación. Esos tiempos salen de la [red vial](source/#paso-05), que describe los bancos, las rampas y los caminos de superficie, calcula la velocidad según la pendiente y busca la ruta más rápida con `route()`. El [paso 3](source/#paso-03) describe los objetos que recibe el simulador y el [paso 4](source/#paso-04) contiene las operaciones de calendario que acabamos de probar. Conviene abrir los tres antes de modificar una velocidad o prolongar una detención.
+
+La función `schedule()` arma el plan por bloques. Para cada uno podemos inspeccionar los datos de entrada de `SlotInputs` y las restricciones que recibe `solve_slot()` en el [paso 6](source/#paso-06). El resultado todavía tiene unidades de toneladas por hora. En el [paso 7](source/#paso-07), `PlanSchedule` integra esas tasas. Su método `target_loader()` permite consultar cuántas toneladas debieran haberse cargado en una pala hasta un instante determinado.
+
+Aquí se separan dos responsabilidades. En el [paso 9](source/#paso-09) decidimos qué hacer con un camión vacío. En el [paso 10](source/#paso-10) establecemos cuándo podrá volver a quedar vacío. Sigamos una vuelta en la clase `Engine`:
+
+1. Al liberarse un camión, `_on_free()` consulta la política de asignación. Desde ese momento podemos tener un equipo comprometido con una pala que todavía no lo ve en su cola.
+1. Al llegar al frente, `_on_arrive_loader()` incorpora el camión a la espera. El método `_serve()` administra la atención. Si cambiamos allí la duración del carguío, estaremos modificando la capacidad de la mina para todas las políticas.
+1. Con `_on_load_done()` queda registrada la carga. El camión debe recorrer el tramo cargado antes de que `_on_arrive_dump()` pueda registrar la llegada al destino.
+1. Si el destino es la planta, `_on_crusher_try()` revisa la posición de descarga y la capacidad libre de la tolva. El método `_drain_hopper()` descuenta el consumo de mineral durante el tiempo que el chancador pudo operar.
+1. Al terminar el volteo, `_on_dump_done()` registra el instante en que el camión queda vacío, actualiza su ubicación y vuelve a llamar a `_on_free()`.
+
+Hay una sutileza bien entretenida en ese recorrido. Al terminar un carguío ya podemos calcular una hora de llegada, pero aún no sabemos si el camión va a encontrar libre la posición de descarga. Puede que otro camión, cargado más tarde en una pala más cercana, llegue primero.
+
+Para resolverlo, `_push()` guarda cada evento pendiente en una **cola de prioridad**, una estructura que permite extraer el elemento con la menor clave. Aquí la primera componente de esa clave es la hora. El método `run()` extrae el evento más próximo, actualiza el estado y recién entonces incorpora los nuevos eventos que se desprenden de esa actualización. Si dos eventos coinciden, un contador los desempata en el orden en que se incorporaron a la agenda.
+
+**Ejemplo 5.1 – Cargas en tránsito al cierre del turno:** La prueba `test_cycle()` exige 422 cargas y 411 ciclos completos en el turno 9. Antes de buscar un error en el contador, volvamos a la última vuelta de cada camión. Una carga que terminó a tiempo puede quedar en viaje, en cola o en pleno volteo al cerrar el turno.
+
+En el registro de viajes, `t_full` marca el final del carguío y `t_empty` el final del volteo. Si filtramos primero las filas que tienen ambas marcas y después contamos las cargas, acabamos de borrar once observaciones perfectamente válidas para medir la producción de las palas. Si, en cambio, completamos cada `t_empty` ausente con la hora de cierre, nos inventamos once tiempos de ciclo y liberamos once camiones por decreto.
+
+Para verificar la duración hasta el **inicio** del volteo, la prueba suma viaje vacío, espera en pala, maniobra, carguío, viaje cargado y espera en destino. Compara esa suma con `t_dump_start` menos `t_assign` en las vueltas completas. El tiempo de volteo queda fuera de ambos lados de la igualdad. Para estudiar el cierre de turno conservamos también las filas en curso. ◼︎
+
+## Orquestación del experimento
+
+Supongamos que corregimos la duración de los viajes en vacío. Habrá que volver a construir la historia de cada camión. Si cambia el orden de llegada a la planta, también puede cambiar la calibración de la tolva. Y si con ese nuevo ajuste recalculamos las siete políticas, pero dejamos intactas las repeticiones con distintas semillas, podríamos terminar explicando la dispersión de un experimento con los resultados de otro. A simple vista, las dos tablas tendrían todas sus columnas en regla.
+
+Para expresar esas dependencias usamos <strong><font color="darkmagenta">Dagster</font></strong>. Llamaremos **activo** a un resultado identificado por su nombre y por la función que lo produce. Por ejemplo, `grid` es la tabla de errores de calibración y `parameters` es la pareja de valores que seleccionamos de esa tabla. **Materializar** un activo consiste en ejecutar el cálculo que lo produce y registrar el resultado de la ejecución.
+
+En un **grafo dirigido acíclico** (DAG, del inglés *directed acyclic graph*) representamos cada activo mediante un nodo y trazamos una flecha desde el insumo hacia el resultado que depende de él. Si siguiéramos las flechas a partir de cualquier nodo, jamás debiéramos volver al punto de partida. En la [introducción a la teoría de grafos](/apuntes/grafos-e-informacion/teoria-de-grafos/) discutimos esta distinción entre caminos y ciclos.
+
+Hay algo curioso en este diagrama. Nuestros camiones se pasan el turno recorriendo ciclos y, sin embargo, el grafo del estudio es acíclico. Cada vuelta del camión ocurre *dentro* de una simulación. La flecha entre dos activos describe qué información necesita un cálculo para comenzar.
+
+[Abrir el DAG interactivo](dag/){.btn .btn-outline-primary target="_blank"}
+[Descargar el grafo vectorial](dag/relevo.svg){.dataset-download-btn download="relevo.svg"}
+
+<iframe src="dag/" title="Dependencias y controles del estudio de despacho" width="100%" height="760" loading="lazy" style="border:0"></iframe>
+
+El visor se abre en `shifts`, el activo que reúne los resultados de las políticas de despacho. En el panel de detalle, **Upstream** identifica sus dos entradas, las historias de los turnos de evaluación (`evaluation`) y los parámetros del chancador (`parameters`). Podemos seleccionar cualquiera de ellas para seguir su procedencia. **Downstream** nos lleva en sentido contrario, hacia los cálculos que utilizan el resultado de `shifts`.
+
+Probemos ambos caminos de entrada. Si retrocedemos desde los parámetros, pasaremos por la calibración hasta llegar a los turnos 1 a 8. En cambio, si retrocedemos desde las historias de evaluación, llegaremos directamente a las pruebas del motor. Así podemos inspeccionar qué información intervino en el ajuste antes de revisar una sola tonelada de los turnos 9 a 40.
+
+En el [paso 20](source/#paso-20) reunimos los 13 activos en un **trabajo** llamado `relevo`. Las ramas de línea base, políticas, penalizaciones y semillas pueden consumir las mismas historias de evaluación. El trabajo se ejecuta en un proceso y resuelve esas dependencias en orden. Podemos reproducirlo completo desde la carpeta del proyecto con una sola instrucción:
+
+```bash
+python definitions.py
+```
+
+Al finalizar tendremos ocho tablas en `data` y diez figuras en `assets`. La ejecución anterior usa una instancia temporal. Para conservar el historial entre sesiones, podemos definir una carpeta local para los registros del orquestador y levantar su interfaz desde la misma terminal:
+
+```bash
+mkdir -p "$PWD/.dagster"
+export DAGSTER_HOME="$PWD/.dagster"
+dagster dev -f definitions.py
+```
+
+Abramos la dirección local que indica la terminal. En la vista de trabajos podemos seleccionar `relevo` y lanzar una ejecución completa. Desde allí podremos revisar los tiempos, los registros de cada paso y el resultado de los controles. Como los archivos de salida comparten nombre y directorio, esperemos a que termine una ejecución antes de lanzar la siguiente.
+
+La vista del blog permite inspeccionar las dependencias sin levantar ese servicio. El [paso 21](source/#paso-21) consulta el grafo resuelto por <strong><font color="darkmagenta">Dagster</font></strong> para construir el visor y genera, además, una versión vectorial resumida con <strong><font color="dodgerblue">Graphviz</font></strong>. Si modificamos las dependencias, podemos reconstruirlo con `python diagram.py` una vez instalado el programa `dot`. Para consultar el diagrama incluido en la descarga basta con abrir <strong><font color="forestgreen">`dag/index.html`</font></strong>.
+
+### Controles de consistencia
+
+Las seis pruebas iniciales comprueban el comportamiento del motor en situaciones conocidas. Al seleccionar **Asset checks** en el visor podemos ubicar las tres tarjetas verdes. Cada una representa un **control bloqueante** conectado al activo que examina. Por ejemplo, al buscar `policy_balance` podemos consultar qué se verifica en `shifts` y regresar al activo desde la misma ficha. Si el control falla, el resultado queda sin autorización para alimentar los cálculos que dependen de él:
+
+- **Dominio de calibración.** Exigimos las 16 parejas de tasa y capacidad de la tolva, cada una exactamente una vez, con errores finitos y no negativos.
+- **Balance por política.** En cada turno exigimos P0, la réplica y las siete políticas. Además, el movimiento debe coincidir con la suma de las toneladas de Ámbar, Jade y Ónix, con una tolerancia absoluta de 0.00001 t para el redondeo numérico.
+- **Consistencia de las repeticiones.** Revisamos las cinco semillas, los seis pesos y las seis latencias de cada turno. Con la semilla 42, la diferencia entre P3b y P1 debe reproducir la que obtuvimos en el experimento principal para ese mismo turno.
+
+**Ejemplo 5.2 – Una política ausente en el turno 9:** Retiremos de una copia del resultado la primera fila, correspondiente a P0 del turno 9. Todavía tenemos 287 observaciones con toneladas, tiempos y destinos perfectamente plausibles. Si agrupáramos directamente por política, la media de P0 recogería 31 turnos y la de P1, 32.
+
+Al ejecutar el trabajo con esa entrada, el control `policy_balance` falla antes del remuestreo. Lo interesante es que tampoco bastaría con duplicar la fila de P0 del turno 10 para recuperar las 288 observaciones. La función `complete_panel()` compara las parejas de turno y política, conservando sus multiplicidades. Seguiríamos sin la referencia del turno 9. Los archivos de una ejecución anterior pueden permanecer en disco, de modo que conviene revisar el estado del trabajo antes de interpretar esos archivos como resultados nuevos. ◼︎
+
+## Reproducción manual del experimento
+
+Para examinar el cálculo por partes podemos ejecutar los tres programas que siguen. Si ya completamos el trabajo, no necesitamos repetirlos. La ejecución manual prescinde de los tres controles del grafo.
+
+El [paso 11](source/#paso-11) reúne el diseño del experimento. La función `history()` genera la historia que vamos a intentar reproducir, `calibrate()` calcula los errores de la grilla, `optimum()` selecciona los parámetros de recepción y `candidates()` construye las alternativas que compiten en cada turno. Ejecutemos primero ese archivo:
+
+```bash
+python model/experiment.py
+```
+
+En la carpeta `data` encontraremos, entre otras salidas, la grilla de calibración en <strong><font color="forestgreen">`grid.csv`</font></strong> y los indicadores por turno y política en <strong><font color="forestgreen">`shifts.csv`</font></strong>. Con las versiones de la descarga, la combinación seleccionada es de 4050 t/h y 600 t. El generador usó 760 t de capacidad. Esa diferencia es una buena razón para volver a mirar la superficie de error del [tercer capítulo](03-experimento.qmd) antes de interpretar el mínimo como una medición de la tolva.
+
+Para repetir los turnos con distintas semillas ejecutemos el [paso 12](source/#paso-12):
+
+```bash
+python model/sensitivity.py
+```
+
+El archivo <strong><font color="forestgreen">`seeds.csv`</font></strong> conserva las repeticiones. Al comparar dos políticas, mantengamos juntos los resultados del mismo turno y la misma semilla. Las cinco realizaciones comparten los caminos y las detenciones programadas de ese turno. Contarlas como cinco turnos de planificación distintos exageraría la cantidad de información disponible.
+
+Con las tablas en su lugar, reconstruyamos las figuras del [paso 13](source/#paso-13):
+
+```bash
+python model/figures.py
+```
+
+La carpeta `assets` contiene los gráficos del estudio. Si al modificar la red cambia el resultado de una política, revisemos primero las tasas por ruta en <strong><font color="forestgreen">`plan.csv`</font></strong>. Dos planes pueden mover el mismo tonelaje en el programa lineal y repartirlo de manera distinta entre palas. El primer camión que enviemos a una de ellas puede deshacer el empate en el simulador.
+
+## Interfaz del recomendador
+
+Para abrir el prototipo local basta con abrir <strong><font color="forestgreen">`app/index.html`</font></strong> en el navegador. Los pasos [15](source/#paso-15) y [16](source/#paso-16) organizan el plano y la mesa de despacho. El [paso 18](source/#paso-18) contiene el simulador escrito en <strong><font color="firebrick">JavaScript</font></strong>. El [paso 19](source/#paso-19) conecta el estado de la flota con los controles y la bitácora.
+
+La función `setup()` prepara el turno y `tick()` adelanta tres segundos de operación. Con `seek()` avanzamos hasta la próxima decisión. Cuando el V15 queda vacío, podemos inspeccionar las alternativas que entrega `options()` antes de que `resolve()` haga efectiva la instrucción. La función `stop()` permite introducir una detención.
+
+Volvamos ahora a la pregunta inicial. Para ensayar otro criterio en el estudio, conservemos la agenda de eventos y modifiquemos la política del paso 8. Para discutir con un despachador qué información necesitaría para aceptar esa misma instrucción, trabajemos sobre la presentación de las alternativas del paso 17. Podemos cambiar el orden en que mostramos las palas sin mover un solo camión.
+
+Una última precaución al comparar ambas experiencias. El reloj de la maqueta avanza en pasos fijos, el plan está precargado y la recepción durante una detención sigue la simplificación descrita en el [laboratorio](04-laboratorio.qmd). Para cuantificar el efecto de una regla sobre el movimiento del turno usemos el experimento pareado. La bitácora de Relevo nos sirve para reconstruir otra parte del problema, la información que tenía a la vista quien decidió enviar el V15 a Ámbar.
+
+[← Volver al laboratorio](04-laboratorio.qmd) | [Volver al inicio del proyecto](index.qmd)

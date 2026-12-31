@@ -1,0 +1,680 @@
+---
+title: "3. Evaluación contrafactual de las políticas de despacho"
+description: "Calibración de la recepción de mineral, validación de la réplica y comparación pareada de políticas de asignación."
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 3
+---
+
+[← Volver al proyecto](index.qmd)
+
+::: {.callout-important}
+## Idea central
+
+Si el despachador cambia la instrucción de un camión y éste termina haciendo más cola, todavía nos falta conocer cuánto habría esperado de haber seguido la instrucción original. Al repetir el turno en el simulador podemos construir esa segunda historia. Vamos a examinar con bastante cuidado qué le permitimos cambiar entre una corrida y otra.
+:::
+
+## Efecto de la política de despacho sobre el movimiento por turno
+
+Volvamos por última vez al camión 19. Imaginemos que lo enviamos a Ámbar y que, efectivamente, cargó antes. El 01 que estaba delante de él en Jade probablemente ni se enteró del cambio. Al siguiente camión de Jade acabamos de adelantarlo un lugar. Al de Ámbar que llegó inmediatamente después del 19 acabamos de atrasarlo uno. A su vez, alguno de estos camiones podría llegar al chancador antes de que se terminara de vaciar la tolva.
+
+El efecto de la asignación se propaga por la flota. Si en una hoja de cálculo reemplazáramos únicamente el tiempo del camión 19, estaríamos suponiendo que éste puede ocupar la pala de Ámbar sin quitársela a nadie. Por eso la unidad de comparación será el **turno completo**.
+
+Denotemos por $Y_{s}^{\pi}$ un indicador del turno $s$ bajo una política $\pi$, por ejemplo las toneladas que terminaron de cargarse antes del cierre. Queremos estimar el cambio esperado al reemplazar una política de referencia $\rho$ por $\pi$, conservando en cada par la misma realización de los factores externos:
+
+::: {.eq-scroll}
+$$
+\triangle_{s}^{\pi,\rho}=Y_{s}^{\pi}-Y_{s}^{\rho}
+\quad ;\quad
+\widehat{\delta}_{\pi,\rho}=\frac{1}{n}\sum_{s=1}^{n}\triangle_{s}^{\pi,\rho}
+\tag{26}
+$$
+:::
+
+En el caso del movimiento, un valor positivo favorece a $\pi$. Si $Y$ mide horas de espera, el mismo signo nos dice que los camiones esperaron más. En las tablas mantendremos las unidades físicas para no tener que acordarnos de qué indicadores dimos vuelta.
+
+### Construcción del historial
+
+El generador produce 40 turnos de 12 h. Cada turno empieza con veinte camiones que se incorporan escalonadamente, tres palas y la tolva a media capacidad. Cada camión tiene una interrupción de entre 950 y 2199 s, cada pala una de entre 900 y 2899 s y el chancador una de entre 600 y 2999 s. Las posiciones de esas interrupciones cambian de turno en turno. No arrastramos ni inventarios ni colas de un turno al siguiente.
+
+Para generar la referencia **P0**, fijamos una tasa de vaciado de 4050 t/h y una tolva de 760 t. Las palas Ámbar, Jade y Ónix tienen tasas nominales de 3250, 3550 y 3900 t/h. Distribuimos esas tasas según las fracciones de destino del primer capítulo, corrigiendo por la disponibilidad de cada pala. Aplicamos la regla del déficit de la [ecuación (15)](02-modelo.qmd#asignación-por-déficit-de-tonelaje) con semilla 17. Del registro resultante guardamos, por camión, la sucesión de parejas pala-destino.
+
+Nos hemos puesto deliberadamente en una situación envidiable. Sabemos cómo se generó la historia y podemos esconder los dos parámetros de la planta para averiguar si somos capaces de recuperarlos. Un historial operacional rara vez nos concede ese lujo.
+
+En cada turno mantendremos fijos los calendarios, las tablas de servicio, los tiempos base de viaje y las rutas admisibles. Lo que cambiará con la política será la llegada a cada cola, el orden de atención y el número de ciclos completados. La **réplica** toma las tareas de P0 en el orden de cada camión. Si la pala de la próxima tarea estará detenida a la llegada, busca la siguiente tarea compatible con la ventana de diez minutos y posterga la anterior. Si se agotan las tareas de ese camión, se detiene.
+
+Aquí aparece una asimetría. Una política que decide sobre la marcha puede inventar una nueva tarea al final del turno. La réplica tiene una lista finita, y ésta sólo contiene las cargas que P0 alcanzó a terminar. Compararemos la réplica con P0 para medir fidelidad y utilizaremos una política que puede seguir asignando, P1, como referencia para los cambios de regla.
+
+## Calibración del chancador en los turnos de ajuste
+
+Necesitamos señales que reaccionen de manera distinta al vaciado y al almacenamiento. Si observáramos sólo el tonelaje descargado, una tolva grande y una línea lenta podrían absorber transitoriamente el mismo flujo que una tolva pequeña con vaciado rápido. Midamos también el tiempo que pasan los camiones esperando en planta y el tiempo que pasa la línea funcionando sin mineral.
+
+Para cada candidato $(\mu,\overline{B})$ calculamos con la réplica la media de esos tres indicadores en los turnos 1 a 8. Sean $\overline{Y}^{R}_{j}$ y $\overline{Y}^{0}_{j}$ las medias de la réplica y de P0 para la señal $j$. Como las tres referencias son positivas, podemos compararlas en términos relativos:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+E(\mu,\overline{B})&=\sum_{j=1}^{3}
+\left(\frac{\overline{Y}^{R}_{j}(\mu,\overline{B})-\overline{Y}^{0}_{j}}
+{\overline{Y}^{0}_{j}}\right)^{2}\\
+(\mu^{\ast},\overline{B}^{\ast})&\in
+\underset{(\mu,\overline{B})\in\mathcal{G}}{\operatorname{arg\,min}}
+E(\mu,\overline{B})
+\end{aligned}
+\tag{27}
+$$
+:::
+
+La normalización impide que las decenas de miles de toneladas dominen numéricamente a las pocas horas de espera. Tiene otra consecuencia algo menos simpática. Si el tiempo sin alimentación de referencia fuese casi cero, un par de minutos adicionales podría decidir por sí solo el ajuste. En esa situación convendría establecer tolerancias en unidades de ingeniería antes de comenzar a buscar parámetros.
+
+Nuestra grilla $\mathcal{G}$ contiene cuatro tasas de vaciado (3450, 3750, 4050 y 4350 t/h) y cuatro capacidades (420, 600, 760 y 990 t). Necesitamos 128 réplicas para evaluar las 16 combinaciones sobre ocho turnos. Aprovechemos que son pocas y miremos todas las soluciones.
+
+![Error de calibración en escala logarítmica y movimiento de la réplica en los 32 turnos reservados. La diagonal del panel derecho representa igualdad de toneladas cargadas.](assets/calibracion.png){#fig-relevo-calibracion}
+
+[Descargar la grilla de calibración](data/grid.csv){.dataset-download-btn download="grid.csv"}
+
+La @fig-relevo-calibracion muestra un mínimo en 4050 t/h y 600 t. Y, sin embargo, construimos la tolva con una capacidad de 760 t. La ecuación (27) da 0.0044 para la capacidad de 600 t y 0.0160 para la de 760 t. Con la tolva de 600 t la réplica acumula 8.75 horas-camión de cola en planta durante un turno de calibración promedio. Al aumentar la capacidad a 760 t, esa media baja a 7.26.
+
+¿Se equivocó el optimizador? Podemos comprobar a mano las dieciséis sumas. Lo que optimizamos fue la proximidad de tres medias de una réplica que usa otra semilla, una lista de tareas truncada y una regla para postergar tareas. El volumen escogido compensa parte de esas diferencias. Llamémoslo **capacidad efectiva para esta réplica**. Comprar una tolva de 600 t sobre la base de este cálculo sería una manera bastante cara de confundir calibración con dimensionamiento.
+
+### Fidelidad de la réplica
+
+Fijemos ambos parámetros y abramos recién ahora los turnos 9 a 40. Para cada indicador calcularemos el sesgo relativo de la media de la réplica respecto de la referencia:
+
+::: {.eq-scroll}
+$$
+b_{j}=\frac{\overline{Y}^{R}_{j}-\overline{Y}^{0}_{j}}{\overline{Y}^{0}_{j}}
+\tag{28}
+$$
+:::
+
+La @tbl-relevo-replica permite distinguir el error de movimiento del error en las colas. El tiempo sin alimentación corresponde exclusivamente a la línea habilitada con inventario cero:
+
+::: {.table-scroll}
+
+| Indicador por turno | P0 | Réplica | Sesgo |
+|:---|---:|---:|---:|
+| Movimiento (t) | 82999 | 81547 | −1.7% |
+| Recibido en planta (t) | 33158 | 32883 | −0.8% |
+| Cola en palas (horas-camión) | 34.88 | 34.51 | −1.1% |
+| Cola en planta (horas-camión) | 8.62 | 9.57 | +11.0% |
+| Línea sin alimentación (h) | 3.23 | 3.31 | +2.5% |
+
+: Promedios de los 32 turnos de evaluación. Los indicadores se redondean después de agregar por turno. {#tbl-relevo-replica}
+
+:::
+
+El movimiento de la réplica y el de P0 tienen una correlación de 0.967. Si en el panel derecho de la @fig-relevo-calibracion restáramos otras 5000 t a cada predicción, la correlación seguiría siendo exactamente la misma. De ahí que nos interese dibujar la diagonal y mirar a qué lado de ella caen los puntos. La cola del chancador, precisamente una de las variables que vamos a penalizar, está sobreestimada.
+
+## Diseño de las políticas de asignación
+
+Partamos con el plan nominal. Reemplacémoslo por el [programa lineal de la ecuación (14)](02-modelo.qmd#formulación-del-programa-lineal), conservando el criterio que elige el próximo camión disponible para atender el déficit. Después cambiemos los insumos. Por último, dejemos que las colas gobiernen la elección. La @tbl-relevo-politicas describe la intervención de cada corrida:
+
+::: {.table-scroll}
+
+| Política | Decisión sobre el camión vacío | Decisión sobre la carga |
+|:---|:---|:---|
+| P1 | Mayor déficit del programa nominal de P0, con otra semilla y planta calibrada. | Mayor déficit de ruta. |
+| P1b | Déficit del plan de red con recepción nominal de 5800 t/h. | Mayor déficit de ruta. |
+| P2a | Recalcular el plan de red con 4050 t/h de recepción. | Mayor déficit de ruta. |
+| P2b | Corregir, además, la capacidad de trabajo de las palas. | Mayor déficit de ruta. |
+| P3a | Menor inicio previsto de carguío. | Proporciones de destino del frente. |
+| P3b | Inicio previsto más penalización de planta con peso 0.2. | Proporciones de destino del frente. |
+| P3c | P3b con banda de extracción y prioridad a frentes atrasados. | Proporciones de destino del frente. |
+
+: Políticas que vuelven a decidir durante el turno. Todas usan el mismo motor, la misma planta física calibrada y la semilla 42. {#tbl-relevo-politicas}
+
+:::
+
+Cambiar de 5800 a 4050 t/h en P2a modifica el número con que el **planificador** cree que puede trabajar. En P1b la tolva ya se vaciaba a 4050 t/h. Si además de corregir el dato ampliásemos la planta física, estaríamos evaluando dos proyectos distintos.
+
+En P2b aproximamos la capacidad de la pala por la tasa de trabajo $w_{i}=3600Q/\ell_{i}$, con tiempos nominales de carguío de 174, 195 y 152 s. Para una fracción disponible $a_{ib}$ usamos
+
+::: {.eq-scroll}
+$$
+S_{ib}^{\mathrm{corr}}=a_{ib}\min\{S_{i}^{\mathrm{nom}},0.85w_{i}\}
+\tag{29}
+$$
+:::
+
+**Ejemplo 3.1 – Efecto de la corrección de la tasa de carguío:** Jade promete 3550 t/h. Con 185 t por carga y 195 s de ocupación, su tasa durante el trabajo continuo es de 3415.38 t/h. Con el factor de 85% quedan 2903.08 t/h. Si el plan insiste en las 3550 t/h, una pala que está trabajando a su ritmo puede aparecer crónicamente atrasada y atraer el próximo camión, y el siguiente, y el siguiente. En la ecuación (14) reducir una capacidad sólo puede mantener o empeorar el valor óptimo del objetivo. En el simulador puede mejorar el movimiento realizado porque la cola que genera el déficit sí consume tiempo de camión. ◼︎
+
+Para P3c, la referencia de la ecuación (24) es la cantidad de tareas de P0 por frente multiplicada por la carga útil mediana correspondiente. Fijamos una holgura de 10%. En las tres políticas P3 la ruta de descarga se elige por el mayor atraso en cantidad de viajes respecto de las proporciones del frente en esa hora. En nuestra mina las proporciones son constantes y los tres frentes tienen tareas habilitadas todas las horas. Si la pala se detiene, sigue rigiendo el filtro de disponibilidad.
+
+::: {.callout-warning}
+## Información disponible al momento de la asignación
+
+La secuencia de P0, los calendarios completos de disponibilidad y la cantidad de tareas que acabó haciendo cada pala se conocen al reconstruir la jornada. En una recomendación en línea necesitaríamos la versión del plan vigente al decidir, la disponibilidad conocida hasta entonces y pronósticos de retorno al servicio. P3c nos ayuda a estudiar la composición de la extracción en retrospectiva. Entregarle el cierre real del turno a un algoritmo que estuviésemos validando como predictor sería una fuga de información.
+:::
+
+## Comparaciones pareadas
+
+Para cada turno y semilla, el motor genera una secuencia aleatoria distinta por entidad. Si Ámbar recibe 70 camiones en una política y 95 en otra, los primeros 70 sorteos de servicio de esa pala se pueden emparejar. Los camiones que reciben esos servicios no tienen por qué ser los mismos. Hay secuencias separadas para los viajes de cada camión y para el volteo en cada destino.
+
+El propósito de los **números aleatorios comunes** se aprecia al desarrollar la [varianza de una diferencia](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-al-calculo-de-probabilidades/):
+
+::: {.eq-scroll}
+$$
+\mathrm{Var}(Y^{\pi}-Y^{\rho})=
+\mathrm{Var}(Y^{\pi})+\mathrm{Var}(Y^{\rho})
+-2\mathrm{Cov}(Y^{\pi},Y^{\rho})
+\tag{30}
+$$
+:::
+
+Si los turnos con caminos lentos perjudican a ambas políticas, la covarianza será positiva y el emparejamiento eliminará parte de esa variación. La ecuación (30) también explica por qué compartir una semilla no garantiza por sí solo reducir la varianza. Si usáramos un único generador para toda la mina, bastaría con que un camión descargara primero para que un sorteo que correspondía a un viaje terminara determinando un volteo.
+
+### Incertidumbre entre turnos
+
+Construyamos un intervalo por *bootstrap*. Sorteamos con reemplazo 32 índices de turno y usamos los mismos índices para todas las columnas de la tabla de políticas. Para el remuestreo $b$, con índices $I_{b1},\ldots,I_{bn}$, calculamos
+
+::: {.eq-scroll}
+$$
+\widehat{\delta}^{\ast}_{b}=\frac{1}{n}
+\sum_{u=1}^{n}\triangle_{I_{bu}}^{\pi,\mathrm{P1}}
+\quad ;\quad b=1,\ldots,2000
+\tag{31}
+$$
+:::
+
+Tomamos los percentiles 2.5 y 97.5 de las 2000 medias. Un turno que aparece tres veces aporta tres veces sus dos resultados. Remuestrear viajes individuales ignoraría que varios de esos viajes estuvieron esperando a la misma pala. Los turnos sintéticos se generan independientemente. Si la misma falla se extendiera por varias jornadas o el inventario pasara de una jornada a la siguiente, habría que reconsiderar la unidad de remuestreo.
+
+![Diferencia de movimiento respecto de P1. Cada punto azul representa un turno y el segmento muestra el intervalo percentil de la media. La pequeña separación vertical permite distinguir los turnos.](assets/pareadas.png){#fig-relevo-pares}
+
+[Descargar los indicadores por turno](data/shifts.csv){.dataset-download-btn download="shifts.csv"}
+[Descargar los contrastes pareados](data/paired.csv){.dataset-download-btn download="paired.csv"}
+
+En la @fig-relevo-pares P1b mejora en 28 de 32 turnos y el cambio medio es de 2767 t, con un intervalo de 1233 a 4217 t. Hay un turno donde pierde más de 12000 t. P3b, en cambio, supera a P1 en los 32 turnos y la diferencia media es de 15677 t, con un intervalo de 14755 a 16619 t. Este intervalo es condicional al generador, la calibración elegida y la semilla de evaluación. No es un intervalo para el beneficio económico de intervenir una faena.
+
+La @tbl-relevo-resultados permite leer simultáneamente las consecuencias en mina y planta. Movimiento cuenta cargas completadas, recepción cuenta inicios de volteo en planta y ciclo promedia únicamente las tareas cerradas de cada turno:
+
+::: {.table-scroll}
+
+| Política | Movimiento (kt) | Recepción (kt) | Ciclo (min) | Cola en palas (h-camión) | Cola en planta (h-camión) | Sin alimentación (h) |
+|:---|---:|---:|---:|---:|---:|---:|
+| P1 | 83.08 | 33.22 | 31.70 | 33.91 | 9.37 | 3.24 |
+| P1b | 85.85 | 42.24 | 30.69 | 31.29 | 20.09 | 1.05 |
+| P2a | 95.71 | 40.73 | 27.65 | 19.36 | 8.82 | 1.42 |
+| P2b | 96.49 | 41.94 | 27.42 | 15.92 | 10.69 | 1.14 |
+| P3a | 97.07 | 43.98 | 27.23 | 10.59 | 13.31 | 0.66 |
+| P3b | 98.76 | 43.40 | 26.79 | 10.97 | 8.37 | 0.79 |
+| P3c | 89.07 | 28.63 | 29.39 | 25.83 | 1.99 | 4.36 |
+
+: Medias de los 32 turnos de evaluación. Cada turno recibe el mismo peso con independencia del número de viajes que alcanzó a completar. {#tbl-relevo-resultados}
+
+:::
+
+Fijémonos también en P1b. Con la tolva vaciándose a 4050 t/h, un plan que cuenta con 5800 t/h manda más camiones al chancador de los que éste puede atender y la cola en planta pasa de 9.37 a 20.09 horas-camión. Al corregir ese dato en P2a, la cola vuelve a 8.82 y el movimiento sube casi 10 kt.
+
+Pasar de P3a a P3b libera unas cinco horas-camión en planta. A cambio sube ligeramente la cola en las palas y el chancador recibe cerca de 600 toneladas menos por turno. Informar exclusivamente la mejora de movimiento habría dejado escondida una parte bastante importante de la decisión.
+
+### Efecto de las colas y de la mezcla de extracción
+
+En la @fig-relevo-mezcla podemos seguir a los tres frentes. Con P1, Ámbar aporta apenas 7.67 kt por turno y Ónix, 42.51. Con P3b, Ámbar sube a 34.23 y Ónix baja a 38.99. Nos acabamos de comer unas 3.53 kt de extracción de estéril por turno respecto de P1. Si el propósito de Ónix era descubrir el mineral del próximo banco, tenemos una conversación pendiente con planificación.
+
+![Movimiento por frente y duración de los ciclos cerrados. El tiempo de viaje suma los tramos vacío y cargado. La distancia horizontal entre ambas curvas incluye esperas, maniobras y servicios.](assets/mezcla.png){#fig-relevo-mezcla}
+
+Una manera de medir el cambio de composición sin confundirlo con el crecimiento del movimiento es dividir el tonelaje de cada pala por el total de su política. Sea $p_{is}^{\pi}$ esa fracción. Definamos
+
+::: {.eq-scroll}
+$$
+A_{s}=\frac{1}{2}\sum_{i\in\mathcal{I}}
+|p_{is}^{\pi}-p_{is}^{\rho}|
+=1-\sum_{i\in\mathcal{I}}\min\{p_{is}^{\pi},p_{is}^{\rho}\}
+\tag{32}
+$$
+:::
+
+La igualdad se obtiene reemplazando $|a-b|$ por $a+b-2\min(a,b)$ y recordando que las participaciones de cada política suman uno. El factor un medio evita que contemos una vez la fracción que sale de una pala y otra vez la que entra a otra. Si normalizáramos ambas extracciones a cien toneladas, el segundo miembro de la ecuación (32) nos diría qué fracción de esas cien toneladas tendría que cambiar de frente para igualar las composiciones.
+
+En P3b respecto de P1 obtenemos un promedio de 25.46%. Al introducir la banda de P3c la ganancia media de movimiento sobre P1 baja a 5992 t. Sería apresurado atribuirle la diferencia completa al cambio de mezcla. La banda modifica también la prioridad entre palas y puede dejar un camión sin tarea durante varios intentos.
+
+### La elección de la referencia
+
+Para explicar las 15.68 kt de diferencia entre P1 y P3b podemos insertar resultados intermedios. Si $M_{u}$ denota la media de movimiento de la política que ocupa la posición $u$ en una secuencia, tenemos la suma telescópica
+
+::: {.eq-scroll}
+$$
+M_{r}-M_{0}=\sum_{u=1}^{r}(M_{u}-M_{u-1})
+\tag{33}
+$$
+:::
+
+![Arriba, cambios medios en kilotoneladas por turno al recorrer cinco transiciones. Abajo, contraste entre P3b y P1 bajo cinco semillas por turno. La línea une los extremos y el punto indica la media.](assets/puente.png){#fig-relevo-puente}
+
+El salto de P1b a P2a de la @fig-relevo-puente aporta 9.86 kt: Casi dos tercios de la diferencia total provienen de informarle al planificador la capacidad de recepción que efectivamente tiene la planta. Corregir además las tasas de pala, de P2a a P2b, agrega 0.78 kt, pasar a P3a agrega 0.57 kt y al incorporar la penalización, P3b suma otras 1.69 kt. Si ya contáramos con el plan corregido P2b, la pregunta económicamente pertinente sería cuánto agrega P3b **sobre P2b**. El resultado cambia a 2.27 kt. La identidad de la ecuación (33) se cumple en cualquier orden, pero la interpretación de cada salto depende del camino elegido. En particular, al abandonar el plan también cambiamos la regla de destino.
+
+Para separar la variación de los calendarios de la del muestreo de servicios y viajes repetimos los 32 pares P1 y P3b con semillas 42 a 46. Las diferencias medias por semilla van de 15.53 a 15.78 kt. La mediana de las desviaciones estándar calculadas dentro de cada turno es de 858 t. Tenemos cinco realizaciones del mismo calendario por turno, no 160 turnos independientes.
+
+[Descargar las repeticiones](data/seeds.csv){.dataset-download-btn download="seeds.csv"}
+
+## Compromiso entre alimentación a planta y espera en cola
+
+Probemos ahora seis valores del peso $w$ de la [ecuación (23)](02-modelo.qmd#estimación-del-inicio-del-carguío), dejando libre la mezcla entre palas. El eje horizontal de la @fig-relevo-frontera mide la espera de los camiones y el vertical, las toneladas que llegan al chancador. El color indica el movimiento total.
+
+![Barrido del castigo por congestión. Los puntos corresponden a políticas simuladas. Los segmentos sólo indican el orden de los ensayos.](assets/frontera.png){#fig-relevo-frontera}
+
+Con peso cero recibimos 43.98 kt de mineral y acumulamos 13.31 horas-camión de cola. Con peso 2 quedan apenas 3.63 horas-camión en la fila, pero recibimos 38.14 kt. Si optimizáramos solamente la cola del chancador podríamos proponer una solución francamente brillante... No mandarle ningún camión.
+
+**Ejemplo 3.2 – Un criterio de aceptación:** Supongamos que planificación exige, en promedio, al menos 43 kt por turno de recepción y operación permite a lo más diez horas-camión de espera en planta. El peso 0.1 entrega 43.66 kt, pero consume 10.08 horas-camión, apenas por encima del límite. El peso 0.5 alcanza 99.04 kt de movimiento total, el máximo del barrido, pero sólo entrega 42.06 kt a planta. De los seis valores probados, 0.2 satisface ambas condiciones en promedio. Con una exigencia por turno en vez de una exigencia sobre la media tendríamos que volver a las filas individuales de la tabla y contar incumplimientos. ◼︎
+
+[Descargar los seis escenarios por turno](data/frontier.csv){.dataset-download-btn download="frontier.csv"}
+
+## Auditoría del experimento en Python
+
+La @fig-relevo-pares tiene un punto que merece bastante más atención de la que le dimos. Para P1b, una política que en promedio parece mejorar el movimiento, hay un turno en el extremo izquierdo de la figura. No lo borremos del gráfico ni le pongamos la cómoda etiqueta de *outlier* todavía. Tenemos a nuestra disposición el motor que produjo ese punto y podemos volver a correrlo.
+
+Comencemos por reconstruir la tabla pareada sin usar los intervalos que ya calculó el proyecto. Sólo para el turno que identifiquemos volveremos a generar el historial de eventos. Importemos los módulos del [paquete reproducible](relevo.zip) desde el directorio que contiene `model` y `data`:
+
+```{python}
+#| label: despacho-ensayo-importaciones
+
+# Localizamos el código del experimento y las tablas descargadas.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("model").resolve()))
+
+# Preparamos las herramientas de análisis y el motor que generó los resultados.
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from experiment import candidates, history, run
+from mine import H
+```
+
+En `history()` se reconstruyen las ventanas y las tareas de P0. La función `candidates()` entrega, una a una, las políticas de la comparación. `run()` ejecuta una de esas políticas sobre el calendario y devuelve los eventos de las cargas terminadas y un resumen de la jornada. Fijemos primero el tema de las figuras:
+
+```{python}
+#| label: despacho-ensayo-estilo
+#| echo: false
+
+# Mantenemos el formato gráfico de los dos capítulos anteriores.
+sns.set_theme()
+plt.style.use("bmh")
+plt.rcParams.update(
+    {
+        "figure.dpi": 90,
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+### Verificación de los pares por turno
+
+Abramos <strong><font color="forestgreen">`shifts.csv`</font></strong>. Esperamos nueve resultados por turno, correspondientes a la historia, la réplica y las siete políticas que toman decisiones. En esta etapa preferimos que `pivot()` se queje si encuentra dos resultados para la misma combinación de política y turno. Si los promediáramos, podríamos ocultar una repetición accidental del experimento:
+
+```{python}
+#| label: despacho-ensayo-pares
+
+# Organizamos la producción con una fila por turno y una columna por política.
+outcomes = pd.read_csv("data/shifts.csv")
+movement = (
+    outcomes
+    .pivot(
+        index="shift",
+        columns="policy",
+        values="movement",
+    )
+    .sort_index()
+)
+assert movement.shape == (32, 9)
+assert not movement.isna().any().any()
+assert movement.index.tolist() == list(range(9, 41))
+
+# Calculamos todas las diferencias respecto del mismo turno de P1.
+differences = movement.subtract(movement["P1"], axis=0)
+print(differences[["P1b", "P2b", "P3b"]].head().round(1))
+```
+
+La instrucción `axis=0` es crucial. La serie que restamos tiene como índice el número del turno. Si la alineáramos por las columnas, estaríamos buscando un turno que se llamara “P1b”. El resultado contendría una colección bastante poco informativa de `NaN`.
+
+Podemos medir directamente cuánto ganamos al conservar los pares. En la ecuación (30), si hiciéramos pasar ambos resultados por muestras independientes, eliminaríamos el término de covarianza. Calculemos las dos desviaciones estándar para P3b respecto de P1:
+
+```{python}
+#| label: despacho-ensayo-covarianza
+
+# Reconstruimos la varianza sin y con el término de covarianza.
+variance_sum = movement["P1"].var() + movement["P3b"].var()
+covariance = movement["P1"].cov(movement["P3b"])
+paired_sd = differences["P3b"].std()
+np.testing.assert_allclose(
+    paired_sd ** 2,
+    variance_sum - 2 * covariance,
+)
+print(np.sqrt(variance_sum), paired_sd)
+```
+
+Sin el término de covarianza obtendríamos una desviación de 4347 t. Conservando la pareja obtenemos 2677 t. Ambas cifras describen diferencias de un turno. Para aproximar el error estándar de la media de los 32 turnos independientes deberíamos dividir la segunda por $\sqrt{32}$, lo que nos da aproximadamente 473 t. Nos servirá de referencia para comprobar el orden de magnitud del intervalo por remuestreo.
+
+### Remuestreo de turnos e intervalos de confianza
+
+Definamos una función que reciba la matriz de contrastes, con un turno por fila. La única operación aleatoria que necesitamos es un sorteo de índices enteros. Si sorteamos 32 índices dos mil veces, el arreglo de índices tendrá geometría $(2000,32)$. Al indexar una matriz de nueve columnas obtendremos un arreglo de tres dimensiones. El primer eje identifica la repetición, el segundo el turno sorteado y el tercero la política:
+
+```{python}
+#| label: despacho-ensayo-funcion
+
+def bootstrap_turns(delta, draws=2000, random_state=42):
+    """
+    Remuestrea simultáneamente los contrastes de todas las políticas de un turno.
+
+    Parámetros:
+    -----------
+    delta : DataFrame de geometría (n, p) en que cada fila corresponde a un
+        turno distinto y cada columna al cambio de un indicador respecto
+        de la política de referencia en ese mismo turno.
+    draws : Número entero que indica cuántas muestras del mismo tamaño que
+        la muestra original generaremos con reemplazo. Por defecto, 2000.
+    random_state : Semilla aleatoria que permite reproducir los índices de
+        turno empleados en cada muestra. Por defecto, su valor es 42.
+
+    Retorna:
+    --------
+    means : DataFrame de geometría (draws, p) que conserva el nombre de cada
+        política y contiene una media por columna y repetición.
+    """
+    # Rechazamos turnos incompletos antes de formar cualquier contraste.
+    if delta.isna().any().any() or not delta.index.is_unique:
+        raise ValueError("Se requiere una fila completa por turno.")
+
+    # Sorteamos posiciones de turno y reutilizamos cada selección entre columnas.
+    rng = np.random.default_rng(random_state)
+    positions = rng.integers(
+        0,
+        len(delta),
+        size=(draws, len(delta)),
+    )
+    samples = delta.to_numpy()[positions]
+    means = pd.DataFrame(
+        samples.mean(axis=1),
+        columns=delta.columns,
+    )
+    return means
+```
+
+La media se calcula a lo largo del segundo eje. Si utilizáramos el primero, promediaríamos dos mil veces la primera posición sorteada, dos mil veces la segunda y así sucesivamente. Nos quedarían 32 filas que ya no corresponderían a los turnos originales y habríamos perdido la distribución de la media.
+
+Aprovechemos que mantenemos los nombres de las columnas para estimar, además, el contraste directo entre P3b y P2b. La resta debe hacerse dentro de cada repetición. Restarle al extremo inferior de un intervalo el extremo superior del otro no aprovecha la dependencia entre los dos ajustes:
+
+```{python}
+#| label: despacho-ensayo-intervalos
+
+# Calculamos los extremos de los intervalos percentiles.
+means = bootstrap_turns(differences)
+quantiles = [0.025, 0.975]
+bounds = means.quantile(quantiles).T
+print(bounds.loc[["P1b", "P2b", "P3b"]].round(1))
+
+# Aislamos el contraste que interesa si el plan de pala ya fue corregido.
+increment = means["P3b"] - means["P2b"]
+print(increment.quantile(quantiles).round(1))
+print(means["P3b"].std().round(1))
+```
+
+La resta de las dos medias de cada remuestreo cancela la referencia común P1. Los percentiles 2.5 y 97.5 de la ganancia media al pasar de P2b a P3b son 1757.4 y 2814.7 t por turno. Para P3b respecto de P1, la desviación estándar de las medias remuestreadas es de 474.6 t. Ojo con las unidades de observación... Las 2676.8 t que calculamos antes describen la dispersión de los resultados individuales de cada turno. Para entender el alcance de esa resta, conviene volver a la observación más desfavorable de P1b.
+
+## Diagnóstico de un turno desfavorable
+
+**Ejemplo 3.3 – Pérdida de movimiento respecto del plan nominal:** Seleccionemos el turno con menor diferencia entre P1b y P1. Quedará seleccionado por su resultado, de modo que lo usaremos para investigar un mecanismo y no para estimar la frecuencia con que ese mecanismo aparece en la mina:
+
+```{python}
+#| label: despacho-ensayo-caso
+
+# Identificamos el contraste más desfavorable y revisamos el resto de las métricas.
+worst = differences["P1b"].idxmin()
+selected = ["P1", "P1b", "P2b"]
+diagnosis = (
+    outcomes
+    .loc[outcomes["shift"].eq(worst)]
+    .set_index("policy")
+    .loc[
+        selected,
+        ["movement", "loaded", "travel", "cycle", "wait_loader", "wait_crusher"],
+    ]
+)
+print(worst)
+print(diagnosis.round(2))
+```
+
+Es el turno 35. P1 termina 444 cargas y P1b apenas 378. Las 66 cargas de diferencia representan 12063.1 t. Si miramos el tiempo medio de viaje de los ciclos cerrados, pasamos de 19.6 a 18.8 min, es decir, con P1b los camiones viajan incluso un poco menos. El ciclo, en cambio, pasa de 31.8 a 37.7 min. El recorrido no puede explicar esos 5.9 minutos adicionales.
+
+Al abrir el detalle encontramos 41.1 horas-camión de cola en pala para P1 y 72.7 para P1b. La espera en planta sube bastante menos, de 13.3 a 15.5 horas-camión. Reconstruyamos los carguíos del turno para determinar en qué frente aparecieron esas 31.6 horas adicionales:
+
+```{python}
+#| label: despacho-ensayo-repetir
+
+# Recuperamos el mismo calendario y la planta calibrada en los primeros ocho turnos.
+case, _, _ = history(int(worst))
+parameters = (4050, 600)
+records = []
+targets = []
+
+# Retenemos los registros de las tres políticas basadas en plan que nos interesan.
+for name_i, policy_i in candidates(case, parameters[0]):
+    if name_i not in selected:
+        continue
+    tasks_i, metrics_i = run(
+        case,
+        policy_i,
+        parameters,
+        seed=42,
+    )
+    np.testing.assert_allclose(
+        metrics_i["movement"],
+        diagnosis.loc[name_i, "movement"],
+    )
+    records.append(tasks_i.assign(policy=name_i))
+    for loader_j in case.loaders:
+        targets.append(
+            {
+                "policy": name_i,
+                "loader": loader_j,
+                "target_t": policy_i.plan.target_loader(loader_j, H),
+            }
+        )
+
+# Reconstruimos las tasas de cumplimiento sin perder la llave de la pala.
+tasks = pd.concat(records, ignore_index=True)
+planned = pd.DataFrame(targets)
+```
+
+Tenemos dos tablas de granularidad distinta. La primera contiene una fila por carga. La segunda tiene una fila por política y pala. Si uniéramos ambas antes de agregar y sumáramos luego el plan, volveríamos a cometer el error de los pases de balde del capítulo inicial. Agreguemos primero la ejecución:
+
+```{python}
+#| label: despacho-ensayo-cumplimiento
+
+# Calculamos tonelaje, servicios y espera de cada pala antes de unir el plan.
+by_face = (
+    tasks
+    .groupby(["policy", "loader"], as_index=False)
+    .agg(
+        visits=("truck", "size"),
+        tonnes=("tons_t", "sum"),
+        wait_s=("queue_loader_s", "sum"),
+        service_s=("loading_s", "sum"),
+    )
+    .merge(
+        planned,
+        on=["policy", "loader"],
+        how="outer",
+        validate="one_to_one",
+    )
+    .assign(
+        queue_h=lambda d: d.wait_s / 3600,
+        adherence=lambda d: d.tonnes / d.target_t,
+    )
+)
+print(
+    by_face
+    .loc[:, ["policy", "loader", "visits", "queue_h", "target_t", "adherence"]]
+    .round(2)
+)
+```
+
+En Ónix, P1 carga 228 veces y acumula 19.14 horas-camión de cola. P1b carga 223 veces y acumula 48.44 horas-camión. Es decir, recibe **casi los mismos camiones durante el turno y los hace esperar dos veces y media más**. La cantidad de visitas agregada no determina cómo se distribuyen esas visitas en el tiempo.
+
+Para verlo, calculemos en cada instante el número de camiones que ya recibieron una instrucción hacia Ónix y todavía no han comenzado a cargar. Usaremos las asignaciones y los inicios de servicio como extremos de los intervalos. Éste es un contador de compromisos que incluye el tránsito vacío y el aculatamiento. La fila física que espera frente a la pala es sólo una parte del contador.
+
+```{python}
+#| label: despacho-ensayo-compromisos
+
+# Construimos una escala de consulta común con resolución de un minuto.
+clock = np.arange(0, H, 60)
+elapsed_h = clock / 3600
+commitments = {}
+tonnage = {}
+
+# Separamos tareas en camino o a la espera de las que ya terminaron de cargar.
+for name_i in selected:
+    face_i = tasks.loc[
+        tasks.policy.eq(name_i) & tasks.loader.eq("Ónix")
+    ]
+    assigned_i = np.sort(face_i.t_assign.to_numpy())
+    started_i = np.sort(face_i.t_load_start.to_numpy())
+    commitments[name_i] = (
+        np.searchsorted(
+            assigned_i,
+            clock,
+            side="right",
+        )
+        - np.searchsorted(
+            started_i,
+            clock,
+            side="right",
+        )
+    )
+    finished_i = face_i.sort_values("t_full")
+    totals_i = np.r_[0, finished_i.tons_t.cumsum().to_numpy()]
+    positions_i = np.searchsorted(
+        finished_i.t_full.to_numpy(),
+        clock,
+        side="right",
+    )
+    tonnage[name_i] = totals_i[positions_i] / 1000
+
+# Ubicamos la interrupción de Ónix en el reloj de las tres políticas.
+stop_start = case.loader_ready["Ónix"][0, 1] / 3600
+stop_end = case.loader_ready["Ónix"][1, 0] / 3600
+```
+
+La primera búsqueda cuenta cuántas asignaciones se han hecho hasta el minuto consultado, inclusive. La segunda descuenta las que ya comenzaron el servicio. Al restarlas podemos reconstruir el contador sin recorrer la historia de cada camión minuto a minuto. Superpongamos el tonelaje acumulado para reconocer cuándo ese compromiso se hizo efectivo:
+
+```{python}
+#| label: fig-despacho-onix
+#| fig-cap: "Compromisos previos al inicio de servicio y toneladas cargadas en Ónix durante el turno 35. La franja sombreada marca la misma detención en las tres políticas. Sólo se representan las tareas que terminaron de cargar dentro del turno."
+#| echo: false
+
+# Comparamos el orden de llegada y el avance de la extracción en un mismo reloj.
+fig, axes = plt.subplots(
+    2,
+    1,
+    sharex=True,
+    figsize=(9, 6),
+    layout="constrained",
+)
+for i, name_i in enumerate(selected):
+    color_i = ["#306598", "#BD4B19", "#007263"][i]
+    axes[0].step(
+        elapsed_h,
+        commitments[name_i],
+        where="post",
+        color=color_i,
+        label=name_i,
+    )
+    axes[1].step(
+        elapsed_h,
+        tonnage[name_i],
+        where="post",
+        color=color_i,
+    )
+
+for ax_i in axes:
+    ax_i.axvspan(
+        stop_start,
+        stop_end,
+        color="#343B49",
+        alpha=0.16,
+    )
+    ax_i.set_xlim(0, 12)
+
+axes[0].legend(ncols=3)
+axes[0].set_ylabel("Camiones comprometidos")
+axes[1].set_ylabel("Movimiento acumulado (kt)")
+axes[1].set_xlabel("Hora transcurrida del turno")
+plt.show()
+```
+
+La @fig-despacho-onix nos permite leer el problema desde ambos lados de la pala. La altura del panel superior puede crecer mientras la pendiente del inferior está limitada por la velocidad de carguío. Durante la detención deja de admitirse trabajo. Una vez que se reanuda, el primer camión puede entrar de inmediato, pero para completar cinco cargas seguimos necesitando cinco servicios.
+
+En el registro de P2b, Ónix termina 222 cargas con 4.34 horas-camión de cola. Una buena parte del cambio del turno ocurre también en los otros dos frentes. Ámbar sube de 89 a 199 cargas respecto de P1b y Jade de 66 a 126. El resultado agregado de P2b no se puede explicar exclusivamente por la cola de Ónix.
+
+Si excluyéramos el turno 35, la ganancia media de P1b frente a P1 pasaría de 2767 a 3245 t. No lo excluiremos. La misma lógica que nos permitió estudiar la pérdida nos obliga a conservarla en el resultado de la política. ◼︎
+
+## Restricciones de cumplimiento y riesgo operacional
+
+En el ejemplo (3.2) fijamos dos umbrales sobre la media. Supongamos ahora que la planta necesita la alimentación **cada turno**. Para cada valor de $w$, sean $F_{s}(w)$ las toneladas recibidas y $Q_{s}(w)$ las horas-camión en la cola de descarga. La frecuencia empírica de cumplimiento conjunto es
+
+::: {.eq-scroll}
+$$
+\widehat{p}(w)=\frac{1}{n}\sum_{s=1}^{n}
+\mathbf{1}\{F_{s}(w)\geq43000\}
+\mathbf{1}\{Q_{s}(w)\leq10\}
+\tag{34}
+$$
+:::
+
+La multiplicación se hace **antes** de promediar. El producto de las dos frecuencias marginales sólo sería apropiado bajo independencia, algo bastante poco plausible cuando ambas variables dependen de cuántos camiones llegan al chancador y de cuánto tiempo estuvo disponible la línea.
+
+Leamos <strong><font color="forestgreen">`frontier.csv`</font></strong> y conservemos también la magnitud de cada incumplimiento. Un turno que recibió 42990 t y uno que recibió 30000 t contribuyen con el mismo cero a la ecuación (34), pero nos dejan problemas muy distintos en planta:
+
+```{python}
+#| label: despacho-ensayo-riesgo
+
+# Evaluamos las dos restricciones por turno y medimos la magnitud de cada exceso.
+sweep = (
+    pd.read_csv("data/frontier.csv")
+    .assign(
+        enough=lambda d: d.feed >= 43000,
+        acceptable=lambda d: d.wait_crusher <= 10,
+        shortfall_t=lambda d: (43000 - d.feed).clip(lower=0),
+        excess_h=lambda d: (d.wait_crusher - 10).clip(lower=0),
+    )
+    .assign(
+        both=lambda d: d.enough & d.acceptable,
+    )
+)
+
+# Calculamos probabilidades marginales y conjuntas sobre los mismos turnos.
+risk = (
+    sweep
+    .groupby("weight")
+    .agg(
+        feed_ok=("enough", "mean"),
+        queue_ok=("acceptable", "mean"),
+        joint=("both", "mean"),
+        successes=("both", "sum"),
+        deficit_t=("shortfall_t", "mean"),
+        excess_h=("excess_h", "mean"),
+    )
+)
+print(risk.round(3))
+```
+
+Con $w=0.2$, el único peso que cumplía ambas exigencias en promedio, se cumplen las dos en ocho turnos de 32, es decir, en el 25% de las jornadas. Con 0.5 también obtenemos ocho éxitos, pese a que la recepción media de esa política quedaba por debajo de las 43 kt. Los pesos 0 y 0.1 llegan a once turnos, aunque ambos incumplen en promedio el límite de la cola. Con peso 2, ningún turno cumple simultáneamente ambas condiciones.
+
+La distinción cambia lo que le pediríamos al equipo de planificación. Para sostener un promedio mensual tal vez podamos compensar un turno malo con el siguiente utilizando mineral acopiado. Si la exigencia consiste en no dejar nunca al chancador sin alimentación, este modelo todavía necesitaría representar el inventario del acopio, la disponibilidad de un cargador para remanejarlo y el costo de utilizar transporte en una segunda pasada.
+
+En particular, una tonelada enviada primero al acopio y luego a planta aparecería dos veces en las toneladas transportadas y sólo una vez en el mineral fresco extraído del banco. En nuestro ejercicio el acopio es un destino terminal. Si lo convirtiéramos también en origen, tendríamos que abrir una segunda cuenta de movimiento antes de volver a comparar las políticas.
+
+No sabemos si entre 0.1 y 0.2 hay una regla más conveniente. Tampoco hemos validado el umbral elegido en una nueva muestra. Nos interesa llevar al laboratorio la posibilidad de **discutir una instrucción concreta**. Un despachador que sabe que el acceso a Jade está cerrado tiene una excelente razón para no aceptar la sugerencia, por muy bien que se vea el promedio de los últimos 32 turnos.
+
+[← Plan de flujos y simulador](02-modelo.qmd) | [Abrir el capítulo del laboratorio →](04-laboratorio.qmd)

@@ -23,7 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "_sidebar.yml"
 SECTIONS = [("Clases", "clases"), ("Apuntes", "apuntes"), ("Artículos", "articulos"), ("Proyectos", "proyectos")]
-EXCLUDED_DIRS = {"presentacion"}
+# Los índices de recursos son páginas auxiliares, incluso si tienen título propio.
+EXCLUDED_DIRS = {"presentacion", "datasets", "images", "media"}
 
 
 
@@ -68,11 +69,15 @@ def url_of(path: Path) -> str:
 
 def children_of(directory: Path) -> list[Path]:
     """Hijos de un directorio: Subdirectorios con índice y páginas sueltas."""
+    # Cada proyecto enlaza sus capítulos desde su propia portada.
+    projects = ROOT / "proyectos"
+    if directory.parent == projects:
+        return []
     found = []
     for child in sorted(directory.iterdir()):
-        if child.is_dir() and child.name not in EXCLUDED_DIRS and (child / "index.qmd").exists():
+        if child.is_dir() and child.name.casefold() not in EXCLUDED_DIRS and (child / "index.qmd").exists():
             found.append(child / "index.qmd")
-        elif child.suffix == ".qmd" and child.name != "index.qmd":
+        elif directory != projects and child.suffix == ".qmd" and child.name != "index.qmd":
             found.append(child)
     return found
 

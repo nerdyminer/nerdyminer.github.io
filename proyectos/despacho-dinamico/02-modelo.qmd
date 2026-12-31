@@ -1,0 +1,716 @@
+---
+title: "2. Plan de flujos y simulación de eventos discretos"
+description: "Formulamos el programa lineal de transporte, construimos un simulador de eventos discretos y derivamos las reglas de despacho."
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+---
+
+[← Volver al proyecto](index.qmd)
+
+::: {.callout-important}
+## Idea central
+
+Una solución que envía 2324 t/h desde Jade al chancador nos sirve para construir un plan. Cuando el operador de un camión vacío nos pregunta adónde ir, la respuesta “2324 t/h” le va a servir de bien poco. En este capítulo construiremos las dos piezas que faltan entre la solución del problema de optimización y el siguiente carguío.
+:::
+
+## Escalas de planificación y despacho
+
+Volvamos al [camión 19 del ejemplo (1.2)](01-linea-base.qmd#ocupación-de-la-pala-y-espera-de-los-camiones). Al llegar a Jade encontró otros camiones comprometidos. En el plan, en cambio, cada fracción de tonelada puede circular por la red sin tener que esperar que termine de aculatarse la fracción anterior. Ese supuesto nos facilita muchísimo la optimización. También se lleva por delante buena parte del problema de despacho.
+
+Separaremos tres responsabilidades. El **planificador** determina tasas de flujo compatibles con las capacidades nominales. La **política de asignación** consulta el estado de la mina y decide qué hacer con un camión particular. El **simulador** conserva los equipos, ejecuta los viajes y administra las colas. Si cada política tuviera su propia forma de calcular la duración de una cuesta, nunca sabríamos si la mejor política ganó por elegir bien la pala o porque sus camiones subían más rápido.
+
+## Un problema de circulación con recursos compartidos
+
+En la [entrada sobre optimización de redes](/apuntes/grafos-e-informacion/optimizacion-de-grafos/) trabajamos con un conjunto de nodos y arcos por los que circula un flujo. Acá los nodos son las palas $\mathcal{I}$ y los destinos $\mathcal{J}$. Los arcos cargados admisibles forman $\mathcal{P}\subseteq\mathcal{I}\times\mathcal{J}$. Los arcos vacíos forman $\mathcal{V}\subseteq\mathcal{J}\times\mathcal{I}$. En el caso del [plano del rajo](01-linea-base.qmd#registros-de-carguío-y-descarga) hay tres nodos en cada conjunto.
+
+Para un bloque de 15 min, representemos por $x_{ij}$ las toneladas por hora de la pala $i$ al destino $j$. Si todos los camiones cargan $Q$ toneladas, necesitamos $x_{ij}/Q$ viajes cargados por hora. Designaremos por $y_{ji}$ el producto de $Q$ por la cantidad de viajes vacíos por hora desde $j$ hacia $i$. Por supuesto que el camión vacío no lleva toneladas. Usamos esa unidad equivalente para poder sumar ambos flujos con una misma escala.
+
+### Balance de camiones por nodo
+
+Si a la pala $i$ llegan diez camiones vacíos por hora y salen doce cargados, la diferencia tiene que salir de alguna parte. En un intervalo corto podríamos tomar los dos camiones que estaban esperando al inicio. Para sostener indefinidamente esas tasas, tendríamos que fabricar camiones al pie de la pala. Evitaremos esta última alternativa imponiendo
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\sum_{j:(i,j)\in\mathcal{P}}x_{ij}
+&=\sum_{j:(j,i)\in\mathcal{V}}y_{ji}
+&& i\in\mathcal{I}\\
+\sum_{i:(i,j)\in\mathcal{P}}x_{ij}
+&=\sum_{i:(j,i)\in\mathcal{V}}y_{ji}
+&& j\in\mathcal{J}
+\end{aligned}
+\tag{11}
+$$
+:::
+
+La suma de las igualdades de las palas coincide con la suma de las igualdades de los destinos. Si escribimos las seis filas en una matriz, al menos una resulta redundante. Esto tampoco obliga a que $x_{ij}=y_{ji}$. El camión que llevó mineral de Ámbar al acopio puede volver a Jade. Exigir que volviera siempre a Ámbar eliminaría buena parte de la flexibilidad que pretendíamos estudiar.
+
+La carga útil común es un supuesto del planificador. Con camiones de 100 y 200 t, dos viajes de los primeros no nos devuelven un camión de los segundos. En una flota heterogénea convendría introducir flujos de viajes por clase de equipo, conservar cada clase por separado y pasar a toneladas sólo al valorar el movimiento y las capacidades.
+
+### Tiempo de ocupación por tonelada
+
+Llamemos $\theta^{L}_{ij}$ a los segundos necesarios para aculatar, cargar, recorrer la ruta cargada y voltear. Llamemos $\theta^{E}_{ji}$ a los segundos de viaje vacío. La cantidad de segundos-camión consumidos en una hora de operación es
+
+::: {.eq-scroll}
+$$
+D(\mathbf{x},\mathbf{y})=
+\sum_{(i,j)\in\mathcal{P}}\frac{\theta^{L}_{ij}}{Q}x_{ij}
++\sum_{(j,i)\in\mathcal{V}}\frac{\theta^{E}_{ji}}{Q}y_{ji}
+\tag{12}
+$$
+:::
+
+**Ejemplo 2.1 – Capacidad de transporte en una ruta única:** Supongamos que tenemos seis camiones de 180 t. Necesitamos 720 s para el viaje cargado, 420 s para volver, 180 s para la maniobra y el carguío y 120 s para descargar. Cerrar una vuelta requiere 1440 s de camión. Cada tonelada consume 8 s de camión. Disponemos de 21600 s por hora, de modo que podremos transportar a lo más 2700 t/h, aun si la pala ofrece 4000 t/h y el destino admite 5000 t/h. En el [último capítulo](05-codigo.qmd) utilizaremos este cálculo como prueba del optimizador. ◼︎
+
+En el bloque $b$ de largo $L_{b}=900$ s no necesariamente disponemos de los veinte camiones durante los quince minutos. Sea $\mathcal{W}_{k}$ la unión de ventanas en que el camión $k$ está en estado **Listo**, es decir, habilitado para el trabajo. La flota equivalente del bloque $B_{b}$ es
+
+::: {.eq-scroll}
+$$
+N_{b}=\frac{1}{L_{b}}\sum_{k=1}^{20}
+\int_{B_{b}}\mathbf{1}\{t\in\mathcal{W}_{k}\}\,\mathrm{d}t
+\tag{13}
+$$
+:::
+
+Un equipo que regresa de abastecimiento a mitad del bloque aporta medio camión equivalente. Como las tasas están expresadas por hora, la cota para la ecuación (12) es $3600N_{b}$. Si decidiéramos trabajar directamente con toneladas del bloque, la cota cambiaría a $900N_{b}$. Mezclar ambas convenciones nos regalaría una flota cuatro veces más grande.
+
+### Formulación del programa lineal
+
+Sea $S_{i}$ la capacidad de la pala ajustada por su fracción de tiempo disponible, $K_{j}$ la capacidad de recepción del destino y $\mathcal{J}_{f}$ el conjunto de destinos con límite finito. Sea $\gamma$ un costo pequeño en toneladas por segundo-camión. Suprimamos los índices de las rutas inexistentes de las sumas. Resolvemos
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\max_{\mathbf{x},\mathbf{y}}\quad
+&\sum_{(i,j)\in\mathcal{P}}x_{ij}-\gamma D(\mathbf{x},\mathbf{y})\\
+\text{s.a.:}\quad
+&\sum_{j}x_{ij}\leq S_{i} && i\in\mathcal{I}\\
+&\sum_{i}x_{ij}\leq K_{j} && j\in\mathcal{J}_{f}\\
+&D(\mathbf{x},\mathbf{y})\leq3600N_{b}\\
+&\sum_{j}x_{ij}-\sum_{j}y_{ji}=0 && i\in\mathcal{I}\\
+&\sum_{i}x_{ij}-\sum_{i}y_{ji}=0 && j\in\mathcal{J}\\
+&x_{ij}\geq0 && (i,j)\in\mathcal{P}\\
+&y_{ji}\geq0 && (j,i)\in\mathcal{V}
+\end{aligned}
+\tag{14}
+$$
+:::
+
+Éste es un [problema de optimización lineal](/apuntes/calculo-incertidumbre-y-optimizacion/introduccion-a-la-teoria-de-optimizacion/). Si apilamos primero los cinco flujos cargados y después los nueve vacíos, el vector de decisión tiene catorce componentes. Tenemos tres cotas de pala, dos de recepción, una de flota y las seis igualdades de balance. El botadero acepta todo lo que llegue. Para el acopio fijamos 1400 t/h.
+
+La función `linprog()` de <strong><font color="darkmagenta">Scipy</font></strong> minimiza. De ahí que en el [código del optimizador](05-codigo.qmd) los arcos cargados tengan coeficientes $-1+\gamma\theta^{L}_{ij}/Q$ y los vacíos, $\gamma\theta^{E}_{ji}/Q$. Con $\gamma=10^{-7}$ buscamos favorecer la alternativa que ocupa menos camiones entre soluciones de tonelaje prácticamente idéntico. Si quisiéramos garantizar prioridad absoluta al tonelaje, resolveríamos dos problemas. Primero maximizaríamos sólo el movimiento. Luego fijaríamos ese óptimo y minimizaríamos $D$.
+
+::: {.callout-note}
+## Capacidad de recepción y valor del tiempo de viaje
+
+Los arcos compiten por segundos-camión. Si el chancador está a capacidad, reducir un minuto el viaje cargado de Jade podría liberar transporte para extraer estéril en Ónix sin agregar una tonelada a la planta. El valor de reducir ese minuto depende de qué restricciones se encuentran activas y de qué otras rutas pueden usar los segundos liberados.
+:::
+
+![Soluciones de los 48 bloques del turno 9 con tasas de pala corregidas. La altura de cada banda indica un flujo cargado y la suma es el movimiento horario planificado.](assets/tasas.png){#fig-relevo-tasas}
+
+En el primer bloque de la @fig-relevo-tasas se van incorporando los camiones de a uno cada 42 s. Al integrar sus ventanas obtenemos $20-42(0+1+\cdots+19)/900$, aproximadamente 11.13 camiones equivalentes. La solución programa 3250 t/h desde Ámbar a planta y 2274.88 t/h desde Ónix al botadero. Jade no recibe nada: Es el frente más profundo, cada una de sus toneladas consume más segundos de camión y con una flota incompleta conviene gastar esos segundos en las otras dos palas. En el segundo bloque ya disponemos de los veinte y Jade entra al plan con 2324.38 t/h hacia planta.
+
+[Descargar el plan de los 48 bloques](data/plan.csv){.dataset-download-btn download="plan.csv"}
+
+### Asignación por déficit de tonelaje
+
+Sea $r_{i}(u)$ la suma de las tasas cargadas que salen de $i$ al tiempo $u$. Su integral $T_{i}(t)$ es el tonelaje que debiéramos haber comprometido hasta $t$. Si $C_{i}$ ya está comprometido y el viaje desde el origen $o$ tarda $m^{E}_{oi}$ segundos, evaluemos el déficit al llegar:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+T_{i}(t)&=\frac{1}{3600}\int_{0}^{t}r_{i}(u)\,\mathrm{d}u\\
+D_{i}(t)&=\min\left\{T_{i}(t+m^{E}_{oi})-C_{i},\,h\,r_{i}(t)\right\}
+\end{aligned}
+\tag{15}
+$$
+:::
+
+Enviamos el camión al frente elegible de mayor déficit con tasa positiva. Si no hay tasas positivas entre las alternativas disponibles, escogemos la más cercana. Utilizaremos $h=0.5$ h. Si una pala con tasa de 3000 t/h acumula un atraso de 7000 t por una detención, entra a la comparación con un máximo de 1500 t. De otro modo, al volver al servicio podría llevarse toda la flota.
+
+**Ejemplo 2.2 – Tonelaje comprometido en tránsito:** Dos palas con tasa de 2000 t/h tienen déficits proyectados de 360 y 260 t. Asignemos un camión de 185 t a la primera. Si actualizamos $C_{i}$ en el momento de la decisión, su déficit baja a 175 t. Un segundo camión liberado casi simultáneamente irá a la otra pala, suponiendo iguales tiempos de viaje. Si esperáramos a cerrar el carguío para actualizar el contador, ambos recibirían la misma instrucción. ◼︎
+
+Una vez cargado, repetimos la comparación sobre las rutas admisibles que salen de esa pala. Ahora ya conocemos las toneladas de la carga. El plan es continuo, pero las correcciones llegan de a un camión. Por eso es perfectamente posible superar la tasa objetivo de una ruta en un intervalo corto.
+
+## El motor de eventos discretos
+
+Consideremos un camión que sale a las 08:00 y llegará a las 08:12. ¿Qué ganamos recalculando su posición cada segundo si el único acontecimiento que puede modificar su estado es la llegada? En un **simulador de eventos discretos** guardamos la llegada en una agenda ordenada por tiempo. Si antes se libera otra pala, atendemos primero ese evento. Cuando dos eventos tienen exactamente la misma hora, desempata el orden de inserción.
+
+La agenda contiene liberaciones de camión, llegadas a pala, revisiones de servicio, términos de carga, llegadas a destino, intentos de volteo y términos de descarga. Cada evento puede crear otros. El término de una carga, por ejemplo, permite revisar inmediatamente la cola de esa pala y, por separado, programar la llegada del camión cargado a su destino.
+
+### Viajes interrumpidos
+
+Hagamos avanzar un reloj auxiliar únicamente mientras el camión está Listo. Sean $A_{k}$ ese reloj y $d$ los segundos efectivos de conducción. El instante de llegada se obtiene mediante una inversa generalizada:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+A_{k}(t)&=\int_{0}^{t}\mathbf{1}\{u\in\mathcal{W}_{k}\}\,\mathrm{d}u\\
+t_{1}&=\inf\{v\geq t_{0}:A_{k}(v)-A_{k}(t_{0})\geq d\}
+\end{aligned}
+\tag{16}
+$$
+:::
+
+Si el camión sale en el segundo 70, se detiene entre 100 y 160 y necesita 45 s de conducción, alcanza a conducir 30 s antes de detenerse y los 15 restantes terminan en 175. Su registro de viaje dirá 105 s. Si calibramos el viaje con 105 s y al simularlo volvemos a pasar por la misma detención, nos cobraremos dos veces esos 60 s.
+
+A cada par origen-destino le asignamos una mediana de conducción $m_{od}$, igual al tiempo de la ruta más rápida de la [ecuación (9)](01-linea-base.qmd#tiempo-de-traslado-entre-frentes), de modo que el largo de las rampas, sus pendientes y el sentido de la marcha ya están incorporados. Para generar tiempos positivos y permitir viajes ocasionalmente largos usamos la [distribución lognormal](/apuntes/calculo-incertidumbre-y-optimizacion/distribuciones-especificas-de-probabilidad/):
+
+::: {.eq-scroll}
+$$
+d=m_{od}\exp(\varepsilon)
+\quad ;\quad \varepsilon\sim\mathcal{N}(0,\sigma^{2})
+\quad ;\quad \mathrm{E}[d]=m_{od}\exp(\sigma^{2}/2)
+\tag{17}
+$$
+:::
+
+La mediana es $m_{od}$ porque la mediana del ruido es cero y la exponencial es creciente. Para obtener la esperanza evaluamos la función generadora de momentos de la Normal en uno. En la mina sintética multiplicamos las medianas de todas las rutas por un mismo factor de turno uniforme entre 0.91 y 1.12 y fijamos $\sigma=0.13$. En una calibración con registros, usaríamos los residuos del logaritmo de la razón entre tiempo Listo y mediana del par. Una estimación robusta de la dispersión es 1.4826 veces la mediana de las desviaciones absolutas respecto de la mediana de esos residuos.
+
+### Servicio en la pala
+
+Cada pala mantiene una cola por orden de llegada. Al llegar el camión extraemos conjuntamente una terna $(p,\ell,Q)$ de una tabla de cien servicios sintéticos de esa pala. La generación de las ternas hace que una carga más pesada tienda a tardar más. Si barajáramos cada columna por separado conservaríamos las tres distribuciones marginales y destruiríamos esa dependencia.
+
+Sea $\phi_{i}$ el término del servicio anterior y $R_{i}(u)$ el primer instante Listo de la pala a partir de $u$. La admisión al servicio, el inicio del carguío y el término se calculan mediante
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+v&=R_{i}\left(\max\{a,\phi_{i}\}\right)\\
+s&=\max\{v,a+p\}\\
+f&=s+\ell
+\end{aligned}
+\tag{18}
+$$
+:::
+
+Al admitir al camión, reservamos la pala hasta $f$. El aculatamiento puede adelantarse mientras termina la carga anterior. Una detención posterior a la admisión no interrumpe el servicio comprometido. Ésa es la razón por la cual el 01 pudo terminar de cargar en la figura del capítulo anterior. Si al revisar la fila falta más de una hora para la próxima ventana, o no queda otra dentro del turno, el motor libera a los camiones en espera para una nueva decisión. No confundamos esa regla de rescate con el filtro de diez minutos que usaremos al asignar.
+
+### La posición de descarga y la tolva del chancador
+
+Al llegar al chancador el camión debe ocupar una **posición de descarga**, es decir, el espacio donde se aculata y levanta la tolva del camión para descargar el mineral. En nuestro modelo hay una sola posición. La tolva del chancador es el recipiente que recibe ese mineral y alimenta la línea de trituración. Aun cuando la posición de descarga esté desocupada, la **tolva** del chancador podría no tener espacio para una carga completa. Llamemos $\overline{B}$ a su capacidad útil en toneladas, $B(t)$ al inventario, $\mu$ a la tasa de vaciado en t/h y $\mathcal{R}$ al conjunto de intervalos en que opera la línea. Entre dos descargas, el tiempo de operación y el nivel antes del siguiente aporte son
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+L(u,v)&=\int_{u}^{v}\mathbf{1}\{t\in\mathcal{R}\}\,\mathrm{d}t\\
+B(v^{-})&=\left[B(u^{+})-\frac{\mu}{3600}L(u,v)\right]_{+}
+\end{aligned}
+\tag{19}
+$$
+:::
+
+Sea $\beta$ el instante de liberación de la posición de descarga y $\delta$ la separación mínima entre inicios de volteo. Para la carga $Q_{n}$, que llega en $b_{n}$, el primer instante admisible y el inventario posterior son
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+u_{n}&=\max\{b_{n},\beta,\tau_{n-1}+\delta\}\\
+\tau_{n}&=\inf\{t\geq u_{n}:B(t^{-})+Q_{n}\leq\overline{B}\}\\
+B(\tau_{n}^{+})&=B(\tau_{n}^{-})+Q_{n}
+\end{aligned}
+\tag{20}
+$$
+:::
+
+**Ejemplo 2.3 – Recepción de mineral durante una detención:** Supongamos una capacidad de 600 t, un inventario de 490 t y una carga de 185 t. Faltan 75 t de espacio. Con una tasa de 4050 t/h necesitamos 66.67 s de operación. Si al quedar libre la posición de descarga la línea aún estará detenida durante 90 s, el camión deberá esperar al menos 156.67 s. Si hubiésemos llegado con sólo 300 t en la tolva, la carga habría cabido de inmediato. En este modelo la detención interrumpe el vaciado y todavía podemos llenar el volumen libre. Una planta cuyo enclavamiento impida voltear durante la detención requiere además que $\tau_{n}\in\mathcal{R}$. ◼︎
+
+La separación mínima del experimento es de 72 s y el volteo se muestrea entre 55 y 101 s. Si ajustáramos ese tiempo de servicio con estadías que ya incluyen bloqueo por tolva llena, volveríamos a contar dos veces la misma espera.
+
+Finalmente, definimos $U$ como los segundos en que la línea pudo operar y no tuvo mineral. Si $F$ es la masa recibida hasta el cierre y $H$ el largo del turno, el balance que debe satisfacer cada ejecución es
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+U&=\int_{0}^{H}\mathbf{1}\{t\in\mathcal{R},B(t)=0\}\,\mathrm{d}t\\
+B(0)+F-B(H)&=\frac{\mu}{3600}\left[L(0,H)-U\right]
+\end{aligned}
+\tag{21}
+$$
+:::
+
+A la derecha están las toneladas procesadas. Podemos procesar más de lo que recibimos durante el turno si consumimos inventario inicial. Cada vez que ejecutamos el experimento verificamos el balance antes de guardar los indicadores.
+
+## Estimación del inicio del carguío
+
+Hasta aquí tenemos un plan, un motor y una política que corrige déficits. Probemos una alternativa que consulta los camiones ya comprometidos. Hay $n_{i}$ camiones enviados a la pala $i$ que todavía no tienen un inicio de carguío reservado, incluyendo los que viajan vacíos. Sea $\widetilde{\ell}_{i}$ la mediana de maniobra más carguío y $\rho_{i}$ el primer instante Listo de la pala a partir de la llegada esperada. Una aproximación barata al inicio de servicio es
+
+::: {.eq-scroll}
+$$
+\widehat{s}_{i}=\max\left\{\rho_{i},
+\max(t,\phi_{i})+n_{i}\widetilde{\ell}_{i}\right\}
+\tag{22}
+$$
+:::
+
+La expresión trata a quienes van en camino como si fueran a llegar antes que nosotros. Un camión que salió primero desde el botadero podría llegar después de uno que recién salió del acopio. El motor respeta el orden efectivo de llegada. La política sólo lo pronostica.
+
+Si todas las palas recibieran una fila pequeña, la ecuación (22) podría conducirnos alegremente a llenar de camiones el chancador. Sumemos el material en la tolva, las cargas en cola, las que vienen en camino y, para cada camión todavía sin carga terminada, la carga útil representativa de su pala multiplicada por la fracción que va a planta. Llamemos $R(t)$ a ese compromiso en toneladas, $c_{i}$ a la fracción destinada a chancado y $m^{L}_{iC}$ al tiempo cargado hasta planta. Evaluemos
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\widehat{b}_{i}&=\widehat{s}_{i}+\widetilde{\ell}_{i}+m^{L}_{iC}\\
+J_{i}(t)&=\widehat{s}_{i}-t+
+w\,c_{i}\left[t+\frac{3600R(t)}{\mu}-\widehat{b}_{i}\right]_{+}\\
+i^{\ast}&\in\underset{i\in\mathcal{E}_{t}}{\operatorname{arg\,min}}J_{i}(t)
+\end{aligned}
+\tag{23}
+$$
+:::
+
+Para Ónix, $c_{i}=0$ y omitimos directamente el segundo término. El peso $w$ es adimensional. El puntaje queda en segundos, pero no es una predicción de la duración del ciclo. Supone que el chancador puede procesar el compromiso sin interrupciones, ignora el orden preciso de las llegadas y penaliza sólo la fracción que iría a planta.
+
+El conjunto $\mathcal{E}_{t}$ excluye a las palas que seguirían detenidas más de 600 s después de la llegada estimada. Podemos exigir además que exista una tarea habilitada en esa hora y que la próxima carga quepa en una banda de cumplimiento. Sea $\widehat{C}_{i}$ el tonelaje comprometido, $\widetilde{Q}_{i}$ la carga útil mediana, $M_{i}^{0}$ la referencia de extracción del turno y $\eta$ una holgura relativa. La condición es
+
+::: {.eq-scroll}
+$$
+\widehat{C}_{i}+\widetilde{Q}_{i}
+\leq(1+\eta)\min\left\{1,\frac{t+m^{E}_{oi}+1800}{H}\right\}M_{i}^{0}
+\tag{24}
+$$
+:::
+
+La media hora de anticipo permite comprometer camiones antes de que venza su cuota. Entre las palas elegibles daremos prioridad a las atrasadas respecto de la trayectoria sin anticipo ni holgura. Si ninguna califica, esperaremos un minuto y volveremos a consultar. En el [experimento siguiente](03-experimento.qmd) utilizaremos deliberadamente una referencia que conocemos al terminar el turno. Conviene tenerlo presente antes de tratar de llevar la ecuación (24) a la sala de despacho.
+
+## Construcción y verificación del modelo en Python
+
+Hemos ido agregando tantas piezas que, a estas alturas, si el simulador entregara diez mil toneladas menos de las esperadas, nos costaría bastante decidir dónde buscar el problema. Aprovechemos que podemos desarmarlo. Primero obligaremos al optimizador a resolver la vuelta única del ejemplo (2.1). Después abriremos la matriz de restricciones para el bloque inicial del turno 9. Finalmente seguiremos el inventario de la tolva cada vez que se recibe una carga.
+
+Desde la carpeta del [paquete reproducible](relevo.zip), importemos únicamente los componentes que necesitamos. Utilizaremos el solucionador de programación lineal de la [clase de optimización con <strong><font color="darkmagenta">Scipy</font></strong>](/clases/data-analytics/computacion-cientifica-en-python/optimizacion-con-scipy/), junto con las rutinas del proyecto que preparan un turno y ejecutan la agenda:
+
+```{python}
+#| label: despacho-modelo-importaciones
+
+# Localizamos los módulos que acompañan al proyecto.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("model").resolve()))
+
+# Importamos los operadores numéricos y las herramientas de visualización.
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.optimize import linprog
+
+# Reunimos los componentes que vamos a contrastar con los cálculos a mano.
+from engine import Engine, CrusherParams
+from experiment import history
+from lp_model import SlotInputs, solve_slot
+from mine import H, RATES, schedule
+from plan import PlanSchedule
+from policies import PlanPolicy
+from timeline import advance, covered
+```
+
+Los dos objetos cuyo nombre termina en `Inputs` en el explorador del código responden a preguntas distintas. `ShiftInputs` reúne los datos de doce horas. `SlotInputs` contiene lo que necesita el optimizador durante un bloque de quince minutos. Comencemos con el segundo. Para interpretar las figuras mantendremos la misma configuración del capítulo anterior:
+
+```{python}
+#| label: despacho-modelo-estilo
+#| echo: false
+
+# Fijamos el estilo común de las figuras.
+sns.set_theme()
+plt.style.use("bmh")
+plt.rcParams.update(
+    {
+        "figure.dpi": 90,
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+### Solución analítica para una sola ruta
+
+La clase `SlotInputs` recibe el comienzo del bloque en segundos, las capacidades de palas y destinos en toneladas por hora, las parejas admisibles, la flota equivalente y la carga útil media. En el caso de una sola pareja las funciones de tiempo de viaje siempre devuelven las mismas constantes:
+
+```{python}
+#| label: despacho-modelo-ruta-unica
+
+# Reproducimos los datos de la vuelta única del ejemplo (2.1).
+slot = SlotInputs(
+    t_from=0,
+    shovels={"Frente": 4000},
+    dumps={"Destino": 5000},
+    pairs=[("Frente", "Destino")],
+    fleet=6,
+    payload_t=180,
+)
+
+# Resolvemos el bloque y contrastamos el resultado con las 2700 t/h calculadas.
+rates = solve_slot(
+    slot=slot,
+    loaded_s=lambda i, j: 720,
+    empty_s=lambda j, i: 420,
+    service_s={"Frente": 180},
+    dump_s={"Destino": 120},
+    unlimited_tph=1e9,
+)
+print(rates)
+np.testing.assert_allclose(rates["Frente", "Destino"], 2700)
+```
+
+El argumento `unlimited_tph` fija el valor a partir del cual se omite una cota superior de destino. En el ejemplo ni siquiera nos acercamos a él. Lo interesante es modificar la flota y observar en qué momento deja de importar la fila de segundos-camión.
+
+Para $N$ camiones, la capacidad de transporte es $450N$ t/h. La intersección con la capacidad de la pala se produce en $N=4000/450$, es decir, 8.89 camiones equivalentes. El último camión entero que agreguemos antes de saturar el carguío tendrá un aporte menor que el primero. Comprobémoslo:
+
+```{python}
+#| label: despacho-modelo-saturacion
+
+# Calculamos el movimiento y el aporte de cada camión adicional.
+capacity_rows = []
+for i in range(1, 13):
+    slot.fleet = i
+    rate_i = solve_slot(
+        slot,
+        lambda a, b: 720,
+        lambda a, b: 420,
+        {"Frente": 180},
+        {"Destino": 120},
+        1e9,
+    )
+    capacity_rows.append(
+        {
+            "fleet": i,
+            "tonnes_h": rate_i["Frente", "Destino"],
+        }
+    )
+
+capacity_curve = (
+    pd.DataFrame(capacity_rows)
+    .assign(
+        increment=lambda d: d.tonnes_h.diff().fillna(d.tonnes_h),
+    )
+)
+print(capacity_curve.tail(6))
+```
+
+Con ocho camiones alcanzamos 3600 t/h. El noveno agrega 400 t/h y el décimo, cero. Si comparamos la producción observada antes y después de agregar el décimo camión en una mina con tiempos variables, todavía podríamos encontrar una mejora. Un camión adicional puede cubrir una detención de otro. Acabamos de calcular el aporte marginal de un modelo estacionario sin variabilidad.
+
+### Estructura de la matriz de restricciones
+
+En vez de mirar sólo los flujos cargados que devuelve `solve_slot()`, conservemos también los retornos. Trabajaremos con una matriz de incidencia $\mathbf{A}$ con una fila por nodo y una columna por arco. En la columna de un arco que sale de $u$ y termina en $v$ ponemos $+1$ en $u$ y $-1$ en $v$. Llamemos $\mathbf{z}$ al vector que contiene los flujos de los catorce arcos. La conservación de flota se reduce a
+
+::: {.eq-scroll}
+$$
+\mathbf{A}\mathbf{z}=\mathbf{0}
+\quad ;\quad
+\mathbf{A}\in\mathbb{R}^{6\times14}
+\tag{25}
+$$
+:::
+
+Cada columna suma cero. De ahí que $\mathbf{1}^{\top}\mathbf{A}=\mathbf{0}^{\top}$. La red subyacente es conexa y en este caso el rango será cinco. Fijemos una orientación y construyamos esa matriz con las rutas del generador:
+
+```{python}
+#| label: despacho-modelo-incidencia
+
+# Recuperamos las listas ordenadas de nodos y arcos del turno 9.
+data, observed, reference = history(9)
+loaders = data.loaders
+dumps = list(data.dump_median)
+nodes = loaders + dumps
+loaded = list(data.travel_loaded)
+empty = [(j, i) for j in dumps for i in loaders]
+arcs = loaded + empty
+
+# Representamos las salidas con signo positivo y las entradas con signo negativo.
+incidence = np.zeros((len(nodes), len(arcs)))
+for i, (source_i, target_i) in enumerate(arcs):
+    incidence[nodes.index(source_i), i] = 1
+    incidence[nodes.index(target_i), i] = -1
+
+print(incidence.shape, np.linalg.matrix_rank(incidence))
+np.testing.assert_allclose(incidence.sum(axis=0), 0)
+```
+
+Podríamos prescindir de una de las seis filas. Conservémoslas para comprobar al final el balance de cada nodo, incluso el del botadero. Construiremos ahora otra matriz con coeficientes positivos para las restricciones de capacidad.
+
+En ella aparece una pequeña trampa. En una fila de destino debemos sumar sólo las columnas de **entrada cargada**. Si reutilizáramos sin más la fila de incidencia, el balance que acabamos de imponer daría cero para cualquier solución factible. El chancador adquiriría, por arte de magia, capacidad infinita.
+
+```{python}
+#| label: despacho-modelo-capacidades
+
+# Construimos los coeficientes en segundos de camión por tonelada.
+cost_loaded = [
+    (
+        data.travel_loaded[i, j]
+        + data.service_median[i]
+        + data.dump_median[j]
+    ) / 185
+    for i, j in loaded
+]
+cost_empty = [data.travel_empty[j, i] / 185 for j, i in empty]
+seconds_per_tonne = np.array(cost_loaded + cost_empty)
+
+# Limitamos sólo los arcos cargados en cada fila de capacidad.
+constrained = loaders + ["Planta", "Acopio"]
+capacity_matrix = np.zeros((len(constrained), len(arcs)))
+for i, node_i in enumerate(constrained):
+    row_i = incidence[nodes.index(node_i), :len(loaded)]
+    capacity_matrix[i, :len(loaded)] = np.abs(row_i)
+
+# Apilamos el presupuesto de transporte debajo de las cinco capacidades.
+A_ub = np.vstack([capacity_matrix, seconds_per_tonne])
+reward = np.zeros(len(arcs))
+reward[:len(loaded)] = 1
+objective = -reward + 1e-7 * seconds_per_tonne
+```
+
+Hasta aquí no hemos ingresado una sola capacidad. La geometría de la red está contenida en las matrices. Para cambiar la cantidad de camiones disponibles en el bloque bastará con actualizar el último término independiente. Construyamos los demás términos con la corrección de tasas que utilizaremos en P2b:
+
+```{python}
+#| label: despacho-modelo-presupuesto
+
+# Integramos la disponibilidad sobre los primeros 900 segundos.
+fleet = sum(
+    covered(
+        windows_i,
+        0,
+        900,
+    ) / 900
+    for windows_i in data.truck_ready.values()
+)
+limits = []
+for name_i in loaders:
+    fraction_i = covered(
+        data.loader_ready[name_i],
+        0,
+        900,
+    ) / 900
+    limit_i = min(RATES[name_i], 0.85 * data.work_rate_prior[name_i])
+    limits.append(fraction_i * limit_i)
+
+# Incorporamos las capacidades de recepción y el límite de segundos-camión.
+b_ub = np.array(limits + [4050, 1400, 3600 * fleet])
+print(fleet, b_ub.round(2))
+```
+
+El último elemento vale 40080 s de camión por hora. Si multiplicamos ese presupuesto por un cuarto de hora, recuperamos 10020 s de camión disponibles durante el bloque. Ahora sí, resolvamos el problema y verifiquemos ambas familias de restricciones sobre el vector completo:
+
+```{python}
+#| label: despacho-modelo-solucion
+
+# Resolvemos la circulación y exigimos una terminación satisfactoria.
+solution = linprog(
+    objective,
+    A_ub=A_ub,
+    b_ub=b_ub,
+    A_eq=incidence,
+    b_eq=np.zeros(len(nodes)),
+    bounds=(0, None),
+    method="highs",
+)
+if not solution.success:
+    raise RuntimeError(solution.message)
+
+# Contrastamos los balances con los flujos de retorno y medimos las holguras.
+flow = solution.x
+np.testing.assert_allclose(
+    incidence @ flow,
+    0,
+    atol=1e-7,
+)
+free_capacity = b_ub - A_ub @ flow
+assert free_capacity.min() >= -1e-7
+print(pd.Series(free_capacity, index=constrained + ["Flota"]).round(2))
+
+# Recuperamos ambos sentidos de circulación en una misma tabla.
+arc_table = pd.DataFrame(
+    {
+        "Origen": [a_i for a_i, _ in arcs],
+        "Destino": [b_i for _, b_i in arcs],
+        "Tasa": flow,
+        "Camiones": flow * seconds_per_tonne / 3600,
+    }
+)
+print(arc_table.query("Tasa > 1e-6").round(2))
+```
+
+La última columna merece una pausa. El flujo de un arco multiplicado por sus segundos por tonelada y dividido por 3600 nos entrega la cantidad de camiones equivalentes que consume ese tramo. En la fila del arco cargado incluimos también la maniobra, el carguío y el volteo. Por eso el cociente no es exclusivamente la cantidad de camiones que veríamos circulando por el camino.
+
+Si nos interesa el valor de disponer de un camión adicional, podemos ensayar distintos presupuestos conservando todas las demás filas. No extrapolemos la pendiente del primer tramo hasta veinte camiones. El ejemplo (2.1) ya nos mostró qué pasa cuando otra restricción comienza a gobernar:
+
+```{python}
+#| label: despacho-modelo-barrido
+
+# Modificamos únicamente la última componente del lado derecho.
+fleet_grid = np.linspace(
+    3,
+    24,
+    85,
+)
+profiles = []
+for fleet_i in fleet_grid:
+    bound_i = b_ub.copy()
+    bound_i[-1] = 3600 * fleet_i
+    result_i = linprog(
+        objective,
+        A_ub=A_ub,
+        b_ub=bound_i,
+        A_eq=incidence,
+        b_eq=np.zeros(len(nodes)),
+        bounds=(0, None),
+        method="highs",
+    )
+    if not result_i.success:
+        raise RuntimeError(result_i.message)
+    profiles.append(capacity_matrix @ result_i.x)
+
+# Separamos las tasas de pala del total recibido por los destinos finitos.
+profiles = np.array(profiles)
+production = profiles[:, :3].sum(axis=1)
+marginal = np.diff(production) / np.diff(fleet_grid)
+```
+
+Las diferencias divididas por el incremento de flota estiman el aumento del tonelaje horario por camión equivalente. Comparemos ahora los puntos de cambio de pendiente con los tramos en que las palas dejan de aumentar su producción:
+
+```{python}
+#| label: fig-despacho-capacidad
+#| fig-cap: "Flujos óptimos por pala y aporte marginal de transporte con el resto de los parámetros del primer bloque del turno 9. El escalón inferior se calcula con incrementos de un cuarto de camión equivalente."
+#| echo: false
+
+# Alineamos los quiebres del flujo con los de su pendiente.
+fig, axes = plt.subplots(
+    2,
+    1,
+    figsize=(9, 5.8),
+    sharex=True,
+    layout="constrained",
+)
+axes[0].stackplot(
+    fleet_grid,
+    profiles[:, :3].T,
+    labels=loaders,
+    colors=["#BD4B19", "#007263", "#306598"],
+)
+axes[0].legend(loc="upper left")
+axes[0].set_ylabel("Toneladas por hora")
+axes[1].stairs(
+    marginal,
+    fleet_grid,
+    color="#007263",
+    linewidth=2,
+)
+for ax_i in axes:
+    ax_i.axvline(
+        fleet,
+        color="#152F37",
+        linestyle="--",
+    )
+    ax_i.set_xlim(3, 24)
+axes[1].set_xlabel("Camiones equivalentes")
+axes[1].set_ylabel("Aporte por camión (t/h)")
+plt.show()
+```
+
+La línea vertical de la @fig-despacho-capacidad corresponde a la flota disponible al comienzo de la simulación. La banda de Ámbar, la ruta más corta, se llena primero. Jade, al fondo del rajo, recién aparece cuando sobran camiones para las otras dos palas, y la curva no se aplana hasta rondar los veinte camiones equivalentes. El orden en que se llenan las bandas depende de los tiempos de ida **y** de las posibilidades de retorno. Cuando la curva se aplana, agregar transporte no aumenta el movimiento de esta red estacionaria. El simulador todavía puede aprovechar un camión adicional para absorber variabilidad.
+
+### Verificación de la agenda de eventos
+
+El cálculo anterior no nos dice a qué hora volteó el primer camión. Para eso necesitamos volver a la agenda. Fijemos los parámetros de generación de P0 y repitamos su política. Las funciones `advance()` y `covered()` nos permiten hacer una primera prueba sin siquiera crear un camión:
+
+```{python}
+#| label: despacho-modelo-prueba-reloj
+
+# Reproducimos la interrupción de 60 segundos del ejemplo del reloj.
+calendar = np.array([[0, 100], [160, 200]])
+arrival = advance(
+    calendar,
+    70,
+    45,
+)
+assert arrival == 175
+assert covered(calendar, 70, arrival) == 45
+print(arrival)
+```
+
+Si la última ventana terminara en el segundo 170, no alcanzaríamos a conducir los 45 s requeridos. En ese caso la función devuelve un infinito positivo. El motor utiliza una llegada posterior al horizonte para que esa tarea no cierre dentro del turno. No acorta la conducción para hacerla coincidir con el cambio de guardia.
+
+Construyamos ahora la política y la planta. El motor recibe ambas instancias al inicializarse. Para cambiar la política tenemos que crear otra instancia, pues los compromisos acumulados de una corrida anterior son parte de su estado:
+
+```{python}
+#| label: despacho-modelo-repeticion
+
+# Iniciamos la recepción a media capacidad y repetimos el turno de referencia.
+crusher = CrusherParams(
+    location="Planta",
+    drain_tph=4050,
+    hopper_t=760,
+    min_interval_s=72,
+)
+policy = PlanPolicy(
+    data,
+    data.hist_plan,
+    ready_lookahead_s=600,
+)
+engine = Engine(
+    data,
+    policy,
+    crusher,
+    seed=17,
+    reassign_after_s=3600,
+)
+outcome = engine.run()
+pd.testing.assert_frame_equal(observed, outcome.loads)
+```
+
+La igualdad del registro completo verifica que podemos reproducir la secuencia, pero no prueba que hayamos implementado bien el balance. Un error determinista también es reproducible. Reconstruyamos la tolva a partir de las marcas de volteo sin consultar el método interno que la vacía:
+
+```{python}
+#| label: despacho-modelo-reconciliacion
+
+# Ordenamos los aportes al chancador por instante de inicio de descarga.
+tips = (
+    outcome.loads
+    .query("dump == 'Planta'")
+    .dropna(subset=["t_dump_start"])
+    .sort_values("t_dump_start")
+)
+assert tips.t_dump_start.diff().dropna().ge(72 - 1e-6).all()
+
+# Alternamos los períodos de vaciado con los aportes instantáneos.
+level = crusher.hopper_t / 2
+previous = 0
+empty_seconds = 0
+for row_i in tips.itertuples():
+    running_i = covered(
+        data.crusher_running,
+        previous,
+        row_i.t_dump_start,
+    )
+    to_empty_i = 3600 * level / crusher.drain_tph
+    empty_seconds += max(0, running_i - to_empty_i)
+    level = max(0, level - running_i * crusher.drain_tph / 3600)
+    level += row_i.tons_t
+    assert level <= crusher.hopper_t + 1e-6
+    previous = row_i.t_dump_start
+
+# Incluimos el intervalo posterior al último aporte aunque no haya otro camión.
+tail = covered(
+    data.crusher_running,
+    previous,
+    H,
+)
+empty_seconds += max(0, tail - 3600 * level / crusher.drain_tph)
+level = max(0, level - tail * crusher.drain_tph / 3600)
+np.testing.assert_allclose(level, engine.hopper_level)
+np.testing.assert_allclose(empty_seconds, outcome.crusher_starved_s)
+print(level, empty_seconds / 3600)
+```
+
+Partimos con 380 t en la tolva, recibimos 29485.63 y procesamos 29687.66. El inventario al cierre resulta de 177.97 t. La línea acumuló 4.12 h de operación sin alimentación. Si hubiésemos cerrado la integración con el último volteo, habríamos conservado mineral que alcanzó a procesarse antes del cambio de turno.
+
+Con esto podemos separar tres pruebas que suelen aparecer confundidas bajo el rótulo de validación. La primera pregunta si resolvimos el programa lineal que escribimos. La segunda pregunta si un camión o una tonelada se nos aparecen dos veces en la agenda. La tercera, bastante más difícil, pregunta si las reglas físicas reproducen razonablemente las colas que quisiéramos estudiar. Es la que abordaremos al calibrar la réplica.
+
+[← Línea base](01-linea-base.qmd) | [Continuar con el experimento contrafactual →](03-experimento.qmd)

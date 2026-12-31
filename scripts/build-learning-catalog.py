@@ -169,6 +169,7 @@ ROUTE_RULES = (
         "optimizacion-contratos-simulaciones-estocasticas",
     )),
     ("Forecasting Bayesiano operacional", ("bayesian-tph-forecasting",)),
+    ("Despacho dinámico de camiones", ("despacho-dinamico",)),
     ("Digital twin de stockpile", ("stockpile-cellular-automata",)),
 )
 
@@ -191,6 +192,7 @@ ROUTE_PREREQUISITES = {
     "Modelamiento aplicado a la operación": "Aprendizaje no supervisado y Python intermedio",
     "Optimización y decisiones mineras": "Fundamentos de optimización",
     "Forecasting Bayesiano operacional": "Python intermedio y fundamentos de modelamiento",
+    "Despacho dinámico de camiones": "Python, probabilidad y optimización de redes",
     "Digital twin de stockpile": "Python intermedio y fundamentos de modelamiento",
 }
 

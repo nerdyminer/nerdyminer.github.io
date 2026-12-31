@@ -1,0 +1,641 @@
+---
+title: "1. Línea base del transporte y oportunidades de reasignación"
+description: "Reconstruimos el ciclo de transporte y medimos qué parte de una cola podría evitarse antes de diseñar un recomendador de despacho."
+page-layout: article
+toc: true
+toc-depth: 3
+jupyter: nerdyminer
+number-offset: 1
+---
+
+[← Volver al proyecto](index.qmd)
+
+::: {.callout-important}
+## Idea central
+
+En la sexta hora del turno, el camión 19 llegó a la pala Jade. Tenía dos camiones por delante y otro que estaba cargando. Una hora después todavía no había descargado. Si en ese momento hubiésemos estado sentados en la sala de despacho, con el camión ya aculatándose en otro frente en nuestra imaginación... ¿Cuánto de esa hora habríamos podido recuperar?
+:::
+
+## Capacidad de transporte y utilización de las palas
+
+Hay algo bastante incómodo en el problema de asignar camiones a palas. Si mandamos unos cuantos camiones de más a un frente, inmediatamente tendremos gente preguntándose por qué hay tanto camión haciendo cola. Si nos llevamos esos mismos camiones y la pala se queda esperando, probablemente recibamos la pregunta contraria. Y, dependiendo del instante en que saquemos la foto, ambas observaciones pueden ser perfectamente razonables.
+
+Antes de ponernos a optimizar conviene averiguar cuál de los dos recursos nos falta. Imaginemos que una pala tarda tres minutos en cargar un camión y que éste demora treinta minutos en completar el ciclo, incluido el carguío. Para mantener la pala permanentemente ocupada, en un mundo sin variabilidad, necesitamos que lleguen veinte camiones por hora. Cada camión hace dos viajes por hora. Necesitamos diez camiones, debidamente espaciados. Si tenemos ocho, podremos moverlos de un lado a otro con bastante ingenio, pero nos seguirán faltando dos.
+
+Llamemos $N$ al número de camiones, $Q$ a la carga útil en toneladas, $T$ a la duración del ciclo y $\ell$ al tiempo durante el cual la pala está efectivamente cargando, ambos en segundos. En régimen estacionario, sin detenciones y con esos tiempos constantes, una cota para la tasa de movimiento es
+
+::: {.eq-scroll}
+$$
+F\leq \min\left\{\frac{3600NQ}{T},\frac{3600Q}{\ell}\right\}
+\tag{1}
+$$
+:::
+
+Con ocho camiones de 185 t obtenemos 2960 t/h por el lado del transporte y 3700 t/h por el lado del carguío. En esas condiciones, aun al alcanzar las 2960 t/h, la pala pasará doce minutos de cada hora sin cargar. Si un reporte valorizara esos doce minutos a la tasa de la pala, nos ofrecería 740 t/h adicionales. Sería estupendo... ¿En qué camiones las transportaríamos?
+
+Con varias palas se abre una posibilidad que no teníamos en la ecuación (1). Puede haber un camión esperando en un frente y una pala esperando camión en otro. El problema consiste en decidir si **ese camión** habría podido llegar a **esa pala**, en el momento apropiado y con una tarea compatible con el plan de extracción.
+
+Ése fue el punto de partida de este proyecto. Reuní aquí las tres etapas del estudio, desde la exploración de las fuentes hasta la comparación de políticas. Para que podamos repetir el ejercicio, trabajaremos con una mina y un historial de operación sintéticos. El turno que abre este capítulo se puede reconstruir, fila por fila, con el código del último.
+
+## Registros de carguío y descarga
+
+En una mina a cielo abierto se extrae material de distintos sectores del rajo. El lugar desde el cual está excavando una pala en un momento dado es su **frente de carguío**. Si el material es mineral, podemos enviarlo directamente a chancado o dejarlo en un acopio para procesarlo más adelante. Si es estéril, lo llevamos a un botadero. Retirar estéril puede ser precisamente lo que nos permite acceder al mineral del mes siguiente.
+
+Para distinguir esas tareas, el sistema de gestión de flota (FMS, del inglés *fleet management system*) debe saber algo más que la posición de cada equipo. En nuestro caso, Ámbar y Jade cargan mineral y Ónix carga estéril. En la @fig-relevo-red vemos las cinco rutas cargadas que admitiremos. Las proporciones iniciales de viajes a planta son 80% para Ámbar y 65% para Jade. El resto del mineral va al acopio.
+
+![Red vial de la mina sintética. Arriba, la planta del rajo con un contorno cada dos bancos, los caminos y las rutas cargadas admisibles. El espesor de cada ruta representa la proporción de despachos de su frente hacia ese destino y la línea discontinua lleva al acopio. Abajo, el perfil de elevación de las cinco rutas: Las pendientes se concentran en la salida del rajo.](assets/red.png){#fig-relevo-red}
+
+En una mina a cielo abierto los camiones no cruzan el rajo en línea recta. Circulan por **rampas** construidas sobre las paredes, que ganan cota de a poco mientras rodean los bancos y las fases de expansión (*pushbacks*). En nuestra mina hay dos rampas que salen por el borde este. La rampa norte baja hasta Ámbar. La rampa sur baja hasta una curva de retorno, desde donde un tramo corto sigue hasta Ónix y otro, interior al anterior, desciende hasta Jade. Un camino de banco casi horizontal une Ámbar con la curva de retorno. Ningún tramo supera el 10% de pendiente. Fuera del rajo, los caminos de superficie llevan a la planta, al acopio y al botadero.
+
+Esta geometría tiene consecuencias. Jade está 185 m bajo la planta y su camión cargado recorre 3.5 km, casi todos en subida. Ámbar está a 120 m de desnivel y a 2.8 km. Para pasar de una pala a otra no hace falta salir del rajo, pero sí seguir los caminos: De Ámbar a Jade se llega por el camino de banco y la curva de retorno. La red está definida en `model/roads.py` y de ella salen todos los tiempos de viaje del estudio.
+
+El camión que descargó en el botadero puede ir vacío a Jade. Lo que no puede hacer es llevar el estéril de Ónix al chancador porque le quede de pasada. De ahí que en el próximo capítulo tengamos nueve retornos vacíos y sólo cinco trayectos cargados. Las rutas de la @fig-relevo-red son las conexiones admisibles. En una faena real la geometría de los caminos se obtiene de la topografía o se puede inferir desde el GPS de la flota, como en el [artículo de inferencia de rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/).
+
+### Correspondencia entre cargas y descargas
+
+El registro de carga suele estar organizado en torno a la pala. El de descarga, en torno al destino. Cuando miramos ambas tablas por primera vez, resulta tentador ordenarlas por hora y concatenarlas horizontalmente. Bastaría con que un camión fuera al acopio y otro, cargado después, llegara antes al chancador para que termináramos cambiándoles el material de destino.
+
+Tomemos como unidad una carga. Necesitamos encontrar, para el mismo camión, el término de la **descarga anterior** que lo dejó vacío y la **descarga siguiente** que recibió el material de esta carga. Siempre que dispongamos de identificadores de evento, conservemos las dos relaciones explícitas. El número de turno por sí solo no identifica una carga. Tampoco debiéramos perder la descarga anterior porque ocurrió diez minutos antes del cambio de turno.
+
+La @tbl-relevo-fuentes resume la granularidad que necesitamos de cada registro y la comprobación que haríamos antes de reunirlos:
+
+::: {.table-scroll}
+
+| Registro | Una fila representa | Comprobación |
+|:---|:---|:---|
+| Asignación | Una instrucción a un camión vacío | Distinguir la propuesta inicial de la última instrucción vigente. |
+| Carguío | Una carga en una pala | Verificar el orden de llegada, inicio y término. |
+| Descarga | Un volteo en un destino | No asociar un mismo volteo a dos cargas. |
+| Estado | Un intervalo de un equipo | Cortar en los límites del turno y unir solapamientos. |
+| Plan | Una ruta en una solución vigente | Conservar el intervalo durante el cual rigió la tasa. |
+| Planta | Un intervalo de operación de la línea | Distinguir línea detenida de línea operando sin material. |
+
+: Registros necesarios para reconstruir un turno y sus decisiones. {#tbl-relevo-fuentes}
+
+:::
+
+Un sistema de posicionamiento de alta precisión en la pala puede aportar la ubicación de la excavación e incluso el polígono de material asociado al balde. El FMS, por su parte, puede registrar el material que declaró el operador. Si una carga de camión se construye con cuatro pases de pala, una unión directa con los cuatro registros de balde repetirá cuatro veces las toneladas de la carga. En la [clase sobre control de calidad de datos](/clases/data-analytics/introduccion-al-analisis-de-datos-en-python/manipulacion-tabular-y-analisis-con-pandas/control-de-calidad-de-datos/) discutimos por qué conviene declarar primero la unidad de observación.
+
+**Ejemplo 1.1 – Composición del material descargado en el acopio:** Una pala completa una carga con tres pases de 48, 46 y 45 t de mineral y uno de 44 t de un sector de transición. La fracción másica de mineral según los pases es $139/183$, aproximadamente 76%. Si el operador informa “mineral”, podemos registrar simultáneamente que la etiqueta coincide con el material predominante y que 44 t proceden de otro polígono. Si el destino fue un acopio que admite ambos, la discrepancia no demuestra un incumplimiento de destino. Para afirmarlo necesitamos la regla de aceptación vigente cuando salió el camión. ◼︎
+
+En la mina que simularemos cada frente tiene un conjunto conocido de destinos. No generaremos ensayes ni pases de balde. Es una distinción importante porque una asignación podría ser perfectamente admisible en nuestro modelo y violar, por ejemplo, una restricción de mezcla por arsénico que nunca le entregamos.
+
+### Tiempos del ciclo de transporte
+
+Designemos por $t_{0}$ el instante de la asignación en vacío, $a$ la llegada a la pala, $s$ el inicio de carga, $f$ su término, $b$ la llegada al destino, $\tau$ el inicio del volteo y $e$ su término. Para una tarea completa esperamos
+
+::: {.eq-scroll}
+$$
+t_{0}\leq a\leq s\leq f\leq b\leq\tau\leq e
+\tag{2}
+$$
+:::
+
+El **aculatamiento** es la maniobra para dejar el camión en posición de carguío. Si requiere $p$ segundos y se permite preparar el siguiente camión mientras se carga el anterior, atribuyamos a cola sólo el exceso sobre esa maniobra. Con $[x]_{+}=\max(0,x)$, la espera en pala es $w^{P}=[s-a-p]_{+}$. La parte de la maniobra que cabe entre llegada e inicio de carga es $p^{\prime}=\min(p,s-a)$. Podemos entonces reconciliar el ciclo completo mediante
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+T=e-t_{0}
+&=(a-t_{0})+w^{P}+p^{\prime}+(f-s)\\
+&\quad +(b-f)+(\tau-b)+(e-\tau)
+\end{aligned}
+\tag{3}
+$$
+:::
+
+La igualdad sale de sumar y restar las marcas sucesivas. Parece una brutalidad dedicarle una ecuación a eso, hasta que se nos ocurre sumar una columna llamada “tiempo de llegada a carguío” con otra llamada “tiempo de cola” y descubrimos que la primera ya contiene a la segunda.
+
+El reloj de la ecuación (3) parte en la asignación. Si el camión quedó vacío y permaneció detenido esperando instrucciones durante cinco minutos, esos cinco minutos pertenecen a la jornada y quedan fuera de esta definición de ciclo. En un análisis de utilización habría que conservar también la diferencia entre $t_{0}$ y el término de la descarga anterior. Recuperar toneladas a partir de ciclos cada vez más cortos sería bastante fácil si pudiésemos esconder detenciones moviendo el punto de partida.
+
+[Descargar los registros del turno 9](data/cycles.csv){.dataset-download-btn download="cycles.csv"}
+
+En <strong><font color="forestgreen">`cycles.csv`</font></strong> hay 422 cargas terminadas antes del cierre. De ellas, 413 alcanzaron a iniciar la descarga y 411 a terminarla. En las otras once filas, `t_empty` contiene `NaN`. Sabemos que su viaje todavía no concluía al cerrar el turno. Si reemplazáramos ese valor por la hora de cierre, estaríamos inventando la última descarga de once camiones.
+
+![Duración media de los ciclos cerrados y tiempo de cola según la hora de llegada a la pala. Los puntos de la parte inferior pertenecen al mismo turno y conservan el color del frente en el plano.](assets/ciclo.png){#fig-relevo-ciclo}
+
+En la @fig-relevo-ciclo la cola de Jade se mantiene alta entre la segunda y la sexta hora, y en la segunda mitad del turno es Ónix la que acumula camiones. Al sumar las esperas de todas las cargas terminadas, incluida cualquier carga cuya descarga siga pendiente, obtenemos 14.99 horas-camión en Jade, 7.28 en Ámbar y 20.86 en Ónix. El turno dura doce horas. No hay contradicción. Con cinco camiones esperando simultáneamente durante una hora ya acumulamos cinco horas-camión.
+
+### Ocupación de la pala y espera de los camiones
+
+Para la pala $i$ llamemos $r_{i}(t)$ a la indicatriz de que se encuentra disponible para trabajar y $b_{i}(t)$ a la de que está ocupada cargando. El tiempo disponible sin carguío es
+
+::: {.eq-scroll}
+$$
+I_{i}=\int_{0}^{H}r_{i}(t)\left[1-b_{i}(t)\right]\,\mathrm{d}t
+\tag{4}
+$$
+:::
+
+Cuidado con bautizar a $I_{i}$ como espera por camiones. Podríamos estar limpiando el piso, cambiando de posición o esperando autorización para entrar al frente. Para imputar ese tiempo a falta de transporte tendríamos que excluir esas actividades. En el experimento usaremos las ventanas de disponibilidad y los servicios registrados, una aproximación deliberadamente favorable a encontrar alternativas.
+
+**Ejemplo 1.2 – El camión 19:** Identifiquemos la fila del camión 19 que salió del botadero a los 19340.73 s. Llegó a Jade a los 19961.35 s, se comenzó a cargar a los 23034.00 s y necesitó 57.55 s para aculatarse. Su espera fue de 3015.10 s, poco más de 50 min. Veamos qué hacía la pala durante ese tiempo.
+
+![Secuencia de servicio en Jade. La franja sombreada delimita la detención. Los camiones 19, 02 y 11 ya habían llegado cuando se interrumpió la atención.](assets/episodio.png){#fig-relevo-episodio}
+
+En la @fig-relevo-episodio el camión 13 todavía está cargando cuando llega el 19. Por delante del 19 esperan el 06 y el 01. La pala deja de admitir servicios a los 20273 s y vuelve a estar disponible a los 23034 s. El 01, que ya había comenzado, termina su carga a los 20445.40 s. El simulador permite que concluya un servicio comprometido. Una falla que interrumpiera el carguío a mitad de un pase requeriría conservar, además, cuánto material falta por cargar.
+
+Apenas vuelve Jade, atiende al 19. Su carga termina a los 23254.05 s, sube por la rampa hasta la planta, donde llega a los 24094.22 s, espera cupo en el chancador y queda vacío a los 25270.65 s. Desde la llegada a la pala hasta quedar vacío transcurrieron 88.49 min. Para saber si convenía desviarlo nos falta averiguar **cuándo** se enteró despacho de que la pala se detendría. ◼︎
+
+## Reconstrucción de la línea base en Python
+
+Hasta ahora hemos seguido a un camión que, de puro mala suerte, se encontró con una detención. Podríamos repetir el ejercicio para las otras 421 cargas. Antes de hacerlo a mano, ocupémonos de una dificultad que probablemente ya advirtió quien haya tenido que cuadrar la producción de un turno... ¿A qué hora se movió una tonelada? ¿Cuando salió del frente, cuando llegó al destino o cuando comenzó a descargarse?
+
+Abramos el registro del turno 9 y reconstruyamos tres libros por separado. El de **carguío** debe poder entregarse a quien controla el avance de la fase. El de **recepción** le interesa a quien administra los destinos. El de **ocupación** nos servirá para decidir si la cola del camión 19 coincidió con un hueco en otra pala.
+
+Utilizaremos <strong><font color="darkmagenta">Pandas</font></strong> para trabajar con los registros y <strong><font color="darkmagenta">Numpy</font></strong> para las operaciones sobre ventanas de tiempo. Las funciones del directorio `model` están en el [paquete reproducible](relevo.zip). Para ejecutar las celdas desde el paquete, primero generemos los archivos tal como se indica en el [recorrido del código](05-codigo.qmd). Situémonos en la carpeta que contiene `model` y `data`:
+
+```{python}
+#| label: despacho-base-importaciones
+
+# Incorporamos el directorio del modelo a la búsqueda de módulos de Python.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("model").resolve()))
+
+# Importamos las herramientas de cálculo y los contratos del turno.
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from mine import H, MIX, make_shift
+from timeline import covered
+```
+
+La función `make_shift()` reconstruye las ventanas y los parámetros con que se generó el turno. No necesitamos volver a simularlo para saber a qué hora se detuvo una pala. Antes de leer los registros fijemos las convenciones gráficas:
+
+```{python}
+#| label: despacho-base-estilo
+#| echo: false
+
+# Configuramos la jerarquía de los textos.
+sns.set_theme()
+plt.style.use("bmh")
+plt.rcParams.update(
+    {
+        "figure.dpi": 90,
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+```
+
+### Vinculación de los registros por viaje
+
+El archivo que entrega el simulador viene reconciliado. Aprovechemos esa ventaja para comprobar si, después de separarlo en dos registros con distinta cardinalidad, somos capaces de recuperar cada relación. Crearemos una llave local antes de reordenar las filas. Una vez que barajemos las descargas, el número de fila dejará de servirnos como identificador:
+
+```{python}
+#| label: despacho-base-contratos
+
+# Conservamos la identidad de cada carga antes de separar los dos registros.
+shift = make_shift(9)
+cycles = (
+    pd.read_csv("data/cycles.csv")
+    .rename_axis("load_id")
+    .reset_index()
+)
+
+# Retenemos los campos observables al terminar de cargar.
+loads = cycles[
+    [
+        "load_id",
+        "truck",
+        "loader",
+        "origin",
+        "t_assign",
+        "t_arrive_loader",
+        "spot_s",
+        "t_load_start",
+        "t_full",
+        "tons_t",
+        "dump",
+    ]
+]
+
+# Registramos la recepción cuando comienza el volteo.
+receipts = (
+    cycles
+    .dropna(subset=["t_dump_start"])
+    .loc[:, ["load_id", "truck", "t_arrive_dump", "t_dump_start", "t_empty"]]
+    .sample(frac=1, random_state=42)
+    .reset_index(drop=True)
+)
+print(loads.shape, receipts.shape)
+```
+
+Una carga que sigue en tránsito no tiene contraparte en el registro de recepción. Si conserváramos sólo la intersección de ambas tablas, el carguío del turno se achicaría. Hagamos una unión externa y conservemos el origen de cada fila. El argumento `validate="one_to_one"` exige que ninguna llave se repita en ninguno de los lados:
+
+```{python}
+#| label: despacho-base-union
+
+# Verificamos la unicidad y buscamos registros sin contraparte.
+ledger = (
+    loads
+    .merge(
+        receipts,
+        on=["truck", "load_id"],
+        how="outer",
+        validate="one_to_one",
+        indicator=True,
+    )
+    .sort_values(["truck", "t_assign"])
+    .reset_index(drop=True)
+)
+print(ledger["_merge"].value_counts())
+
+# Controlamos las descargas sin origen y el balance de las filas.
+assert not ledger["_merge"].eq("right_only").any()
+assert len(ledger) == len(loads)
+```
+
+Las nueve filas que sólo aparecen en el lado izquierdo son una consecuencia de la definición de recepción y del corte a las doce horas. En un registro operacional habría que buscarlas en el turno siguiente antes de concluir que se trata de viajes abiertos. En particular, un camión que cambia de turno mientras está cargado genera el problema simétrico en la mañana siguiente. Tendremos una descarga cuya carga se produjo ayer.
+
+La columna `dump` identifica el destino decidido al salir del frente. En este simulador el camión obedece esa decisión. Para evaluar un sistema en que se permiten redirecciones durante el viaje cargado necesitamos otra columna, el destino efectivamente observado en el volteo. Copiar la instrucción a esa columna y calcular luego el porcentaje de coincidencia sería una manera infalible de obtener un 100% de cumplimiento.
+
+### La reconciliación de toneladas
+
+Asignemos temporalmente cero toneladas **recibidas** a las cargas sin inicio de volteo. Conservaremos intactas sus toneladas de origen y sus marcas de tiempo. Sea $L_{j}(t)$ la masa acumulada que salió hacia $j$ y $F_{j}(t)$ la que comenzó a voltear allí. Si $Z_{j}(t)$ es la masa comprometida aún sin entregar y no se admiten desvíos, el balance entre dos instantes es
+
+::: {.eq-scroll}
+$$
+Z_{j}(v)-Z_{j}(u)=L_{j}(v)-L_{j}(u)-F_{j}(v)+F_{j}(u)
+\tag{5}
+$$
+:::
+
+En nuestro experimento $Z_{j}(0)=0$ porque la flota se incorpora vacía. Esto simplifica la reconciliación al cierre. Calculemos las tres columnas por destino:
+
+```{python}
+#| label: despacho-base-balance
+
+# Medimos por separado lo cargado y lo que alcanzó a entrar al destino.
+balance = (
+    ledger
+    .assign(
+        received_t=lambda d: d.tons_t.where(d.t_dump_start.notna(), 0),
+    )
+    .groupby("dump")
+    .agg(
+        loaded_t=("tons_t", "sum"),
+        received_t=("received_t", "sum"),
+        trips=("load_id", "size"),
+        arrivals=("t_dump_start", "count"),
+    )
+    .assign(
+        pending_t=lambda d: d.loaded_t - d.received_t,
+        pending_trips=lambda d: d.trips - d.arrivals,
+    )
+)
+print(balance.round(2))
+
+# Reconciliamos la masa en tránsito con la tabla original.
+open_t = ledger.loc[ledger.t_dump_start.isna(), "tons_t"].sum()
+np.testing.assert_allclose(balance.pending_t.sum(), open_t)
+```
+
+Hacia el chancador salieron 30247.07 t y llegaron a voltear 29485.63 t. Al botadero se enviaron 43124.78 t y se recibieron 42230.67 t. Al acopio alcanzó a llegar todo lo que salió hacia él. Al sumar las diferencias quedan 1655.55 t por entregar. Si el responsable de la pala y el responsable de la descarga informan esas dos cifras distintas, perfectamente podrían tener razón los dos.
+
+El registro de toneladas necesita además una regla de precedencia. Si tenemos una medición de carga útil válida, podemos usarla. Si el pesómetro está fuera de servicio, podríamos recurrir a un factor de carga estimado para la clase del camión. Conviene guardar la procedencia de cada tonelada y reconciliar por separado cuánto proviene de medición y cuánto de sustitución. En nuestro generador las 422 cargas tienen peso. No necesitaremos fabricar un factor para tapar una medición ausente.
+
+### Tiempo disponible entre asignaciones
+
+Como ordenamos las filas dentro de cada camión, tenemos a mano una operación sencilla. Desplacemos una posición hacia abajo los términos de descarga. La primera carga de cada camión quedará sin predecesora. Si olvidamos agrupar antes de desplazar, el último volteo de un camión se convertirá en el punto de partida del siguiente:
+
+```{python}
+#| label: despacho-base-predecesor
+
+# Identificamos el intervalo entre quedar vacío y recibir la próxima orden.
+ledger = (
+    ledger
+    .assign(
+        previous_empty=lambda d: d.groupby("truck").t_empty.shift(),
+        unassigned_s=lambda d: d.t_assign - d.previous_empty,
+    )
+)
+gaps = ledger.loc[
+    ledger.unassigned_s > 1e-6,
+    ["truck", "previous_empty", "t_assign", "unassigned_s"],
+]
+print(gaps.round(2))
+print(ledger.unassigned_s.sum() / 60)
+
+# Rechazamos cualquier solapamiento de tareas de un mismo camión.
+assert ledger.unassigned_s.dropna().ge(-1e-6).all()
+```
+
+Disponemos de 402 diferencias observables después de excluir la primera asignación de cada uno de los veinte camiones. Una sola es positiva y vale 19.75 minutos. Un promedio sobre los 402 intervalos da apenas 2.95 s. El promedio no es una descripción muy feliz del problema que nos acabamos de encontrar.
+
+Una posibilidad es que el camión haya quedado vacío dentro de una ventana de indisponibilidad. Otra, que no hubiera una pala admisible cuando consultamos. Antes de cargarle esos minutos a despacho, intersectemos el intervalo con el calendario Listo de ese camión:
+
+```{python}
+#| label: despacho-base-huecos
+
+# Contamos únicamente los segundos que el camión estuvo disponible sin instrucción.
+ready_gaps = []
+for row_i in gaps.itertuples():
+    ready_i = covered(
+        shift.truck_ready[row_i.truck],
+        row_i.previous_empty,
+        row_i.t_assign,
+    )
+    ready_gaps.append(ready_i)
+
+print(gaps.assign(ready_s=ready_gaps).round(2))
+```
+
+El tiempo Listo sin instrucción es cero. Esta operación distingue una brecha de calendario de una espera mientras el equipo estaba habilitado. Para hacerlo con datos de terreno tendríamos que verificar primero la semántica de los estados. Una marca “disponible” podría significar que el equipo salió de mantenimiento, pero que aún no tiene operador. Reemplazar disponibilidad operacional por disponibilidad mecánica nos cambiaría el denominador de la ecuación (7).
+
+Apliquemos la misma idea a los viajes vacíos. Como conocemos las ventanas exactas, podemos contrastar el tiempo transcurrido entre la instrucción y la llegada con los segundos efectivos que el camión tuvo para desplazarse:
+
+```{python}
+#| label: despacho-base-viaje-listo
+
+# Calculamos la duración de conducción para cada una de las cargas.
+driving = []
+for row_i in ledger.itertuples():
+    seconds_i = covered(
+        shift.truck_ready[row_i.truck],
+        row_i.t_assign,
+        row_i.t_arrive_loader,
+    )
+    driving.append(seconds_i)
+
+# Separamos las interrupciones ocurridas en camino.
+travel = (
+    ledger
+    .assign(
+        elapsed_s=lambda d: d.t_arrive_loader - d.t_assign,
+        driving_s=driving,
+    )
+    .assign(
+        pause_s=lambda d: d.elapsed_s - d.driving_s,
+    )
+)
+print(
+    travel
+    .loc[travel.pause_s > 1e-6, ["truck", "loader", "elapsed_s", "driving_s", "pause_s"]]
+    .round(2)
+)
+```
+
+Cuatro viajes vacíos fueron interrumpidos. Al camión 03 le tomó 2250.86 s llegar a Ónix, de los cuales condujo 342.86 s. Los otros 1908 s corresponden a una detención. Si utilizáramos el tiempo bruto para estimar el efecto de la pendiente, el camino quedaría bastante mal parado por algo que le ocurrió al camión.
+
+## Coincidencia temporal entre recursos
+
+Ya podemos responder una pregunta que dejamos pendiente. Durante la espera del camión 19... ¿Había otra pala desocupada? Más interesante todavía... ¿Durante cuánto tiempo coincidieron una pala habilitada sin servicio y un camión haciendo cola en otra?
+
+Para resolverlo podríamos generar 43200 filas por cada pala, una por segundo. Pero si una carga comienza en el segundo 10.7 y termina en el 193.4, ¿a qué instante redondeamos? Aprovechemos que el estado sólo cambia al comenzar o terminar un intervalo. Para todos los intervalos de las tres palas, reunamos sus extremos en una secuencia ordenada $u_{0}<u_{1}<\cdots<u_{r}$. Entre $u_{j}$ y $u_{j+1}$ no cambia ninguna de las indicatrices. Por lo tanto, si $z(t)$ describe una condición construida con esos estados,
+
+::: {.eq-scroll}
+$$
+\int_{0}^{H}z(t)\,\mathrm{d}t=
+\sum_{j=0}^{r-1}z(u_{j})\left(u_{j+1}-u_{j}\right)
+\tag{6}
+$$
+:::
+
+Utilizaremos intervalos cerrados a izquierda y abiertos a derecha. Cada comienzo agrega una unidad al contador y cada término la resta. Si tres camiones coinciden en la cola, el contador vale tres. Nos servirá tanto para integrar horas-camión como para saber si había alguien esperando:
+
+```{python}
+#| label: despacho-base-intervalos
+
+def active_count(windows, boundaries):
+    """
+    Cuenta cuántos intervalos cubren el comienzo de cada tramo elemental.
+
+    Parámetros:
+    -----------
+    windows : Arreglo de geometría (m, 2) que contiene los instantes de inicio
+        y término de cada intervalo en segundos desde el comienzo del turno.
+    boundaries : Arreglo de geometría (r + 1,) que contiene, en orden creciente,
+        todos los extremos de los intervalos y los límites de la jornada.
+
+    Retorna:
+    --------
+    counts : Arreglo de geometría (r,) que describe el número de intervalos
+        activos en cada tramo, incluyendo su extremo izquierdo.
+    """
+    # Acumulamos también las actualizaciones que coinciden en un mismo instante.
+    changes = np.zeros(len(boundaries), dtype=int)
+    for i, sign_i in enumerate([1, -1]):
+        positions_i = np.searchsorted(boundaries, windows[:, i])
+        np.add.at(
+            changes,
+            positions_i,
+            sign_i,
+        )
+    counts = np.cumsum(changes)[:-1]
+    return counts
+```
+
+El uso de `add.at()` es deliberado. Dos intervalos pueden comenzar en el mismo instante. Con una asignación indexada que actualizara una copia temporal de los valores repetidos podríamos perder una contribución. Preparemos ahora las ventanas. A efectos contables ubicaremos la maniobra inmediatamente antes del inicio de carga, tal como hicimos en la @fig-relevo-episodio:
+
+```{python}
+#| label: despacho-base-particion
+
+# Reunimos disponibilidad, ocupación y esperas de las cargas observadas.
+windows = {}
+for name_i, group_i in ledger.groupby("loader"):
+    windows[name_i, "ready"] = shift.loader_ready[name_i]
+    windows[name_i, "busy"] = group_i[["t_load_start", "t_full"]].to_numpy()
+    waits_i = (
+        group_i
+        .assign(end=lambda d: d.t_load_start - d.spot_s)
+        .query("end > t_arrive_loader + 1e-6")
+    )
+    windows[name_i, "queue"] = waits_i[["t_arrive_loader", "end"]].to_numpy()
+
+# Construimos una sola partición del tiempo para todas las palas.
+edges = np.unique(
+    np.concatenate(
+        [np.array([0, H])] + [array_i.ravel() for array_i in windows.values()]
+    )
+)
+duration = np.diff(edges)
+counts = {
+    key_i: active_count(array_i, edges)
+    for key_i, array_i in windows.items()
+}
+```
+
+Para cada pala, pidamos que esté disponible, sin servicio y sin fila propia. Exijamos que al menos otra pala tenga un camión esperando. El tiempo que obtengamos estará en horas de **pala**. Si dos palas están libres mientras un único camión espera en una tercera, ambas acumularán tiempo. Por eso no vamos a convertir directamente la suma en toneladas:
+
+```{python}
+#| label: despacho-base-solapamiento
+
+# Reconciliamos las horas de espera y calculamos la simultaneidad.
+coincidences = []
+for name_i in shift.loaders:
+    queue_i = counts[name_i, "queue"]
+    other_i = sum(
+        counts[name_j, "queue"]
+        for name_j in shift.loaders
+        if name_j != name_i
+    )
+    idle_i = (
+        (counts[name_i, "ready"] > 0)
+        & (counts[name_i, "busy"] == 0)
+        & (queue_i == 0)
+    )
+    coincidences.append(
+        {
+            "Pala": name_i,
+            "Cola (h-camión)": duration @ queue_i / 3600,
+            "Libre (h)": duration @ idle_i / 3600,
+            "Con cola ajena (h)": duration @ (idle_i & (other_i > 0)) / 3600,
+        }
+    )
+
+overlap = pd.DataFrame(coincidences).set_index("Pala")
+np.testing.assert_allclose(
+    overlap["Cola (h-camión)"].sum(),
+    cycles.queue_loader_s.sum() / 3600,
+)
+print(overlap.round(2))
+```
+
+Ámbar acumula 9.69 h disponibles sin servicio ni fila propia y en 8.64 de esas horas coincide con una cola ajena. Jade, la pala que recibió al 19, reúne 2.34 h de coincidencia. La primera columna vuelve a dar 43.12 horas-camión en total. Las otras dos miden tiempo de reloj. La reconciliación se hace sobre los episodios registrados de las cargas terminadas. Un camión que al cierre seguía esperando sin haber terminado de cargar no dejó aquí una fila. Si quisiéramos medir la longitud de la fila al cierre necesitaríamos rescatar también los eventos abiertos del motor.
+
+Dibujemos los dos contadores en los mismos instantes. Para la cola usaremos el número de camiones que esperan en cada pala. Para la disponibilidad sin carguío marcaremos los tramos con el mismo criterio recién utilizado:
+
+```{python}
+#| label: despacho-base-bandas
+
+# Preparamos los intervalos libres y los tamaños de las colas sin redondear el tiempo.
+bands = {}
+for name_i in shift.loaders:
+    queue_i = counts[name_i, "queue"]
+    idle_i = (
+        (counts[name_i, "ready"] > 0)
+        & (counts[name_i, "busy"] == 0)
+        & (queue_i == 0)
+    )
+    bands[name_i] = (queue_i, idle_i.astype(float))
+
+hours = edges / 3600
+```
+
+Los tres paneles compartirán la misma escala horizontal. La franja inferior de cada panel corresponde a una oportunidad local de atención y queda separada de los conteos positivos para evitar confundirla con otro camión:
+
+```{python}
+#| label: fig-despacho-bandas
+#| fig-cap: "Camiones en cola en azul y tramos disponibles sin servicio ni cola propia en verde. La coincidencia vertical identifica períodos que vale la pena estudiar antes de considerar tiempos de viaje."
+#| echo: false
+
+# Dibujamos las funciones constantes por tramos en una escala de tiempo común.
+fig, axes = plt.subplots(
+    3,
+    1,
+    figsize=(9, 5.8),
+    sharex=True,
+    layout="constrained",
+)
+for i, (name_i, (queue_i, idle_i)) in enumerate(bands.items()):
+    axes[i].stairs(
+        queue_i,
+        hours,
+        fill=True,
+        color="#306598",
+    )
+    axes[i].stairs(
+        -idle_i,
+        hours,
+        fill=True,
+        color="#007263",
+    )
+    axes[i].set_title(
+        name_i,
+        loc="left",
+        weight="bold",
+    )
+    axes[i].set_xlim(0, 12)
+    axes[i].set_yticks([0, 2, 4, 6])
+
+axes[-1].set_xlabel("Hora transcurrida del turno")
+fig.supylabel("Camiones en cola")
+plt.show()
+```
+
+En la @fig-despacho-bandas podemos seguir una vertical desde una fila azul hasta una franja verde. Ahora desplacemos mentalmente esa vertical hacia la derecha el tiempo que demoraría el camión en cambiar de frente. Una franja angosta puede desaparecer antes de que el camión siquiera salga del acceso a su banco. Esa diferencia entre simultaneidad y alcanzabilidad es la que cuantificaremos enseguida.
+
+## Tiempo de espera recuperable
+
+Imaginemos que estamos a cargo de un camión que ya se encuentra en la cola de la pala $j$. Una alternativa bien optimista consiste en regalarle toda la espera. Si los $m$ episodios de cola duran $w_{1},\ldots,w_{m}$ segundos y durante el turno movimos $M$ toneladas con $L$ horas-camión disponibles, una conversión de primer orden es
+
+::: {.eq-scroll}
+$$
+\rho=\frac{M}{L}
+\quad ;\quad
+\widehat{M}_{0}=\frac{\rho}{3600}\sum_{k=1}^{m}w_{k}
+\tag{7}
+$$
+:::
+
+Éste es un techo contable para el mecanismo “eliminar la espera registrada”. La conversión supone que una hora liberada rinde lo mismo que la hora media, que aún queda tiempo para cerrar otro viaje y que hay dónde descargarlo. Tampoco acota las ganancias que pudiesen venir de acortar el viaje vacío. Son mecanismos distintos.
+
+### Tiempo de traslado entre frentes
+
+Para estimar cuánto demora un camión en ir de una pala a otra no nos sirve la distancia en línea recta entre ambas. El camión tiene que seguir las rampas y los caminos de banco, y su velocidad depende de la pendiente y de si va cargado. Representemos la red como un [grafo](/apuntes/grafos-e-informacion/optimizacion-de-grafos/) en el que cada arco es un camino dividido en segmentos cortos. Para el segmento $k$ sean $\ell_{k}$ su largo horizontal y $g_{k}$ su pendiente en el sentido de la marcha, positiva en subida. Si $\lambda$ indica que el camión va cargado, el tiempo de un recorrido $P$ es
+
+::: {.eq-scroll}
+$$
+T_{\lambda}(P) = t_{0}+t_{c}\,n_{c}(P)+\sum_{k\in P}\frac{\ell_{k}}{v_{\lambda}(g_{k})}
+\tag{8}
+$$
+:::
+
+donde $t_{0}=30$ s recoge la partida y la llegada, $n_{c}(P)$ cuenta los virajes en la curva de retorno, $t_{c}=15$ s y $v_{\lambda}$ es la velocidad que sostiene el camión según la @tbl-relevo-velocidades. Para pendientes intermedias interpolamos linealmente.
+
+| Pendiente en el sentido de la marcha | −10% | −5% | 0% | +5% | +8% | +10% |
+|:---|---:|---:|---:|---:|---:|---:|
+| Cargado (km/h) | 20 | 26 | 32 | 18 | 12.5 | 10.5 |
+| Vacío (km/h) | 25 | 32 | 40 | 30 | 22 | 19 |
+
+: Velocidades de diseño de la mina sintética. En bajada limita el frenado y en subida la potencia disponible. {#tbl-relevo-velocidades}
+
+Entre todos los recorridos $\Pi_{od}$ que unen el origen $o$ con el destino $d$, el despacho toma el más rápido, que calculamos con el algoritmo de Dijkstra:
+
+::: {.eq-scroll}
+$$
+T^{\ast}_{\lambda}(o,d)=\min_{P\in\Pi_{od}}T_{\lambda}(P)
+\tag{9}
+$$
+:::
+
+La ecuación (9) no es simétrica. Subir cargado desde Jade hasta la planta toma 838 s y volver vacío, 451 s. Los traslados en vacío entre palas duran entre 149 y 230 s. A todos estos tiempos se les aplica después el factor del turno y el ruido de cada viaje.
+
+Con registros reales conviene contrastar las velocidades de la @tbl-relevo-velocidades con las curvas de rendimiento del fabricante y con los tiempos observados por tramo. Además, la red que podemos consultar hoy corresponde al rajo de hoy: Un camino muy conveniente en el plano actual bien podría atravesar lo que hace seis meses era un banco sin extraer. Tampoco representamos la interacción entre camiones sobre el camino, como un vehículo lento en la rampa o la preferencia de paso en los cruces.
+
+### Reserva de capacidad en la pala de destino
+
+Sea $a_{k}$ la llegada a la cola, $d$ la latencia con que reaccionamos y $u_{ik}=a_{k}+d+\widehat{T}_{ji}$ la llegada estimada a la alternativa. Conservamos la pala $i$ si todavía ganaríamos tiempo y si **todo el intervalo** desde $u_{ik}$ hasta completar una maniobra y un carguío típicos cabe en una ventana disponible, sin servicios registrados ni reservas anteriores. Esta última exigencia es más estricta que consultar el estado de la pala únicamente al llegar.
+
+Llamando $\mathcal{F}_{k}(d)$ a ese conjunto de alternativas, definimos
+
+::: {.eq-scroll}
+$$
+g_{k}(d)=
+\begin{cases}
+w_{k}-d-\displaystyle\min_{i\in\mathcal{F}_{k}(d)}\widehat{T}_{ji}
+& \text{si }\mathcal{F}_{k}(d)\ne\varnothing\\
+0 & \text{en otro caso}
+\end{cases}
+\tag{10}
+$$
+:::
+
+Procesamos las decisiones por orden de llegada y reservamos el intervalo cada vez que asignamos una alternativa. Sin esa precaución, un mismo hueco de cuatro minutos aparecería disponible para cada uno de los camiones que está haciendo cola en la pala vecina.
+
+![Horas-camión candidatas al aumentar la demora en reaccionar. Cada línea delgada sigue un turno y la curva gruesa promedia los 32 turnos de evaluación.](assets/latencia.png){#fig-relevo-latencia}
+
+En la @fig-relevo-latencia, decidir de inmediato deja 7.87 horas-camión candidatas por turno. Con dos minutos de demora quedan 6.18 y con diez, 2.07. En promedio, la referencia acumula 34.88 horas-camión de cola en palas. Incluso dándonos el lujo de consultar el futuro del turno, la regla inmediata encuentra dónde acomodar aproximadamente el 23% de esas horas.
+
+El cálculo deja intactas las cargas posteriores de la pala de origen y admite cambiar de material. Tampoco reproduce cómo se reordena la fila del chancador. Si mañana alguien nos pidiera comprometer esas 7.87 horas como mejora de producción, nos quedaría por hacer justamente la parte más entretenida del proyecto... Volver a correr el turno.
+
+[Continuar con el plan de flujos y el simulador →](02-modelo.qmd)

@@ -214,8 +214,8 @@ export function decodeDay(buffer: ArrayBuffer, index: FramesIndex, day: DayEntry
 
   if (buffer.byteLength !== expected) {
     throw new Error(
-      `${day.file} mide ${buffer.byteLength} bytes y el indice declara ${expected}: ` +
-        "el binario y el indice provienen de corridas distintas, hay que regenerarlos juntos",
+      `${day.file} mide ${buffer.byteLength} bytes y el índice declara ${expected}. ` +
+        "Conviene regenerar el archivo binario y el índice en la misma ejecución.",
     );
   }
 
@@ -254,8 +254,8 @@ export async function loadIndex(base = "./frames"): Promise<FramesIndex> {
 
   if (!response.ok) {
     throw new Error(
-      "no se encontro el indice de cuadros. Generarlo con `uv run stockpile-frames` " +
-        "y servir la aplicacion con `npm run preview`: abrir el archivo directamente " +
+      "No se encontró el índice de cuadros. Podemos generarlo con `uv run stockpile-frames` " +
+        "y servir la aplicación con `npm run preview`. Abrir el archivo directamente " +
         "desde el disco no permite leer datos binarios.",
     );
   }
@@ -296,7 +296,7 @@ export async function loadRange(
   const selected = index.days.filter((day) => day.date >= fromDay && day.date <= toDay);
 
   if (selected.length === 0) {
-    throw new Error(`no hay dias disponibles entre ${fromDay} y ${toDay}`);
+    throw new Error(`No hay días disponibles entre ${fromDay} y ${toDay}.`);
   }
 
   /*
@@ -306,7 +306,7 @@ export async function loadRange(
    */
   if (selected.length > MAXIMUM_RANGE_DAYS) {
     throw new Error(
-      `el rango abarca ${selected.length} dias y el maximo es ${MAXIMUM_RANGE_DAYS}`,
+      `El período abarca ${selected.length} días y el máximo es de ${MAXIMUM_RANGE_DAYS}.`,
     );
   }
 
@@ -315,7 +315,7 @@ export async function loadRange(
       const response = await fetch(`${base}/${day.file}`);
 
       if (!response.ok) {
-        throw new Error(`no se pudo descargar ${day.file}`);
+        throw new Error(`No se pudo descargar ${day.file}.`);
       }
 
       return response.arrayBuffer();

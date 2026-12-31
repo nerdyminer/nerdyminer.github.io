@@ -51,7 +51,7 @@ interface Camera {
   zoom: number;
 }
 
-const DEFAULT_CAMERA: Camera = { azimuthDeg: 35, elevationDeg: 34, zoom: 1 };
+const DEFAULT_CAMERA: Camera = { azimuthDeg: 35, elevationDeg: 34, zoom: 1.24 };
 const MIN_ELEVATION_DEG = 4;
 const MAX_ELEVATION_DEG = 88;
 const FEEDER_MARKER_RADIUS = 5;
@@ -167,7 +167,7 @@ export function Stockpile3D({
   return (
     <div className="viewport">
       <canvas
-        ref={canvasRef}
+        ref={canvasRef} aria-label="Vista tridimensional del acopio de mineral"
         style={{ width: "100%", height: "auto", aspectRatio: `${width} / ${height}`, touchAction: "none", cursor: "grab" }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -190,8 +190,7 @@ export function Stockpile3D({
         </button>
       </div>
       <p className="viewport-hint">
-        Arrastrar para orbitar. Ctrl y rueda, o los botones, para acercar; la rueda sola desplaza
-        la página.
+        Giro por arrastre. Zoom con Ctrl o Cmd y la rueda del ratón.
       </p>
     </div>
   );
@@ -399,14 +398,14 @@ function drawInfrastructure(
     context.moveTo(start[0], start[1]);
     context.lineTo(end[0], end[1]);
     context.stroke();
-    context.strokeStyle = "#9b1b72";
+    context.strokeStyle = "#173f38";
     context.lineWidth = 5;
     context.stroke();
-    context.strokeStyle = "#f3a8d5";
+    context.strokeStyle = "#abd892";
     context.lineWidth = 1;
     context.stroke();
 
-    context.fillStyle = "#9b1b72";
+    context.fillStyle = "#173f38";
     context.beginPath();
     context.arc(end[0], end[1], 7, 0, Math.PI * 2);
     context.fill();
@@ -427,14 +426,14 @@ function drawInfrastructure(
 
     const labelX = start[0] + (end[0] - start[0]) * 0.42;
     const labelY = start[1] + (end[1] - start[1]) * 0.42 - 14;
-    context.font = "700 12px Inter, Arial, sans-serif";
-    const label = "CORREA ELEVADA";
+    context.font = "700 15px Ubuntu, system-ui, sans-serif";
+    const label = "CORREA DE ALIMENTACIÓN";
     const labelWidth = context.measureText(label).width + 18;
     context.fillStyle = "rgba(7, 24, 29, 0.88)";
     context.beginPath();
     context.roundRect(labelX - labelWidth / 2, labelY - 14, labelWidth, 22, 7);
     context.fill();
-    context.fillStyle = "#f7d5ea";
+    context.fillStyle = "#c1ee85";
     context.textAlign = "center";
     context.fillText(label, labelX, labelY + 1);
     context.restore();
@@ -479,7 +478,7 @@ function drawInfrastructure(
       context.stroke();
 
       context.fillStyle = "#434444";
-      context.font = "600 10px Calibri, sans-serif";
+      context.font = "600 10px Ubuntu, sans-serif";
       context.textAlign = "center";
       context.fillText(feeders[index]!.name, point[0], point[1] + 17);
     }

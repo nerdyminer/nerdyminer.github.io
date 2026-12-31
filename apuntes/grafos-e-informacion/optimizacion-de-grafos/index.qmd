@@ -19,6 +19,8 @@ Una red computacional permite representar una función compleja como una red de 
 
 En el [apunte anterior](/apuntes/grafos-e-informacion/teoria-de-grafos/) estudiamos la teoría de grafos desde una perspectiva estructural: Nodos, arcos, matrices de adyacencia, autovectores, centralidad, importancia y matrices reducibles. En todos esos casos, el grafo era utilizado como una herramienta para representar relaciones entre entidades ad-hoc, que podían ser páginas web, nodos de una red, comunidades, enlaces o procesos de propagación.
 
+En una prueba de flotación subimos en un punto porcentual la recuperación de limpieza. Si conocemos las toneladas de cobre que entran a esa etapa, pareciera que basta multiplicarlas por 0.01 para calcular la ganancia. Dejemos anotada esa cuenta. Al final del apunte vamos a hacerla de nuevo, esta vez propagando derivadas por todo el circuito.
+
 En este apunte cambiaremos ligeramente el punto de vista. Ya no nos interesará solamente representar relaciones entre objetos, sino representar **cálculos**. Es decir, estudiaremos grafos cuyos nodos describen variables, parámetros u operaciones matemáticas, y cuyos arcos describen dependencias funcionales entre ellas. A este tipo de estructura la llamaremos **red computacional**.
 
 La idea es muy natural. Supongamos que queremos evaluar una función compuesta, digamos, una función de pérdida en un modelo de *machine learning*. Dicha función puede depender de muchas operaciones intermedias: Productos matriciales, sumas, funciones de activación, normalizaciones, errores, penalizaciones y agregaciones. Aunque la expresión final pueda parecer complicada, siempre podemos descomponerla en una secuencia de operaciones simples. Esa descomposición puede representarse como una red, lo que resulta esencial para su resolución automática por medio de máquinas, como lo es nuestro computador.
@@ -40,7 +42,7 @@ Después analizaremos cómo optimizar funciones definidas sobre este tipo de red
 
 Finalmente, usaremos las redes neuronales como caso de estudio. En ellas, los parámetros del modelo se organizan en capas, las operaciones se componen de forma encadenada y la función de pérdida define un objetivo global que queremos minimizar. La retropropagación permite calcular eficientemente el gradiente de esa pérdida con respecto a todos los parámetros del modelo, habilitando el uso de algoritmos de optimización como gradiente descendente, momentum, *RMSProp*, *Adam* y otras variantes ya estudiadas previamente.
 
-## Una (breve) introducción a <font color='darkmagenta'>NetworkX</font>
+## Una (breve) introducción a <strong><font color='darkmagenta'>NetworkX</font></strong>
 
 Antes de entrar en la optimización de redes computacionales, será conveniente introducir una herramienta práctica para construir, manipular y visualizar grafos en Python. En este apunte usaremos <strong><font color='darkmagenta'>NetworkX</font></strong>, una librería ampliamente utilizada para trabajar con grafos y redes. De esta manera, nos ahorraremos algunas líneas de código representando visualmente nuestros resultados usando únicamente <strong><font color='darkmagenta'>Matplotlib</font></strong>.
 
@@ -57,20 +59,37 @@ pip install networkx
 Esta librería suele importarse en Python por medio del alias `nx`. Por supuesto, conforme lo establecido previamente, trabajaremos igualmente con <strong><font color='darkmagenta'>Numpy</font></strong> y <strong><font color='darkmagenta'>Matplotlib</font></strong>, además de <strong><font color='darkmagenta'>Seaborn</font></strong> para aprovechar su tema por defecto (que resulta especialmente bonito):
 
 ```{python}
+#| label: o-1
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
 import seaborn as sns
 ```
 
+Con las librerías disponibles, fijemos el estilo y la escala de los gráficos:
+
 ```{python}
-# Setting de nuestras figuras.
-plt.rcParams["figure.dpi"] = 90
+#| label: o-2
+# Fijamos el estilo de las figuras bidimensionales.
 sns.set_theme()
 plt.style.use("bmh")
+plt.rcParams["figure.dpi"] = 90
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.titleweight": "bold",
+        "axes.titlelocation": "left",
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+        "figure.constrained_layout.use": True,
+    }
+)
 ```
 
-En <strong><font color='darkmagenta'>NetworkX</font></strong>, un grafo no dirigido se construye mediante la clase `nx.Graph()`, mientras que un grafo dirigido se construye mediante la clase `nx.DiGraph()`. Como las redes computacionales representan dependencias entre operaciones, normalmente trabajaremos con grafos dirigidos. Si una variable $u$ se usa como entrada para calcular una variable $v$, representaremos esta dependencia mediante un arco dirigido, digamos $u \longrightarrow v$, lo que pone de manifiesto que $v$ depende de $u$ (y no al revés).
+En <strong><font color='darkmagenta'>NetworkX</font></strong>, un grafo no dirigido se construye mediante la clase `nx.Graph`, mientras que un grafo dirigido se construye mediante la clase `nx.DiGraph`. Como las redes computacionales representan dependencias entre operaciones, normalmente trabajaremos con grafos dirigidos. Si una variable $u$ se usa como entrada para calcular una variable $v$, representaremos esta dependencia mediante un arco dirigido, digamos $u \longrightarrow v$, lo que pone de manifiesto que $v$ depende de $u$ (y no al revés).
 
 A modo de ejemplo, consideremos la siguiente función escalar simple:
 
@@ -81,7 +100,7 @@ L(w,b) = (wx + b - y)^{2}
 $$
 :::
 
-Esta función puede interpretarse como la pérdida cuadrática de un modelo lineal muy sencillo, donde $x$ es una variable de entrada, $w$ y $b$ son parámetros que debemos estimar, $y$ es el valor observado, $\hat{y}=wx+b$ es la predicción correspondiente, y $L=(\hat{y}-y)^2$ es la correspondiente función de pérdida.
+Esta función puede interpretarse como la pérdida cuadrática de un modelo lineal muy sencillo, donde $x$ es una variable de entrada, $w$ y $b$ son parámetros que debemos estimar, $y$ es el valor observado, $\hat{y}=wx+b$ es la predicción correspondiente, y $L=(\hat{y}-y)^{2}$ es la correspondiente función de pérdida.
 
 Aunque la expresión completa es simple, podemos descomponerla en operaciones elementales:
 
@@ -95,30 +114,65 @@ Esta descomposición define un grafo computacional. Las variables $x,w,b,y$ son 
 Construyamos este grafo en <strong><font color='darkmagenta'>NetworkX</font></strong>:
 
 ```{python}
+#| label: o-3
 # Inicializamos nuestro grafo dirigido.
 G = nx.DiGraph()
 
 # Agregamos nodos con una etiqueta descriptiva.
-G.add_node("x", label=r"$x$", kind="entrada")
-G.add_node("w", label=r"$w$", kind="parámetro")
-G.add_node("b", label=r"$b$", kind="parámetro")
-G.add_node("y", label=r"$y$", kind="entrada")
+G.add_node(
+    "x",
+    label=r"$x$",
+    kind="entrada",
+)
+G.add_node(
+    "w",
+    label=r"$w$",
+    kind="parámetro",
+)
+G.add_node(
+    "b",
+    label=r"$b$",
+    kind="parámetro",
+)
+G.add_node(
+    "y",
+    label=r"$y$",
+    kind="entrada",
+)
 
-G.add_node("a", label=r"$a=wx$", kind="operación")
-G.add_node("y_hat", label=r"$\hat{y}=a+b$", kind="operación")
-G.add_node("r", label=r"$r=\hat{y}-y$", kind="operación")
-G.add_node("L", label=r"$L=r^2$", kind="salida")
+G.add_node(
+    "a",
+    label=r"$a=wx$",
+    kind="operación",
+)
+G.add_node(
+    "y_hat",
+    label=r"$\hat{y}=a+b$",
+    kind="operación",
+)
+G.add_node(
+    "r",
+    label=r"$r=\hat{y}-y$",
+    kind="operación",
+)
+G.add_node(
+    "L",
+    label=r"$L=r^2$",
+    kind="salida",
+)
 
 # Agregamos arcos dirigidos según las dependencias funcionales.
-G.add_edges_from([
-    ("w", "a"),
-    ("x", "a"),
-    ("a", "y_hat"),
-    ("b", "y_hat"),
-    ("y_hat", "r"),
-    ("y", "r"),
-    ("r", "L")
-])
+G.add_edges_from(
+    [
+        ("w", "a"),
+        ("x", "a"),
+        ("a", "y_hat"),
+        ("b", "y_hat"),
+        ("y_hat", "r"),
+        ("y", "r"),
+        ("r", "L"),
+    ]
+)
 ```
 
 En este grafo, cada arco indica que el nodo de origen participa en el cálculo del nodo de destino. Por ejemplo, los arcos $w\longrightarrow a$ y $x\longrightarrow a$ indican que $a$ depende de $w$ y de $x$, porque $a=wx$.
@@ -126,11 +180,15 @@ En este grafo, cada arco indica que el nodo de origen participa en el cálculo d
 Podemos inspeccionar los nodos y arcos del grafo directamente:
 
 ```{python}
+#| label: o-4
 # Nodos del grafo.
 list(G.nodes(data=True))
 ```
 
+Ya conocemos los nodos. Consultemos ahora qué pares ordenados conectamos:
+
 ```{python}
+#| label: o-5
 # Arcos del grafo.
 list(G.edges())
 ```
@@ -138,6 +196,7 @@ list(G.edges())
 Para visualizarlo, definimos manualmente una posición para cada nodo, de modo que el grafo quede ordenado de izquierda a derecha siguiendo el flujo del cálculo:
 
 ```{python}
+#| label: o-6
 # Definimos posiciones manuales para visualizar el flujo de cálculo.
 pos = {
     "w": (0, 1.0),
@@ -147,15 +206,17 @@ pos = {
     "a": (2, 0.2),
     "y_hat": (4, 0.2),
     "r": (6, 0.2),
-    "L": (8, 0.2)
+    "L": (8, 0.2),
 }
 
 # Y definimos etiquetas en formato matemático.
 labels = nx.get_node_attributes(G, "label")
 ```
 
+Sigamos el recorrido desde los datos de entrada hasta la pérdida en la @fig-dag-perdida:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-01
+#| label: fig-dag-perdida
 #| fig-cap: "Red computacional construida para el caso de una función de pérdida cuadrática simple."
 # Finalmente, construimos la visualización del grafo.
 fig, ax = plt.subplots(figsize=(9, 5))
@@ -165,21 +226,24 @@ nx.draw_networkx_edges(
     pos=pos,
     ax=ax,
     arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
     arrowstyle="-|>",
     arrowsize=18,
     width=1.8,
     edge_color="black",
-    connectionstyle="arc3,rad=0.03"
+    connectionstyle="arc3,rad=0.03",
 )
 
 nx.draw_networkx_nodes(
     G,
     pos=pos,
     ax=ax,
-    node_size=1800,
+    node_size=4950,
     node_color="skyblue",
     edgecolors="black",
-    linewidths=1.5
+    linewidths=1.5,
 )
 
 nx.draw_networkx_labels(
@@ -187,14 +251,15 @@ nx.draw_networkx_labels(
     pos=pos,
     labels=labels,
     ax=ax,
-    font_size=13
+    font_size=11,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
-La figura anterior muestra que la evaluación de $L$ puede verse como un flujo de información desde las entradas y parámetros hacia la función de pérdida. Primero se calcula $a=wx$, luego $\hat{y}=a+b$, después el residuo $r=\hat{y}-y$, y finalmente la pérdida $L=r^2$.
+La figura anterior muestra que la evaluación de $L$ puede verse como un flujo de información desde las entradas y parámetros hacia la función de pérdida. Primero se calcula $a=wx$, luego $\hat{y}=a+b$, después el residuo $r=\hat{y}-y$, y finalmente la pérdida $L=r^{2}$.
 
 ## Redes dirigidas acíclicas
 
@@ -202,9 +267,10 @@ Una red computacional típica no sólo es dirigida, sino también acíclica. Est
 
 <strong><font color='blue'>Definición 2.1 – Grafo dirigido acíclico:</font></strong> Un **grafo (o red) dirigido acíclico** o **DAG** (del inglés *directed acyclic graph*) es un grafo dirigido que no contiene ciclos dirigidos. Es decir, no existe una secuencia de nodos del tipo $v_{1}\rightarrow v_{2}\rightarrow \cdots \rightarrow v_{k}\rightarrow v_{1}$, que represente un proceso de *feedback* o *loop*.
 
-En un DAG, podemos ordenar los nodos de tal manera que todas las dependencias de un nodo aparezcan antes que él, lo que comúnmente se denomina como **orden topológico**. En <strong><font color='darkmagenta'>NetworkX</font></strong> podemos verificar rápidamente si un grado es, en efecto, un DAG, por medio de la función `nx.is_directed_acyclic_graph()`:
+En un DAG, podemos ordenar los nodos de tal manera que todas las dependencias de un nodo aparezcan antes que él, lo que comúnmente se denomina como **orden topológico**. En <strong><font color='darkmagenta'>NetworkX</font></strong> podemos verificar rápidamente si un grafo es, en efecto, un DAG, por medio de la función `nx.is_directed_acyclic_graph()`:
 
 ```{python}
+#| label: o-8
 # Verificamos si nuestra red computacional es un DAG.
 nx.is_directed_acyclic_graph(G)
 ```
@@ -214,6 +280,7 @@ El resultado es `True`, lo que confirma que nuestra red computacional no contien
 También podemos obtener un orden topológico válido:
 
 ```{python}
+#| label: o-9
 # Orden topológico del grafo.
 topological_order = list(nx.topological_sort(G))
 topological_order
@@ -228,6 +295,7 @@ En un grafo dirigido, los **predecesores** de un nodo son aquellos nodos que apu
 Por ejemplo, para el grafo que construimos previamente, los predecesores de $a=wx$ son $w$ y $x$:
 
 ```{python}
+#| label: o-10
 # Predecesores del nodo a.
 list(G.predecessors("a"))
 ```
@@ -237,6 +305,7 @@ Los **sucesores** de un nodo son aquellos nodos hacia los cuales éste apunta. E
 Por ejemplo, el sucesor de $a$ es $\hat{y}=a+b$:
 
 ```{python}
+#| label: o-11
 # Sucesores del nodo a.
 list(G.successors("a"))
 ```
@@ -260,19 +329,15 @@ Aunque <strong><font color='darkmagenta'>NetworkX</font></strong> permite repres
 Implementemos ahora este cálculo en Python:
 
 ```{python}
+#| label: o-12
 # Valores de entrada.
-values = {
-    "x": 2.0,
-    "w": 3.0,
-    "b": 1.0,
-    "y": 8.0
-}
+values = {"x": 2.0, "w": 3.0, "b": 1.0, "y": 8.0}
 
 # Evaluación hacia adelante.
 values["a"] = values["w"] * values["x"]
 values["y_hat"] = values["a"] + values["b"]
 values["r"] = values["y_hat"] - values["y"]
-values["L"] = values["r"]**2
+values["L"] = values["r"] ** 2
 
 # Mostramos el resultado de la evaluación en pantalla.
 values
@@ -285,33 +350,44 @@ Este pequeño ejemplo deja ver la idea más fundamental de este apunte: Una func
 Como vimos en el apunte anterior, todo grafo puede representarse mediante una matriz de adyacencia. En el caso de nuestra red computacional, la entrada $a_{ij}$ será igual a $1$ si existe un arco desde el nodo $i$ hacia el nodo $j$. <strong><font color='darkmagenta'>NetworkX</font></strong> permite construir esta matriz directamente, siempre que fijemos un orden para los nodos:
 
 ```{python}
+#| label: o-13
 # Orden de nodos que usaremos para construir la matriz de adyacencia.
 node_order = ["x", "w", "b", "y", "a", "y_hat", "r", "L"]
 
 # Matriz de adyacencia.
-A_comp = nx.to_numpy_array(G, nodelist=node_order, dtype=int)
+A_comp = nx.to_numpy_array(
+    G,
+    nodelist=node_order,
+    dtype=int,
+)
 
 # Mostramos la matriz en pantalla.
 A_comp
 ```
 
-Ahora visualizamos esta matriz de forma gráfica:
+Ahora visualizamos esta matriz de forma gráfica. Verifiquemos dónde se concentran las entradas no nulas de la @fig-dag-adyacencia:
 
 ```{python}
-#| label: fig-optimizacion-de-grafos-02
+#| label: fig-dag-adyacencia
 #| fig-cap: "Matriz de adyacencia del grafo computacional, cuya estructura dispersa identifica las dependencias directas entre operaciones."
 # Visualización de la matriz de adyacencia para nuestra red computacional.
-fig, ax = plt.subplots(figsize=(7, 6))
+fig, ax = plt.subplots(figsize=(9, 6))
 
-im = ax.imshow(A_comp, cmap="cool")
+im = ax.imshow(
+    A_comp,
+    cmap="Blues",
+    vmin=0,
+    vmax=1,
+)
 
+ax.grid(False)
 ax.set_xticks(np.arange(len(node_order)))
 ax.set_yticks(np.arange(len(node_order)))
 ax.set_xticklabels(node_order, rotation=45)
 ax.set_yticklabels(node_order)
 
-ax.set_xlabel("Nodo destino", fontsize=12, labelpad=10)
-ax.set_ylabel("Nodo origen", fontsize=12, labelpad=10)
+ax.set_xlabel("Nodo destino", labelpad=10)
+ax.set_ylabel("Nodo origen", labelpad=10)
 
 for i in range(len(node_order)):
     for j in range(len(node_order)):
@@ -319,19 +395,23 @@ for i in range(len(node_order)):
             j,
             i,
             str(int(A_comp[i, j])),
+            color="white" if im.norm(A_comp[i, j]) > 0.53 else "black",
             ha="center",
             va="center",
-            color="black",
-            fontsize=10
         )
 
-cbar = plt.colorbar(im, ax=ax, shrink=0.8)
-cbar.set_label(r"$a_{ij}$", fontsize=12, labelpad=10)
+cbar = plt.colorbar(
+    im,
+    ax=ax,
+    shrink=0.8,
+)
+cbar.set_ticks([0, 1])
+cbar.set_label(r"$a_{ij}$", labelpad=10)
 
-plt.tight_layout()
+plt.show()
 ```
 
-La matriz de adyacencia resume las dependencias del cálculo. Por ejemplo, la fila correspondiente a `w` tiene un valor igual a $1$ en la columna correspondiente a `a`, porque $w$ participa en el cálculo de $a=wx$. Del mismo modo, la fila correspondiente a `r` tiene un valor igual a $1$ en la columna correspondiente a `L`, porque $L=r^2$.
+La matriz de adyacencia resume las dependencias del cálculo. Por ejemplo, la fila correspondiente a `w` tiene un valor igual a $1$ en la columna correspondiente a `a`, porque $w$ participa en el cálculo de $a=wx$. Del mismo modo, la fila correspondiente a `r` tiene un valor igual a $1$ en la columna correspondiente a `L`, porque $L=r^{2}$.
 
 Con esto cerramos nuestra introducción a <strong><font color='darkmagenta'>NetworkX</font></strong> como herramienta de manipulación y representación de grafos. Podemos observar que esta librería nos entrega una forma cómoda de representar, inspeccionar y visualizar redes computacionales. Sin embargo, no usaremos <strong><font color='darkmagenta'>NetworkX</font></strong> como una caja negra para calcular derivadas. La retropropagación será desarrollada explícitamente usando la regla de la cadena, tal y como hemos venido practicando hasta ahora. La razón es sencillamente pedagógica: Queremos ver cómo la información fluye hacia adelante para evaluar una función, y cómo las sensibilidades fluyen hacia atrás para calcular gradientes.
 
@@ -394,7 +474,10 @@ Este ejemplo es deliberadamente pequeño, pero ya contiene toda la lógica gener
 
 Construyamos primero la representación gráfica de este pequeño DAG usando <strong><font color='darkmagenta'>NetworkX</font></strong>.
 
+Distingamos la variable intermedia de la salida y conectemos las dos operaciones:
+
 ```{python}
+#| label: o-15
 # Construimos un DAG simple con tres nodos.
 G = nx.DiGraph()
 
@@ -402,87 +485,118 @@ G.add_node("x", label=r"$x$")
 G.add_node("u", label=r"$u=g(x)$")
 G.add_node("y", label=r"$y=f(u)$")
 
-G.add_edges_from([
-    ("x", "u"),
-    ("u", "y")
-])
+G.add_edges_from([("x", "u"), ("u", "y")])
 
-pos = {
-    "x": (0, 0),
-    "u": (2.3, 0),
-    "y": (4.6, 0)
-}
+pos = {"x": (0, 0), "u": (2.3, 0), "y": (4.6, 0)}
 
 # Y etiquetamos cada uno de ellos.
 labels = nx.get_node_attributes(G, "label")
 ```
 
+Separemos las dos evaluaciones de la función logística en la @fig-dag-logisticas:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-03
+#| label: fig-dag-logisticas
 #| fig-cap: "Una red computacional mínima que representa la composición de dos funciones logísticas."
 # Visualizamos nuestra red computacional.
-fig, ax = plt.subplots(figsize=(9, 3))
+fig, ax = plt.subplots(figsize=(9, 3.5))
 
 nx.draw_networkx_nodes(
     G,
     pos=pos,
-    node_size=2400,
+    node_size=4950,
     node_color="skyblue",
     edgecolors="black",
     linewidths=1.5,
-    ax=ax
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
     G,
     pos=pos,
     arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
     arrowstyle="-|>",
     arrowsize=20,
     width=1.8,
     edge_color="black",
-    ax=ax
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
     G,
     pos=pos,
     labels=labels,
-    font_size=14,
-    ax=ax
+    font_size=11,
+    ax=ax,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 Ahora visualicemos las funciones involucradas. Como ambas funciones son logísticas, podemos mostrar el comportamiento de $g(x)=\sigma(x)$ y luego el de la composición $y=\sigma(\sigma(x))$:
 
 ```{python}
+#| label: o-17
 # Definimos la función logística.
 def sigma(x):
+    """
+    Evalúa la sigmoide.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
     return 1 / (1 + np.exp(-x))
 ```
 
+Evaluemos la función y su composición sobre las mismas abscisas:
+
 ```{python}
+#| label: o-18
 # Dominio de visualización.
-x = np.linspace(-8, 8, 400)
+x = np.linspace(
+    -8,
+    8,
+    400,
+)
 g_x = sigma(x)
 y_x = sigma(g_x)
 ```
 
+Comparemos las escalas de ambas respuestas en la @fig-logisticas-compuestas:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-04
+#| label: fig-logisticas-compuestas
 #| fig-cap: "Respuesta de una composición de funciones logísticas y cambio de sensibilidad respecto de una sola transformación sigmoidal."
 # Visualizamos el efecto de una composición de dos funciones
 # logísticas.
 fig, ax = plt.subplots(figsize=(9, 5))
-ax.plot(x, g_x, linewidth=2.5, label=r"$g(x)=\sigma(x)$")
-ax.plot(x, y_x, linewidth=2.5, label=r"$y=\sigma(\sigma(x))$")
-ax.set_xlabel(r"$x$", fontsize=12, labelpad=10)
-ax.set_ylabel(r"Valor de la función", fontsize=12, labelpad=10)
+ax.plot(
+    x,
+    g_x,
+    linewidth=2.5,
+    label=r"$g(x)=\sigma(x)$",
+)
+ax.plot(
+    x,
+    y_x,
+    linewidth=2.5,
+    label=r"$y=\sigma(\sigma(x))$",
+)
+ax.set_xlabel(r"$x$", labelpad=10)
+ax.set_ylabel(r"Valor de la función", labelpad=10)
 ax.legend(loc="best")
-plt.tight_layout()
+plt.show()
 ```
 
 El gráfico anterior es interesante porque muestra que, incluso en un caso elemental, la composición modifica significativamente la geometría de la función. La salida ya no depende directamente de $x$, sino de la forma en que $x$ es procesada por nodos intermedios. En consecuencia, si queremos calcular la sensibilidad de $y$ respecto de $x$, debemos entender cómo se propagan las dependencias a lo largo del DAG.
@@ -535,23 +649,31 @@ $$
 Podemos visualizar esta derivada para ver cómo la sensibilidad de la salida se modula a lo largo de la red:
 
 ```{python}
+#| label: o-20
 # Derivada analítica de la composición.
 u = sigma(x)
 dy_dx = sigma(u) * (1 - sigma(u)) * sigma(x) * (1 - sigma(x))
 ```
 
+Identifiquemos las entradas para las cuales se atenúa la derivada en la @fig-sensibilidad-logistica:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-05
+#| label: fig-sensibilidad-logistica
 #| fig-cap: "Sensibilidad de la salida compuesta $y=\\sigma(\\sigma(x))$ respecto de la entrada, obtenida al propagar las derivadas locales mediante la regla de la cadena."
 # Visualización de la derivada.
 fig, ax = plt.subplots(figsize=(9, 5))
-ax.plot(x, dy_dx, linewidth=2.5, color="dodgerblue")
-ax.set_xlabel(r"$x$", fontsize=12, labelpad=10)
-ax.set_ylabel(r"$dy/dx$", fontsize=12, labelpad=10)
-plt.tight_layout()
+ax.plot(
+    x,
+    dy_dx,
+    linewidth=2.5,
+    color="dodgerblue",
+)
+ax.set_xlabel(r"$x$", labelpad=10)
+ax.set_ylabel(r"$dy/dx$", labelpad=10)
+plt.show()
 ```
 
-Podemos observar que, en una red computacional, el valor de la derivada global entre entrada y salida no se obtiene *"de golpe"*, sino como combinación de derivadas locales asociadas a cada nodo. Esta observación parece menor en un ejemplo de tres nodos, pero es precisamente la idea que hace posible entrenar redes neuronales profundas al día de hoy.
+Podemos observar que, en una red computacional, el valor de la derivada global entre entrada y salida no se obtiene *“de golpe”*, sino como combinación de derivadas locales asociadas a cada nodo. Esta observación parece menor en un ejemplo de tres nodos, pero es precisamente la idea que hace posible entrenar redes neuronales profundas al día de hoy.
 
 ### El amplio marco de referencia para el cómputo de gradientes
 
@@ -584,11 +706,12 @@ $$
 $$
 :::
 
-Este ejemplo ya nos adelanta una idea crucial: en una red computacional general, el cómputo de gradientes involucra la combinación de derivadas locales a lo largo de todos los caminos que conectan dos nodos. Si hiciéramos esto de forma ingenua, el costo computacional podría crecer muy rápidamente.
+Este ejemplo ya nos adelanta una idea crucial: En una red computacional general, el cómputo de gradientes involucra la combinación de derivadas locales a lo largo de todos los caminos que conectan dos nodos. Si hiciéramos esto de forma ingenua, el costo computacional podría crecer muy rápidamente.
 
 Construyamos este DAG para visualizar la bifurcación:
 
 ```{python}
+#| label: o-22
 # Construimos un grafo con bifurcación.
 G2 = nx.DiGraph()
 
@@ -597,46 +720,57 @@ G2.add_node("u1", label=r"$u_{1}=x^2$")
 G2.add_node("u2", label=r"$u_{2}=3x$")
 G2.add_node("y", label=r"$y=u_{1}+u_{2}$")
 
-G2.add_edges_from([
-    ("x", "u1"),
-    ("x", "u2"),
-    ("u1", "y"),
-    ("u2", "y")
-])
+G2.add_edges_from([("x", "u1"), ("x", "u2"), ("u1", "y"), ("u2", "y")])
 
-pos2 = {
-    "x": (0, 0),
-    "u1": (2.3, 0.9),
-    "u2": (2.3, -0.9),
-    "y": (4.8, 0)
-}
+pos2 = {"x": (0, 0), "u1": (2.3, 0.9), "u2": (2.3, -0.9), "y": (4.8, 0)}
 
 # Construimos las etiquetas.
 labels2 = nx.get_node_attributes(G2, "label")
 ```
 
+Contemos los caminos que parten de la misma entrada en la @fig-dag-caminos:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-06
+#| label: fig-dag-caminos
 #| fig-cap: "Ejemplo de un DAG con dos caminos de dependencia entre entrada y salida."
 # Visualizamos nuestro grafo.
 fig, ax = plt.subplots(figsize=(9, 4))
 
 nx.draw_networkx_nodes(
-    G2, pos2, node_size=2600, node_color="skyblue",
-    edgecolors="black", linewidths=1.5, ax=ax
+    G2,
+    pos2,
+    node_size=4950,
+    node_color="skyblue",
+    edgecolors="black",
+    linewidths=1.5,
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
-    G2, pos2, arrows=True, arrowstyle="-|>", arrowsize=20,
-    width=1.8, edge_color="black", ax=ax
+    G2,
+    pos2,
+    arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
+    arrowstyle="-|>",
+    arrowsize=20,
+    width=1.8,
+    edge_color="black",
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
-    G2, pos2, labels2, font_size=14, ax=ax
+    G2,
+    pos2,
+    labels2,
+    font_size=11,
+    ax=ax,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 ### Cómputo de derivadas nodo a nodo por medio de fuerza bruta
@@ -690,9 +824,10 @@ $$
 Luego, en Python:
 
 ```{python}
+#| label: o-24
 # Evaluación numérica del ejemplo de fuerza bruta.
 x0 = 2.0
-u1 = x0 ** 2
+u1 = x0**2
 u2 = 3 * x0
 y0 = u1 + u2
 
@@ -728,6 +863,7 @@ Para ver esta idea de forma clara, trabajaremos con un ejemplo dedicado.
 La red tiene la siguiente estructura:
 
 ```{python}
+#| label: o-25
 # Construimos el grafo computacional para nuestro ejemplo.
 G3 = nx.DiGraph()
 
@@ -738,16 +874,18 @@ G3.add_node("v2", label=r"$v_{2}=v_{1}+x_{1}$")
 G3.add_node("v3", label=r"$v_{3}=v_{1}x_{2}$")
 G3.add_node("L", label=r"$L=v_{2}+v_{3}$")
 
-G3.add_edges_from([
-    ("x1", "v1"),
-    ("x2", "v1"),
-    ("v1", "v2"),
-    ("x1", "v2"),
-    ("v1", "v3"),
-    ("x2", "v3"),
-    ("v2", "L"),
-    ("v3", "L")
-])
+G3.add_edges_from(
+    [
+        ("x1", "v1"),
+        ("x2", "v1"),
+        ("v1", "v2"),
+        ("x1", "v2"),
+        ("v1", "v3"),
+        ("x2", "v3"),
+        ("v2", "L"),
+        ("v3", "L"),
+    ]
+)
 
 pos3 = {
     "x1": (0, 1),
@@ -755,42 +893,63 @@ pos3 = {
     "v1": (2.3, 0),
     "v2": (4.5, 1),
     "v3": (4.5, -1),
-    "L": (6.8, 0)
+    "L": (6.8, 0),
 }
 
 # Etiquetamos sus elementos.
 labels3 = nx.get_node_attributes(G3, "label")
 ```
 
+Busquemos el resultado que reutilizan las dos ramas de la @fig-dag-reutilizacion:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-07
+#| label: fig-dag-reutilizacion
 #| fig-cap: "Grafo acíclico dirigido con subcálculos reutilizados, que evita representar como ramas independientes operaciones comunes."
 # Dibujamos nuestra red.
 fig, ax = plt.subplots(figsize=(9, 5))
 
 nx.draw_networkx_nodes(
-    G3, pos3, node_size=2800, node_color="skyblue",
-    edgecolors="black", linewidths=1.5, ax=ax
+    G3,
+    pos3,
+    node_size=4950,
+    node_color="skyblue",
+    edgecolors="black",
+    linewidths=1.5,
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
-    G3, pos3, arrows=True, arrowstyle="-|>", arrowsize=20,
-    width=1.8, edge_color="black", ax=ax
+    G3,
+    pos3,
+    arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
+    arrowstyle="-|>",
+    arrowsize=20,
+    width=1.8,
+    edge_color="black",
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
-    G3, pos3, labels3, font_size=13, ax=ax
+    G3,
+    pos3,
+    labels3,
+    font_size=11,
+    ax=ax,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 Evaluemos ahora la red en el punto $(x_{1},x_{2})=(2,3)$:
 
 ::: {.eq-scroll}
 $$
-v_{1}=2\cdot 3=6,\qquad v_{2}=6+2=8,\qquad v_{3}=6\cdot 3=18,\qquad L=8+18=26
+v_{1}=2\cdot 3=6,\quad ;\quad  v_{2}=6+2=8,\quad ;\quad  v_{3}=6\cdot 3=18,\quad ;\quad  L=8+18=26
 \tag{2.18}
 $$
 :::
@@ -798,6 +957,7 @@ $$
 Luego, en Python:
 
 ```{python}
+#| label: o-27
 # Evaluación numérica.
 x1 = 2.0
 x2 = 3.0
@@ -837,7 +997,7 @@ Finalmente, como $v_{1}=x_{1}x_{2}$, tenemos
 
 ::: {.eq-scroll}
 $$
-\frac{\partial v_{1}}{\partial x_{1}} =x_{2},\qquad \frac{\partial v_{1}}{\partial x_{2}} =x_{1}
+\frac{\partial v_{1}}{\partial x_{1}} =x_{2},\quad ;\quad  \frac{\partial v_{1}}{\partial x_{2}} =x_{1}
 \tag{2.21}
 $$
 :::
@@ -846,7 +1006,7 @@ Además,
 
 ::: {.eq-scroll}
 $$
-\frac{\partial v_{2}}{\partial x_{1}} =1,\qquad \frac{\partial v_{3}}{\partial x_{2}} =v_{1}
+\frac{\partial v_{2}}{\partial x_{1}} =1,\quad ;\quad  \frac{\partial v_{3}}{\partial x_{2}} =v_{1}
 \tag{2.22}
 $$
 :::
@@ -855,7 +1015,7 @@ Por lo tanto,
 
 ::: {.eq-scroll}
 $$
-\begin{array}{lll}\dfrac{\partial L}{\partial x_{1}}&=&\dfrac{\partial L}{\partial v_{2}} \dfrac{\partial v_{2}}{\partial x_{1}} +\dfrac{\partial L}{\partial v_{1}} \dfrac{\partial v_{1}}{\partial x_{1}}\\ &=&1\cdot 1+4\cdot 3\\ &=&13\end{array} \  \  \wedge \  \  \begin{array}{lll}\dfrac{\partial L}{\partial x_{2}}&=&\dfrac{\partial L}{\partial v_{3}} \dfrac{\partial 3}{\partial x_{2}} +\dfrac{\partial L}{\partial v_{1}} \dfrac{\partial v_{1}}{\partial x_{2}}\\ &=&1\cdot 6+4\cdot 2\\ &=&14\end{array}
+\begin{array}{lll}\dfrac{\partial L}{\partial x_{1}}&=&\dfrac{\partial L}{\partial v_{2}} \dfrac{\partial v_{2}}{\partial x_{1}} +\dfrac{\partial L}{\partial v_{1}} \dfrac{\partial v_{1}}{\partial x_{1}}\\ &=&1\cdot 1+4\cdot 3\\ &=&13\end{array} \  \  \wedge \  \  \begin{array}{lll}\dfrac{\partial L}{\partial x_{2}}&=&\dfrac{\partial L}{\partial v_{3}} \dfrac{\partial v_{3}}{\partial x_{2}} +\dfrac{\partial L}{\partial v_{1}} \dfrac{\partial v_{1}}{\partial x_{2}}\\ &=&1\cdot 6+4\cdot 2\\ &=&14\end{array}
 \tag{2.23}
 $$
 :::
@@ -863,6 +1023,7 @@ $$
 Implementemos esta propagación hacia atrás de forma explícita:
 
 ```{python}
+#| label: o-28
 # Propagación hacia atrás explícita.
 dL_dL = 1.0
 
@@ -883,7 +1044,7 @@ print(f"dL/dx2 = {dL_dx2}")
 
 Este ejercicio deja ver con claridad la ganancia conceptual de la programación dinámica: Las derivadas intermedias se almacenan y luego se reutilizan. En redes profundas, esta idea es exactamente la base de la **diferenciación automática por acumulación regresiva**. ◼︎
 
-### Conversión de derivadas nodo a nodo en derivadas "pérdida a parámetro"
+### Conversión de derivadas nodo a nodo en derivadas “pérdida a parámetro”
 
 Hasta ahora hemos trabajado principalmente con derivadas entre nodos intermedios. Sin embargo, en optimización lo que realmente interesa suele ser algo del tipo: *¿Cómo cambia la pérdida si modificamos un parámetro del modelo?*
 
@@ -903,6 +1064,7 @@ $$
 donde definimos $\hat{y}=\sigma (z)$ y $L=\frac{1}{2}(\hat{y}-y)^{2}$. Aquí, $x$ es la entrada, $y$ es la respuesta observada, y $w,b$ son parámetros ajustables. La red computacional correspondiente es:
 
 ```{python}
+#| label: o-29
 # Grafo para la pérdida respecto de parámetros.
 G4 = nx.DiGraph()
 
@@ -912,16 +1074,11 @@ G4.add_node("b", label=r"$b$")
 G4.add_node("z", label=r"$z=wx+b$")
 G4.add_node("y_hat", label=r"$\hat{y}=\sigma(z)$")
 G4.add_node("y", label=r"$y$")
-G4.add_node("L", label=r"$L=\frac{1}{2}(\hat{y}-y)^2$")
+G4.add_node("L", label=r"$L=\frac{1}{2}(\hat{y}-y)^{2}$")
 
-G4.add_edges_from([
-    ("x", "z"),
-    ("w", "z"),
-    ("b", "z"),
-    ("z", "y_hat"),
-    ("y_hat", "L"),
-    ("y", "L")
-])
+G4.add_edges_from(
+    [("x", "z"), ("w", "z"), ("b", "z"), ("z", "y_hat"), ("y_hat", "L"), ("y", "L")]
+)
 
 pos4 = {
     "x": (0, 1),
@@ -930,49 +1087,71 @@ pos4 = {
     "z": (2.5, 0),
     "y_hat": (5.0, 0),
     "y": (5.0, -1.3),
-    "L": (7.6, 0)
+    "L": (7.6, 0),
 }
 
 # Etiquetamos nuestra red.
 labels4 = nx.get_node_attributes(G4, "label")
 ```
 
+Sigamos las dependencias de la pérdida respecto de cada parámetro en la @fig-dag-parametros:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-08
+#| label: fig-dag-parametros
 #| fig-cap: "Red computacional que calcula las derivadas de la función de pérdida respecto de los parámetros."
 # Dibujamos nuestra red.
 fig, ax = plt.subplots(figsize=(9, 5))
 
 nx.draw_networkx_nodes(
-    G4, pos4, node_size=3000, node_color="skyblue",
-    edgecolors="black", linewidths=1.5, ax=ax
+    G4,
+    pos4,
+    node_size=4950,
+    node_color="skyblue",
+    edgecolors="black",
+    linewidths=1.5,
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
-    G4, pos4, arrows=True, arrowstyle="-|>", arrowsize=20,
-    width=1.8, edge_color="black", ax=ax
+    G4,
+    pos4,
+    arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
+    arrowstyle="-|>",
+    arrowsize=20,
+    width=1.8,
+    edge_color="black",
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
-    G4, pos4, labels4, font_size=13, ax=ax
+    G4,
+    pos4,
+    labels4,
+    font_size=11,
+    ax=ax,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 Tomemos valores concretos: $x=2$, $y=1$, $w=0.5$ y $b=-0.4$. Entonces $z=0.5 \cdot 2- 0.4=0.6$, $\hat{y}=\sigma (0.6)\approx 0.6457$ y $L=\frac{1}{2}(0.6457-1)^{2}$. Implementando esto en Python, tenemos:
 
 ```{python}
+#| label: o-31
 # Valores del ejemplo.
 x = 2.0
 y = 1.0
 w = 0.5
 b = -0.4
 
-z = w*x + b
+z = w * x + b
 y_hat = sigma(z)
-L = 0.5*(y_hat - y)**2
+L = 0.5 * (y_hat - y) ** 2
 
 # Mostramos estos valores en pantalla.
 print(f"z     = {z:.4f}")
@@ -1001,6 +1180,7 @@ $$
 Implementamos este cálculo en Python como sigue:
 
 ```{python}
+#| label: o-32
 # Gradientes respecto de parámetros.
 dL_dyhat = y_hat - y
 dyhat_dz = y_hat * (1 - y_hat)
@@ -1026,7 +1206,7 @@ En el contexto del aprendizaje automático, la retropropagación no es otra cosa
 
 ### Redes computacionales con variables vectoriales
 
-Hasta ahora hemos trabajado con variables escalares en la construcción de nuestras redes computacionales de ejemplo. Sin embargo, en la práctica, tales redes casi siempre manipulan vectores, matrices o tensores. Esto no cambia la idea central del análisis, pero sí modifica el tipo de derivadas que debemos considerar Supongamos, por ejemplo, que tenemos un vector de entrada $\mathbf{x}\in \mathbb{R}^{n}$, un vector de pesos $\mathbf{w}\in \mathbb{R}^{n}$ y un parámetro de sesgo escalar $b\in \mathbb{R}$. Podemos definir un nodo afín, digamos
+Hasta ahora hemos trabajado con variables escalares en la construcción de nuestras redes computacionales de ejemplo. Sin embargo, en la práctica, tales redes casi siempre manipulan vectores, matrices o tensores. Esto no cambia la idea central del análisis, pero sí modifica el tipo de derivadas que debemos considerar. Supongamos, por ejemplo, que tenemos un vector de entrada $\mathbf{x}\in \mathbb{R}^{n}$, un vector de pesos $\mathbf{w}\in \mathbb{R}^{n}$ y un parámetro de sesgo escalar $b\in \mathbb{R}$. Podemos definir un nodo afín, digamos
 
 ::: {.eq-scroll}
 $$
@@ -1040,6 +1220,7 @@ Y luego una salida escalar, digamos $\hat{y}= \sigma(z)$, asociando una función
 **Ejemplo 2.3 – Un DAG con entrada vectorial:** Consideremos el caso $n=2$, de modo que $\mathbf{x} =\left( x_{1},x_{2} \right)^{\top}$ y $\mathbf{w} =\left( w_{1},w_{2} \right)^{\top}$. De esta manera, el nodo afín puede escribirse como $z=w_{1}x_{1}+w_{2}x_{2}+b$. La estructura de la red computacional que emula la propagación de los cálculos es conceptualmente similar al caso escalar, salvo que ahora el nodo $z$ depende de varias componentes vectoriales:
 
 ```{python}
+#| label: o-33
 # Grafo para el caso vectorial.
 G5 = nx.DiGraph()
 
@@ -1049,22 +1230,24 @@ G5.add_node("x2", label=r"$x_{2}$")
 G5.add_node("w1", label=r"$w_{1}$")
 G5.add_node("w2", label=r"$w_{2}$")
 G5.add_node("b", label=r"$b$")
-G5.add_node("z", label=r"$z=w_{1}x_{1}+w_{2}x_{2}+b$")
+G5.add_node("z", label=r"$z=\mathbf{w}^{\top}\mathbf{x}+b$")
 G5.add_node("y_hat", label=r"$\hat{y}=\sigma(z)$")
 G5.add_node("y", label=r"$y$")
-G5.add_node("L", label=r"$L=\frac{1}{2}(\hat{y}-y)^2$")
+G5.add_node("L", label=r"$L=\frac{1}{2}(\hat{y}-y)^{2}$")
 
 # Construcción de los arcos.
-G5.add_edges_from([
-    ("x1", "z"),
-    ("x2", "z"),
-    ("w1", "z"),
-    ("w2", "z"),
-    ("b", "z"),
-    ("z", "y_hat"),
-    ("y_hat", "L"),
-    ("y", "L")
-])
+G5.add_edges_from(
+    [
+        ("x1", "z"),
+        ("x2", "z"),
+        ("w1", "z"),
+        ("w2", "z"),
+        ("b", "z"),
+        ("z", "y_hat"),
+        ("y_hat", "L"),
+        ("y", "L"),
+    ]
+)
 
 # Posiciones y etiquetado.
 pos5 = {
@@ -1076,34 +1259,55 @@ pos5 = {
     "z": (3.5, -0.7),
     "y_hat": (6.0, -0.7),
     "y": (6.0, -2.2),
-    "L": (8.5, -0.7)
+    "L": (8.5, -0.7),
 }
 
 labels5 = nx.get_node_attributes(G5, "label")
 ```
 
+Reconozcamos los productos que se reúnen en la suma de la @fig-dag-vectorial:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-09
+#| label: fig-dag-vectorial
 #| fig-cap: "Un ejemplo de red computacional con variables vectoriales."
 # Visualización de nuestra red.
-fig, ax = plt.subplots(figsize=(9, 6))
+fig, ax = plt.subplots(figsize=(9, 8))
 
 nx.draw_networkx_nodes(
-    G5, pos5, node_size=3200, node_color="skyblue",
-    edgecolors="black", linewidths=1.5, ax=ax
+    G5,
+    pos5,
+    node_size=4950,
+    node_color="skyblue",
+    edgecolors="black",
+    linewidths=1.5,
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
-    G5, pos5, arrows=True, arrowstyle="-|>", arrowsize=20,
-    width=1.8, edge_color="black", ax=ax
+    G5,
+    pos5,
+    arrows=True,
+    node_size=4950,
+    min_target_margin=37,
+    min_source_margin=36,
+    arrowstyle="-|>",
+    arrowsize=20,
+    width=1.8,
+    edge_color="black",
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
-    G5, pos5, labels5, font_size=12, ax=ax
+    G5,
+    pos5,
+    labels5,
+    font_size=11,
+    ax=ax,
 )
 
+ax.margins(x=0.14, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 Tomemos ahora valores numéricos concretos:
@@ -1127,6 +1331,7 @@ $$
 Implementamos en Python:
 
 ```{python}
+#| label: o-35
 # Datos de nuestro ejercicio vectorial.
 x_vec = np.array([1.0, -2.0])
 w_vec = np.array([0.7, -1.1])
@@ -1135,7 +1340,7 @@ y = 1.0
 
 z = w_vec @ x_vec + b
 y_hat = sigma(z)
-L = 0.5*(y_hat - y)**2
+L = 0.5 * (y_hat - y) ** 2
 
 print(f"z     = {z:.4f}")
 print(f"y_hat = {y_hat:.4f}")
@@ -1172,6 +1377,7 @@ $$
 Calculemos estos gradientes:
 
 ```{python}
+#| label: o-36
 # Gradientes de nuestro ejercicio vectorial.
 dL_dz = (y_hat - y) * y_hat * (1 - y_hat)
 
@@ -1190,7 +1396,7 @@ print("\nGradiente respecto de x:")
 print(grad_x)
 ```
 
-Este ejercicio resume una idea muy poderosa: Cuando un DAG involucra variables vectoriales, las reglas de propagación no cambian en esencia. Lo que cambia es el tipo de objeto que transporta la sensibilidad: ya no necesariamente un escalar, sino vectores, matrices o tensores. Sin embargo, la lógica estructural sigue siendo exactamente la misma:
+Este ejercicio resume una idea muy poderosa: Cuando un DAG involucra variables vectoriales, las reglas de propagación no cambian en esencia. Lo que cambia es el tipo de objeto que transporta la sensibilidad: Ya no necesariamente un escalar, sino vectores, matrices o tensores. Sin embargo, la lógica estructural sigue siendo exactamente la misma:
 
 - Primero evaluar la red hacia adelante.
 - Luego calcular derivadas locales.
@@ -1233,7 +1439,7 @@ $$
 
 La función $\phi$ puede tomar distintas formas. Algunas muy comunes corresponden a la función rectificadora lineal (ReLU), logística y tangente hiperbólica, cuyas aplicaciones dependen del tipo de variable de salida que es inherente al problema que deseamos resolver. Otras funciones de activaciones importantes corresponden a variantes regularizadas de la función ReLU, que evitan discontinuidades.
 
-La función logística, también llamada **sigmoide** (por la forma de "S" de su gráfica), se define como
+La función logística, también llamada **sigmoide** (por la forma de “S” de su gráfica), se define como
 
 ::: {.eq-scroll}
 $$
@@ -1302,7 +1508,7 @@ $$
 $$
 :::
 
-donde $\alpha>0$ es un hiperparámetro, pero no nulo. Su derivada es
+donde $\alpha>0$ es la pendiente que elegimos para los valores negativos. Su derivada es
 
 ::: {.eq-scroll}
 $$
@@ -1311,7 +1517,7 @@ $$
 \left\{
 \begin{array}{ll}
 1, & \text{si } x>0,\\
-\alpha, & \text{si } x<0.
+\alpha, & \text{si } x<0
 \end{array}
 \right.
 \tag{2.42}
@@ -1321,40 +1527,167 @@ $$
 Visualicemos estas funciones y sus derivadas apoyándonos de <strong><font color='darkmagenta'>Matplotlib</font></strong>:
 
 ```{python}
+#| label: o-37
 # Definimos funciones de activación típicas en aprendizaje profundo.
 def sigmoid(x):
+    """
+    Evalúa la sigmoide.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
     return 1 / (1 + np.exp(-x))
 
+
 def dsigmoid(x):
+    """
+    Evalúa la derivada de la sigmoide.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
     s = sigmoid(x)
     return s * (1 - s)
 
+
 def tanh_act(x):
+    """
+    Evalúa la tangente hiperbólica.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
     return np.tanh(x)
 
+
 def dtanh_act(x):
-    return 1 - np.tanh(x)**2
+    """
+    Evalúa la derivada de la tangente hiperbólica.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
+    return 1 - np.tanh(x) ** 2
+
 
 def relu(x):
+    """
+    Evalúa la rectificadora lineal.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
     return np.maximum(0, x)
 
+
 def drelu(x):
-    return (x > 0).astype(float)
+    """
+    Evalúa la pendiente de la rectificadora, con valor cero en el origen.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
+    return np.where(
+        x > 0,
+        1.0,
+        0.0,
+    )
+
 
 def leaky_relu(x, alpha=0.1):
-    return np.where(x > 0, x, alpha * x)
+    """
+    Evalúa la rectificadora con pendiente parametrizada en el semieje negativo.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+    alpha : Pendiente que aplicamos en el semieje negativo.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
+    return np.where(
+        x > 0,
+        x,
+        alpha * x,
+    )
+
 
 def dleaky_relu(x, alpha=0.1):
-    return np.where(x > 0, 1.0, alpha)
+    """
+    Evalúa la pendiente de la rectificadora con fuga, usando alpha en el origen.
+
+    Parámetros:
+    -----------
+    x : Arreglo de valores reales en los que evaluamos la función.
+    alpha : Pendiente que aplicamos en el semieje negativo.
+
+    Retorna:
+    --------
+    Arreglo de la misma geometría que la entrada con el resultado correspondiente a
+    cada componente.
+    """
+    return np.where(
+        x > 0,
+        1.0,
+        alpha,
+    )
 ```
 
+Preparemos una grilla común para comparar las activaciones y sus derivadas:
+
 ```{python}
+#| label: o-38
 # Dominio de visualización.
-x_grid = np.linspace(-6, 6, 500)
+x_grid = np.linspace(
+    -6,
+    6,
+    500,
+)
 ```
 
+Comparemos la respuesta de las cuatro funciones en la @fig-activaciones:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-10
+#| label: fig-activaciones
 #| fig-cap: "Comparación de funciones de activación y de sus respuestas no lineales sobre un dominio común."
 # Visualizamos los gráficos de estas funciones.
 fig, ax = plt.subplots(figsize=(9, 5))
@@ -1370,7 +1703,7 @@ ax.plot(
     x_grid,
     tanh_act(x_grid),
     linewidth=2,
-    label="Funcion tangente hiperbólica",
+    label="Función tangente hiperbólica",
 )
 
 ax.plot(
@@ -1384,20 +1717,23 @@ ax.plot(
     x_grid,
     leaky_relu(x_grid),
     linewidth=2,
+    linestyle="--",
     label="Función Leaky ReLU",
 )
 
-ax.set_xlabel(r"$x$", fontsize=12, labelpad=10)
-ax.set_ylabel(r"$\phi(x)$", fontsize=12, labelpad=10)
+ax.set_xlabel(r"$x$", labelpad=10)
+ax.set_ylabel(r"$\phi(x)$", labelpad=10)
 ax.legend(loc="best", frameon=True)
-ax.set_ylim(-1.05, 1.05)
+ax.set_ylim(-1.2, 6.2)
 
-plt.tight_layout()
+plt.show()
 ```
 
+Conservemos el dominio y comparemos ahora las pendientes en la @fig-pendientes-activacion:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-11
-#| fig-cap: "Comparación de las derivadas locales de funciones de activación habituales; su magnitud determina cuánto gradiente puede propagarse hacia capas anteriores."
+#| label: fig-pendientes-activacion
+#| fig-cap: "Comparación de las derivadas locales de funciones de activación habituales. Su magnitud determina cuánto gradiente puede propagarse hacia capas anteriores."
 # Y visualizamos los gráficos de sus derivadas.
 fig, ax = plt.subplots(figsize=(9, 5))
 
@@ -1426,32 +1762,33 @@ ax.plot(
     x_grid,
     dleaky_relu(x_grid),
     linewidth=2,
+    linestyle="--",
     label="Derivada de la función Leaky ReLU",
 )
 
-ax.set_xlabel(r"$x$", fontsize=12, labelpad=10)
-ax.set_ylabel(r"$\phi'(x)$", fontsize=12, labelpad=10)
+ax.set_xlabel(r"$x$", labelpad=10)
+ax.set_ylabel(r"$\phi'(x)$", labelpad=10)
 ax.legend(loc="best", frameon=True)
 
-plt.tight_layout()
+plt.show()
 ```
 
-La forma de estas derivadas es fundamental para la retropropagación. Durante el paso hacia atrás, cada activación actúa como una compuerta que amplifica, atenúa o bloquea el gradiente que fluye desde la pérdida hacia las capas anteriores. En particular, ReLU bloquea completamente el gradiente cuando su entrada es negativa, ya que en ese caso su derivada es cero.
+Para las entradas positivas, las curvas de las dos rectificadoras coinciden, tanto en valor como en pendiente. La diferencia aparece en el semieje negativo. La forma de estas derivadas es fundamental para la retropropagación. Durante el paso hacia atrás, cada activación actúa como una compuerta que amplifica, atenúa o bloquea el gradiente que fluye desde la pérdida hacia las capas anteriores. En particular, ReLU bloquea completamente el gradiente cuando su entrada es negativa, ya que en ese caso su derivada es cero.
 
 ### Retropropagación vectorial
 
 Llamaremos retropropagación vectorial a la forma matricial del algoritmo de retropropagación. El nombre busca enfatizar que, en redes neuronales reales, no propagamos derivadas escalares aisladas, sino vectores, matrices y tensores de sensibilidades.
 
-Consideremos una red con una capa oculta y una salida escalar. Sea $\mathbf{x}\in\mathbb{R}^{n}$ la entrada, $\mathbf{W}{1}\in\mathbb{R}^{m\times n}$ la matriz de pesos de la primera capa, $\mathbf{b}{1}\in\mathbb{R}^{m}$ el sesgo de la primera capa, $\mathbf{w}{2}\in\mathbb{R}^{m}$ el vector de pesos de la capa de salida y $b{2}\in\mathbb{R}$ su sesgo.
+Consideremos una red con una capa oculta y una salida escalar. Sea $\mathbf{x}\in\mathbb{R}^{n}$ la entrada, $\mathbf{W}_{1}\in\mathbb{R}^{m\times n}$ la matriz de pesos de la primera capa, $\mathbf{b}_{1}\in\mathbb{R}^{m}$ el sesgo de la primera capa, $\mathbf{w}_{2}\in\mathbb{R}^{m}$ el vector de pesos de la capa de salida y $b_{2}\in\mathbb{R}$ su sesgo.
 
 La propagación hacia adelante queda definida por las siguientes variables:
 
 - $\mathbf{z}_{1} =\mathbf{W}_{1} \mathbf{x} +\mathbf{b}_{1}$.
 - $\mathbf{h}_{1} =\mathrm{ReLU} \left( \mathbf{z}_{1} \right)$.
-- $\mathbf{z}_{2} =\mathbf{w}_{2}^{\top} \mathbf{h}_{1} +b_{2}$.
+- $z_{2} =\mathbf{w}_{2}^{\top} \mathbf{h}_{1} +b_{2}$.
 - $o=\sigma \left( z_{2} \right)$.
 
-Si trabajamos con una etiqueta binaria $y\in{0,1}$, una pérdida usual es la entropía cruzada binaria:
+Si trabajamos con una etiqueta binaria $y\in\{0,1\}$, una pérdida usual es la entropía cruzada binaria:
 
 ::: {.eq-scroll}
 $$
@@ -1462,6 +1799,7 @@ $$
 
 Cuando $y=1$, esta pérdida se reduce a $L= -\log(o)$.
 
+Para entender la simplificación que viene, recordemos que la derivada de la pérdida respecto de $o$ es $-y/o+(1-y)/(1-o)$. Multipliquémosla por la derivada de la sigmoide, $o(1-o)$. Para $0<o<1$ se cancelan ambos denominadores y queda $-y(1-o)+(1-y)o$.
 La retropropagación calcula las derivadas de $L$ con respecto a todos los parámetros de la red. Para ello, define primero la sensibilidad de la pérdida respecto del preactivador de salida. En el caso de sigmoide más entropía cruzada binaria, aparece una simplificación muy importante:
 
 ::: {.eq-scroll}
@@ -1537,7 +1875,7 @@ Sea pues $\mathbf{x}= (2, 1, 2)^{\top}$. Definimos la primera matriz de pesos y 
 
 ::: {.eq-scroll}
 $$
-\mathbf{W}_{1} =\left( \begin{matrix}1&0&0\\ 0&1&0\\ 0&1&-1\end{matrix} \right) \  \wedge \  \mathbf{b} =\left( \begin{matrix}0\\ 0\\ 0\end{matrix} \right)
+\mathbf{W}_{1} =\left( \begin{matrix}1&0&0\\ 0&1&0\\ 0&1&-1\end{matrix} \right) \  \wedge \  \mathbf{b}_{1} =\left( \begin{matrix}0\\ 0\\ 0\end{matrix} \right)
 \tag{2.51}
 $$
 :::
@@ -1551,7 +1889,7 @@ $$
 $$
 :::
 
-Aplicando la primera función de activación, que es una función ReLU, a esta saida, obtenemos
+Aplicando la primera función de activación, que es una función ReLU, a esta salida, obtenemos
 
 ::: {.eq-scroll}
 $$
@@ -1580,18 +1918,15 @@ $$
 
 La función de activación que se aplica sobre la segunda capa es de tipo logística, por lo que obtenemos como salida $o= \sigma(z_{2})\approx 0.2689$. De esta manera, si $y=1$, el valor de la función de pérdida será $L=-\log(o) \approx 1.3133$.
 
-A continuación, implementamos la propagacion hacia adelante como sigue:
+A continuación, implementamos la propagación hacia adelante como sigue:
 
 ```{python}
+#| label: o-41
 # Entrada vectorial de la red.
 x_vec = np.array([2.0, 1.0, 2.0])
 
 # Pesos y sesgos de la primera capa.
-W1 = np.array([
-    [1.0, 0.0,  0.0],
-    [0.0, 1.0,  0.0],
-    [0.0, 1.0, -1.0]
-])
+W1 = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, -1.0]])
 
 b1 = np.array([0.0, 0.0, 0.0])
 
@@ -1603,7 +1938,10 @@ b2 = 0.0
 y_true = 1.0
 ```
 
+Con los parámetros fijados, propaguemos la entrada hasta obtener la pérdida:
+
 ```{python}
+#| label: o-42
 # Paso hacia adelante.
 z1 = W1 @ x_vec + b1
 h1 = relu(z1)
@@ -1624,13 +1962,14 @@ print("L  =", L)
 Visualicemos ahora la red con sus valores numéricos. El gráfico resultante modela la red neuronal conforme una red computacional, pero no constituye la imagen propia del modelo original:
 
 ```{python}
+#| label: o-43
 # Inicializamos nuestro grafo dirigido.
 G_nn = nx.DiGraph()
 
 # Definimos los nodos de entrada (componente a componente).
-G_nn.add_node("x1", label=r"$x_1=2$")
-G_nn.add_node("x2", label=r"$x_2=1$")
-G_nn.add_node("x3", label=r"$x_3=2$")
+G_nn.add_node("x1", label=r"$x_{1}=2$")
+G_nn.add_node("x2", label=r"$x_{2}=1$")
+G_nn.add_node("x3", label=r"$x_{3}=2$")
 
 # Definimos las preactivaciones primera capa.
 G_nn.add_node("z11", label=r"$z_{1,1}=2$")
@@ -1643,50 +1982,98 @@ G_nn.add_node("h12", label=r"$h_{1,2}=1$")
 G_nn.add_node("h13", label=r"$h_{1,3}=0$")
 
 # Salida de la primera capa.
-G_nn.add_node("z2", label=r"$z_2=-1$")
+G_nn.add_node("z2", label=r"$z_{2}=-1$")
 G_nn.add_node("o", label=r"$o=0.27$")
 G_nn.add_node("L", label=r"$L=-\log(o)$")
 
 # Arcos primera capa: Sólo mostramos pesos no nulos.
-G_nn.add_edge("x1", "z11", weight="1")
-G_nn.add_edge("x2", "z12", weight="1")
-G_nn.add_edge("x2", "z13", weight="1")
-G_nn.add_edge("x3", "z13", weight="-1")
+G_nn.add_edge(
+    "x1",
+    "z11",
+    weight="1",
+)
+G_nn.add_edge(
+    "x2",
+    "z12",
+    weight="1",
+)
+G_nn.add_edge(
+    "x2",
+    "z13",
+    weight="1",
+)
+G_nn.add_edge(
+    "x3",
+    "z13",
+    weight="-1",
+)
 
 # Nuevamente aplicamos la función ReLU.
-G_nn.add_edge("z11", "h11", weight="ReLU")
-G_nn.add_edge("z12", "h12", weight="ReLU")
-G_nn.add_edge("z13", "h13", weight="ReLU")
+G_nn.add_edge(
+    "z11",
+    "h11",
+    weight="ReLU",
+)
+G_nn.add_edge(
+    "z12",
+    "h12",
+    weight="ReLU",
+)
+G_nn.add_edge(
+    "z13",
+    "h13",
+    weight="ReLU",
+)
 
 # Construimos la capa de salida.
-G_nn.add_edge("h11", "z2", weight="-1")
-G_nn.add_edge("h12", "z2", weight="1")
-G_nn.add_edge("h13", "z2", weight="-3")
+G_nn.add_edge(
+    "h11",
+    "z2",
+    weight="-1",
+)
+G_nn.add_edge(
+    "h12",
+    "z2",
+    weight="1",
+)
+G_nn.add_edge(
+    "h13",
+    "z2",
+    weight="-3",
+)
 
 # Aplicamos la activación logística y calculamos la pérdida.
-G_nn.add_edge("z2", "o", weight=r"$\sigma$")
-G_nn.add_edge("o", "L", weight=r"$-\log$")
+G_nn.add_edge(
+    "z2",
+    "o",
+    weight=r"$\sigma$",
+)
+G_nn.add_edge(
+    "o",
+    "L",
+    weight=r"$-\log$",
+)
 ```
 
+Ordenemos las operaciones por capas para distinguir qué pesos inciden sobre cada neurona:
+
 ```{python}
+#| label: o-44
 # Definomos algunas posiciones manuales para una visualización
 # de tipo red neuronal.
 pos_nn = {
     "x1": (0, 2),
     "x2": (0, 0),
     "x3": (0, -2),
-
     "z11": (2.6, 2),
     "z12": (2.6, 0),
     "z13": (2.6, -2),
-
     "h11": (5.2, 2),
     "h12": (5.2, 0),
     "h13": (5.2, -2),
-
     "z2": (7.8, 0),
     "o": (10.0, 0),
-    "L": (12.0, 0)
+    "L": (12.0, 0),
 }
 
 # Etiquetamos nodos y arcos de la red.
@@ -1694,8 +2081,10 @@ labels_nn = nx.get_node_attributes(G_nn, "label")
 edge_labels_nn = nx.get_edge_attributes(G_nn, "weight")
 ```
 
+Con las posiciones ya definidas, dibujemos las operaciones y sus pesos en la @fig-retropropagacion:
+
 ```{python}
-#| label: fig-optimizacion-de-grafos-12
+#| label: fig-retropropagacion
 #| fig-cap: "Grafo computacional del problema, con las dependencias necesarias para propagar valores hacia adelante y derivadas en sentido inverso."
 # Visualizamos nuestra red computacional.
 fig, ax = plt.subplots(figsize=(9, 5))
@@ -1703,41 +2092,44 @@ fig, ax = plt.subplots(figsize=(9, 5))
 nx.draw_networkx_nodes(
     G_nn,
     pos=pos_nn,
-    node_size=1800,
+    node_size=2200,
     node_color="white",
     edgecolors="black",
     linewidths=1.6,
-    ax=ax
+    ax=ax,
 )
 
 nx.draw_networkx_edges(
     G_nn,
     pos=pos_nn,
     arrows=True,
+    node_size=2200,
+    min_target_margin=25,
+    min_source_margin=24,
     arrowstyle="-|>",
     arrowsize=18,
     width=1.6,
     edge_color="black",
     connectionstyle="arc3,rad=0.02",
-    ax=ax
+    ax=ax,
 )
 
 nx.draw_networkx_labels(
     G_nn,
     pos=pos_nn,
     labels=labels_nn,
-    font_size=12,
+    font_size=10,
     font_weight="bold",
-    ax=ax
+    ax=ax,
 )
 
 nx.draw_networkx_edge_labels(
     G_nn,
     pos=pos_nn,
     edge_labels=edge_labels_nn,
-    font_size=11,
-    label_pos=0.45,
-    ax=ax
+    font_size=9,
+    label_pos=0.50,
+    ax=ax,
 )
 
 ax.text(
@@ -1745,8 +2137,7 @@ ax.text(
     3.0,
     "Entrada",
     ha="center",
-    fontsize=13,
-    fontweight="bold"
+    fontweight="bold",
 )
 
 ax.text(
@@ -1754,8 +2145,7 @@ ax.text(
     3.0,
     "Capa lineal",
     ha="center",
-    fontsize=13,
-    fontweight="bold"
+    fontweight="bold",
 )
 
 ax.text(
@@ -1763,8 +2153,7 @@ ax.text(
     3.0,
     "ReLU",
     ha="center",
-    fontsize=13,
-    fontweight="bold"
+    fontweight="bold",
 )
 
 ax.text(
@@ -1772,8 +2161,7 @@ ax.text(
     1.3,
     "Capa lineal",
     ha="center",
-    fontsize=13,
-    fontweight="bold"
+    fontweight="bold",
 )
 
 ax.text(
@@ -1781,12 +2169,12 @@ ax.text(
     1.3,
     "Sigmoide",
     ha="center",
-    fontsize=13,
-    fontweight="bold"
+    fontweight="bold",
 )
 
+ax.margins(x=0.06, y=0.24)
 ax.axis("off")
-plt.tight_layout()
+plt.show()
 ```
 
 Ahora calculemos la retropropagación. Como estamos usando sigmoide con pérdida $L=-\log(o)$ y $y=1$, tenemos
@@ -1801,6 +2189,7 @@ $$
 En efecto, al implementar esto en Python:
 
 ```{python}
+#| label: o-46
 # Sensibilidad de salida.
 delta2 = o - y_true
 
@@ -1829,6 +2218,7 @@ $$
 Implementamos en Python:
 
 ```{python}
+#| label: o-47
 # Gradientes para la capa de salida.
 grad_w2 = delta2 * h1
 grad_b2 = delta2
@@ -1850,6 +2240,7 @@ $$
 Implementamos este paso en Python:
 
 ```{python}
+#| label: o-48
 # Gradiente respecto de h1.
 dL_dh1 = delta2 * w2
 
@@ -1870,7 +2261,7 @@ Por lo tanto,
 
 ::: {.eq-scroll}
 $$
-\begin{array}{lll}\boldsymbol{\delta}_{1}&=&\frac{\partial L}{\partial \mathbf{z}_{1}}\\ &=&\frac{\partial L}{\partial \mathbf{h}_{1}} \odot \mathrm{ReLU}^{\prime} \left( \mathbf{z}_{1} \right)\\ &=&\left( \begin{matrix}0.7311\\ -0.7311\\ 2.1932\end{matrix} \right) \left( \begin{matrix}1\\ 1\\ 0\end{matrix} \right)\\ &=&\left( \begin{matrix}0.7311\\ -0.7311\\ 0\end{matrix} \right)\end{array}
+\begin{array}{lll}\boldsymbol{\delta}_{1}&=&\dfrac{\partial L}{\partial \mathbf{z}_{1}}\\ &=&\dfrac{\partial L}{\partial \mathbf{h}_{1}} \odot \mathrm{ReLU}^{\prime} \left( \mathbf{z}_{1} \right)\\ &=&\left( \begin{matrix}0.7311\\ -0.7311\\ 2.1932\end{matrix} \right) \left( \begin{matrix}1\\ 1\\ 0\end{matrix} \right)\\ &=&\left( \begin{matrix}0.7311\\ -0.7311\\ 0\end{matrix} \right)\end{array}
 \tag{2.61}
 $$
 :::
@@ -1878,6 +2269,7 @@ $$
 Replicamos este paso en Python como sigue:
 
 ```{python}
+#| label: o-49
 # Gradiente acumulado (sensibilidad) de la primera capa.
 delta1 = dL_dh1 * drelu(z1)
 
@@ -1886,7 +2278,7 @@ print("ReLU'(z1) =", drelu(z1))
 print("delta1    =", delta1)
 ```
 
-Este punto es relevante. Podemos observar que, aunque la tercera componente de $\partial L/\partial \mathbf{h}{1}$ era positiva y relativamente grande, la función ReLU *bloquea* su propagación, porque $z{1,3}<0$. Por eso, la tercera componente de $\boldsymbol{\delta}_{1}$ es igual a cero.
+Este punto es relevante. Podemos observar que, aunque la tercera componente de $\partial L/\partial \mathbf{h}_{1}$ era positiva y relativamente grande, la función ReLU *bloquea* su propagación, porque $z_{1,3}<0$. Por eso, la tercera componente de $\boldsymbol{\delta}_{1}$ es igual a cero.
 
 El gradiente respecto de la primera matriz de pesos es
 
@@ -1909,6 +2301,7 @@ $$
 Implementamos este paso en Python:
 
 ```{python}
+#| label: o-50
 # Gradientes para la primera capa.
 grad_W1 = np.outer(delta1, x_vec)
 grad_b1 = delta1
@@ -1924,6 +2317,7 @@ print(grad_b1)
 Finalmente, si quisiéramos propagar la sensibilidad hasta la entrada, obtenemos $\nabla_{\mathbf{x}} L=\mathbf{W}_{1}^{\top} \mathbf{\delta}_{1}$. De esta manera:
 
 ```{python}
+#| label: o-51
 # Gradiente respecto de la entrada.
 grad_x = W1.T @ delta1
 
@@ -1935,60 +2329,74 @@ print(grad_x)
 Ahora organizamos todos los resultados en tablas para hacerlos más legibles:
 
 ```{python}
+#| label: o-52
 import pandas as pd
 ```
 
+Reunamos las entradas y los resultados de la pasada hacia adelante:
+
 ```{python}
+#| label: o-53
 # Tabla para el paso hacia adelante.
-forward_df = pd.DataFrame({
-    "Objeto": ["x", "z1", "h1", "z2", "o", "L"],
-    "Valor": [
-        np.array2string(x_vec, precision=4),
-        np.array2string(z1, precision=4),
-        np.array2string(h1, precision=4),
-        f"{z2:.4f}",
-        f"{o:.4f}",
-        f"{L:.4f}"
-    ]
-})
+forward_df = pd.DataFrame(
+    {
+        "Objeto": ["x", "z1", "h1", "z2", "o", "L"],
+        "Valor": [
+            np.array2string(x_vec, precision=4),
+            np.array2string(z1, precision=4),
+            np.array2string(h1, precision=4),
+            f"{z2:.4f}",
+            f"{o:.4f}",
+            f"{L:.4f}",
+        ],
+    }
+)
 
 # Mostramos esta tabla en pantalla.
 forward_df
 ```
 
+Recorramos la red en sentido inverso para tabular las sensibilidades:
+
 ```{python}
+#| label: o-54
 # Tabla para el paso hacia atrás.
-backward_df = pd.DataFrame({
-    "Objeto": [
-        "delta2 = dL/dz2",
-        "grad_w2",
-        "grad_b2",
-        "dL/dh1",
-        "delta1 = dL/dz1",
-        "grad_b1",
-        "grad_x"
-    ],
-    "Valor": [
-        f"{delta2:.6f}",
-        np.array2string(grad_w2, precision=6),
-        f"{grad_b2:.6f}",
-        np.array2string(dL_dh1, precision=6),
-        np.array2string(delta1, precision=6),
-        np.array2string(grad_b1, precision=6),
-        np.array2string(grad_x, precision=6)
-    ]
-})
+backward_df = pd.DataFrame(
+    {
+        "Objeto": [
+            "delta2 = dL/dz2",
+            "grad_w2",
+            "grad_b2",
+            "dL/dh1",
+            "delta1 = dL/dz1",
+            "grad_b1",
+            "grad_x",
+        ],
+        "Valor": [
+            f"{delta2:.6f}",
+            np.array2string(grad_w2, precision=6),
+            f"{grad_b2:.6f}",
+            np.array2string(dL_dh1, precision=6),
+            np.array2string(delta1, precision=6),
+            np.array2string(grad_b1, precision=6),
+            np.array2string(grad_x, precision=6),
+        ],
+    }
+)
 
 # Mostramos esta tabla en pantalla.
 backward_df
 ```
 
+Despleguemos ahora el gradiente de la primera capa, con una fila por neurona:
+
 ```{python}
+#| label: o-55
 # Tabla del gradiente matricial principal.
 grad_W1_df = pd.DataFrame(
     grad_W1,
     index=[r"$z_{1,1}$", r"$z_{1,2}$", r"$z_{1,3}$"],
-    columns=[r"$x_1$", r"$x_2$", r"$x_3$"]
+    columns=[r"$x_{1}$", r"$x_{2}$", r"$x_{3}$"],
 )
 
 # Mostramos estos valores en pantalla.
@@ -1998,32 +2406,35 @@ grad_W1_df
 Podemos cerrar el ejemplo verificando numéricamente las dimensiones de cada objeto. Esto es una práctica muy útil cuando se implementa retropropagación vectorial desde cero:
 
 ```{python}
-shape_df = pd.DataFrame({
-    "Objeto": [
-        "x_vec",
-        "W1",
-        "b1",
-        "z1",
-        "h1",
-        "w2",
-        "z2",
-        "grad_w2",
-        "grad_W1",
-        "grad_b1"
-    ],
-    "Dimensión": [
-        str(x_vec.shape),
-        str(W1.shape),
-        str(b1.shape),
-        str(z1.shape),
-        str(h1.shape),
-        str(w2.shape),
-        "escalar",
-        str(grad_w2.shape),
-        str(grad_W1.shape),
-        str(grad_b1.shape)
-    ]
-})
+#| label: o-56
+shape_df = pd.DataFrame(
+    {
+        "Objeto": [
+            "x_vec",
+            "W1",
+            "b1",
+            "z1",
+            "h1",
+            "w2",
+            "z2",
+            "grad_w2",
+            "grad_W1",
+            "grad_b1",
+        ],
+        "Dimensión": [
+            str(x_vec.shape),
+            str(W1.shape),
+            str(b1.shape),
+            str(z1.shape),
+            str(h1.shape),
+            str(w2.shape),
+            "escalar",
+            str(grad_w2.shape),
+            str(grad_W1.shape),
+            str(grad_b1.shape),
+        ],
+    }
+)
 
 shape_df
 ```
@@ -2040,9 +2451,395 @@ El estudio de las redes computacionales no se agota en el caso de las redes neur
 
 En los modelos de tipo *feedforward*, que son los que hemos estudiado con más detalle en este apunte, la estructura subyacente es un DAG. Ello permite aplicar la regla de la cadena de manera ordenada y eficiente, lo que justifica el éxito del algoritmo de retropropagación. Sin embargo, existen redes computacionales donde aparecen ciclos, interacciones simétricas, estados estocásticos o dinámicas iterativas, y en tales casos la optimización ya no puede pensarse solamente como una propagación hacia adelante seguida de una propagación hacia atrás.
 
-Por ejemplo, las **redes de Hopfield** corresponden a redes recurrentes con conexiones simétricas, y pueden interpretarse como sistemas dinámicos que evolucionan hacia mínimos de una función de energía. Los **mapas auto-organizados de Kohonen**, por otro lado, introducen una lógica competitiva y cooperativa entre nodos, permitiendo construir representaciones topológicas de datos de alta dimensión. Finalmente, los **modelos probabilísticos gráficos**, como las redes Bayesianas o los campos aleatorios de Markov, describen relaciones de dependencia entre variables aleatorias, de modo que el problema ya no consiste solamente en propagar activaciones, sino también en inferir distribuciones, marginales o configuraciones más probables.
+Pensemos en una red con un solo retorno. Si seguimos las flechas para calcular la entrada de un nodo, tarde o temprano volveremos al nodo que queríamos evaluar. ¿Dónde aplicamos entonces la regla de la cadena? Una posibilidad consiste en escribir el balance que debe satisfacer la red una vez estabilizada y derivar ambos lados respecto del parámetro que queremos ajustar.
 
-Desde este punto de vista, una red computacional puede entenderse como una estructura matemática general para organizar cálculo, memoria e inferencia. Las redes neuronales modernas son una realización muy exitosa de esta idea, pero no la única. En todos los casos aparece una misma intuición de fondo, que es descomponer un problema complejo en transformaciones locales conectadas entre sí por media de una arquitectura de red. Por esta razón, estudiar redes computacionales equivale, en buena medida, a estudiar cómo fluye la información dentro de estructuras discretas, cómo se compone el cálculo a través de nodos intermedios, y cómo pueden ajustarse los parámetros de dichas transformaciones para resolver tareas de predicción, clasificación, representación o decisión.
+::: {#gradiente-flotacion}
+**Ejemplo 2.5 – El cobre que ya habíamos recuperado:** Imaginemos que durante una prueba de flotación logramos subir de 75% a 76% la recuperación de cobre en limpieza. La etapa recibe unas 11.78 t/h de cobre. Una cuenta bastante tentadora consiste en multiplicar esa alimentación por 0.01 y anunciar que acabamos de ganar unos 118 kg de cobre por hora.
+:::
+
+Hay un pequeño detalle. Hasta antes de la prueba, el cobre que se nos escapaba por el relave de limpieza... ¿Adónde iba a parar?
+
+Retomemos el [circuito del ejemplo (1.10)](/apuntes/grafos-e-informacion/teoria-de-grafos/#circuito-flotacion). Entraban 1000 t/h de sólidos secos con 1% de cobre. La etapa primaria (R) enviaba su concentrado a limpieza (L) y su relave a barrido (B). En la @fig-retornos-gradiente vemos que el relave de L volvía a la primaria. ¡Parte del cobre que nos estamos anotando como ganancia lo íbamos a recuperar de todas maneras!
+
+Sigamos primero la ruta del material que se devuelve desde limpieza:
+
+```{python}
+#| label: fig-retornos-gradiente
+#| fig-cap: "Circuito sintético de flotación. En azul seguimos la alimentación y la separación primaria. En ocre vuelven las dos corrientes internas. El concentrado y el relave salen del circuito."
+#| echo: false
+# Situamos los equipos y los dos productos en el plano del diagrama.
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.set_xlim(-0.3, 10.7)
+ax.set_ylim(0, 6)
+ax.axis("off")
+for x_i, y_i, label_i, color_i in [
+    (0.8, 3, "Alimentación\n1000 t/h", "#1e3a5f"),
+    (3.4, 3, "Primaria\nR", "#374151"),
+    (6.5, 4.35, "Limpieza\nL", "#374151"),
+    (6.5, 1.65, "Barrido\nB", "#374151"),
+    (9.5, 4.35, "Concentrado\nC", "#12615a"),
+    (9.5, 1.65, "Relave\nT", "#8b1e2d"),
+]:
+    ax.text(
+        x_i,
+        y_i,
+        label_i,
+        ha="center",
+        va="center",
+        color="white",
+        weight="bold",
+        bbox=dict(
+            boxstyle="round,pad=0.6",
+            fc=color_i,
+            ec="none",
+        ),
+    )
+
+# Trazamos las corrientes que avanzan hacia los productos.
+for start_i, end_i in [
+    ((1.85, 3), (2.6, 3)),
+    ((4.14, 3.2), (5.65, 4.22)),
+    ((4.14, 2.8), (5.65, 1.78)),
+    ((7.34, 4.35), (8.47, 4.35)),
+    ((7.34, 1.65), (8.78, 1.65)),
+]:
+    ax.annotate(
+        "",
+        xy=end_i,
+        xytext=start_i,
+        arrowprops=dict(
+            arrowstyle="-|>",
+            color="#1e3a5f",
+            lw=2,
+        ),
+    )
+
+# Distinguimos el relave de limpieza del concentrado de barrido.
+for sign_i, name_i in [(1, "Relave de limpieza"), (-1, "Concentrado de barrido")]:
+    level_i = 3 + sign_i * 2.48
+    ax.plot(
+        [6.5, 6.5, 3.4],
+        [3 + sign_i * 1.87, level_i, level_i],
+        color="#925100",
+        lw=2,
+    )
+    ax.annotate(
+        "",
+        xy=(3.4, 3 + sign_i * 0.53),
+        xytext=(3.4, level_i),
+        arrowprops=dict(
+            arrowstyle="-|>",
+            color="#925100",
+            lw=2,
+        ),
+    )
+    ax.text(
+        4.95,
+        level_i + sign_i * 0.26,
+        name_i,
+        color="#754000",
+        ha="center",
+        va="center",
+    )
+plt.show()
+```
+
+El circuito físico tiene ciclos. Si tratamos de ordenar sus equipos topológicamente, necesitaremos conocer la alimentación de R para evaluar L y la descarga de L para evaluar R. Afortunadamente, podemos cambiar la forma en que calculamos el balance.
+
+Para un componente, llamemos $F$ a su alimentación fresca en t/h, $r$ a la fracción que R envía a L, $b$ a la que B retorna a R y $a$ a la que L recupera en el concentrado final. Si $x$ es la alimentación total del componente a R, el retorno desde L es $xr(1-a)$ y desde B es $x(1-r)b$. En régimen estacionario podemos despejar $x$ y calcular las toneladas por hora $c$ que salen en concentrado:
+
+::: {.eq-scroll}
+$$
+q=r(1-a)+(1-r)b
+\quad ;\quad x=\frac{F}{1-q}
+\quad ;\quad c=xra
+\tag{2.64}
+$$
+:::
+
+Ahora sí tenemos un DAG. Conocido $a$, calculamos $q$, luego $x$ y finalmente $c$. Pero $a$ llega a $c$ por **dos caminos**. Fijemos $F$, $r$ y $b$ y recorramos el grafo de vuelta. Si usamos una barra para denotar la derivada de la salida $c$ con respecto a cada nodo, partimos con $\overline{c}=1$ y obtenemos
+
+::: {.eq-scroll}
+$$
+\overline{x}=ra
+\quad ;\quad \overline{q}=\overline{x}\frac{F}{(1-q)^{2}}
+\quad ;\quad \overline{a}=xr-r\overline{q}
+\tag{2.65}
+$$
+:::
+
+El primer sumando de $\overline{a}$ es justamente la cuenta que hicimos al comienzo. El segundo recoge el cobre que deja de retornar. Como $x=F/(1-q)$, podemos escribir el resultado de una forma bastante más sugerente:
+
+::: {.eq-scroll}
+$$
+\frac{\mathrm{d}c}{\mathrm{d}a}
+=xr\left(1-\frac{c}{F}\right)
+\tag{2.66}
+$$
+:::
+
+La razón $c/F$ es la recuperación global del componente. Cuanto más cerca esté de uno, menos cobre nuevo podremos rescatar por esta vía. Ojo con la hipótesis. Al aumentar $a$ hemos dejado fijas las particiones de las otras dos etapas. Si las variaciones de carga cambian también esas particiones, aparecerán más caminos en la derivada.
+
+Ahora bien... ¿Qué pasará con la ley? Trabajemos con dos componentes, cobre y resto de los sólidos, en ese orden. Sus alimentaciones frescas son 10 y 990 t/h. Las fracciones enviadas a limpieza son 0.82 y 0.12, y las recuperadas en barrido, 0.55 y 0.025. Llamemos $u$ a la recuperación de cobre en limpieza. Para representar la pérdida de selectividad al intentar recuperar más cobre, propongamos la siguiente curva sintética de partición en limpieza:
+
+::: {.eq-scroll}
+$$
+\mathbf{a}(u)=
+\begin{pmatrix}u\\0.20\left(u/0.75\right)^{5}\end{pmatrix}
+\quad ;\quad 0.70\leq u\leq 0.84
+\tag{2.67}
+$$
+:::
+
+En la condición de referencia recuperamos el 75% del cobre y arrastramos el 20% del resto de los sólidos que recibe L. El exponente cinco hace que ese arrastre crezca bastante más rápido que la recuperación de cobre. En planta tendríamos que estimar esta curva con pruebas a distintas condiciones de operación. Por ahora $u$ describe el resultado de una prueba. Todavía no sabemos qué combinación de aire, nivel de espuma y dosificación de reactivos permitiría reproducirlo.
+
+Si $\mathbf{c}=(c_{1},c_{2})^{\top}$ contiene las salidas de ambos componentes y $g=c_{1}/(c_{1}+c_{2})$ es la ley expresada como fracción másica, el nodo donde volvemos a juntar las dos ramas nos entrega
+
+::: {.eq-scroll}
+$$
+\nabla_{\mathbf{c}}g=\frac{1}{c_{1}+c_{2}}
+\begin{pmatrix}1-g\\-g\end{pmatrix}
+\quad ;\quad
+\frac{\mathrm{d}g}{\mathrm{d}u}
+=(\nabla_{\mathbf{c}}g)^{\top}\frac{\mathrm{d}\mathbf{c}}{\mathrm{d}u}
+\tag{2.68}
+$$
+:::
+
+Comencemos por la pasada hacia adelante. Guardaremos los valores intermedios que vamos a necesitar en la vuelta:
+
+```{python}
+#| label: cleaner-forward
+def cleaner_balance(u):
+    """
+    Calcula el balance de sólidos secos para una condición de limpieza.
+
+    Parámetros:
+    -----------
+    u : Número real entre 0.70 y 0.84 que indica la fracción del cobre de limpieza
+        que sale por el concentrado final.
+
+    Retorna:
+    --------
+    streams : Tupla de cinco arreglos de geometría (2,) con los aportes frescos,
+        las particiones primaria y de limpieza, la alimentación a primaria y las
+        salidas en concentrado. Usamos t/h para los flujos y ordenamos primero el
+        cobre y luego los demás sólidos.
+    """
+    # Especificamos las particiones de los dos componentes.
+    fresh = np.array([10.0, 990.0])
+    primary = np.array([0.82, 0.12])
+    sweep = np.array([0.55, 0.025])
+    split = np.array([u, 0.20 * (u / 0.75) ** 5])
+
+    # Cerramos los retornos antes de evaluar el concentrado.
+    recycle = primary * (1 - split) + (1 - primary) * sweep
+    incoming = fresh / (1 - recycle)
+    product = incoming * primary * split
+    return fresh, primary, split, incoming, product
+```
+
+Con `cleaner_balance()` podemos evaluar una condición cualquiera del intervalo. Construyamos la pasada hacia atrás. Para la segunda componente usaremos que la derivada de una potencia de grado cinco es cinco veces el valor de la potencia dividido por $u$, pues aquí $u>0$:
+
+```{python}
+#| label: cleaner-backward
+def cleaner_gradient(u):
+    """
+    Propaga las derivadas del concentrado a través de los dos retornos.
+
+    Parámetros:
+    -----------
+    u : Fracción del cobre alimentado a limpieza que recuperamos en el concentrado
+        final, entre 0.70 y 0.84.
+
+    Retorna:
+    --------
+    gradient : Arreglo de geometría (2,) que indica el cambio local de las t/h de
+        cobre y de la ley como fracción másica por unidad de u.
+    """
+    # Sumamos las contribuciones directa e indirecta de cada partición.
+    fresh, primary, split, incoming, product = cleaner_balance(u)
+    split_grad = np.array([1.0, 5 * split[1] / u])
+    product_grad = incoming * primary * (1 - product / fresh) * split_grad
+
+    # Propagamos el gradiente de la ley por las dos ramas.
+    grade = product[0] / product.sum()
+    grade_grad = np.array([1 - grade, -grade]) @ product_grad / product.sum()
+    return np.array([product_grad[0], grade_grad])
+```
+
+Hagamos algo que debiéramos hacer cada vez que programamos una retropropagación a mano. Movamos $u$ una cantidad pequeña $h$ hacia ambos lados del punto de interés. La pendiente de la recta que une ambas evaluaciones nos dará una estimación independiente de la derivada. Al restar los desarrollos de Taylor de una función suave $f$ en ambos sentidos, se cancelan los términos pares y queda
+
+::: {.eq-scroll}
+$$
+\frac{f(u+h)-f(u-h)}{2h}=f'(u)+\mathcal{O}(h^{2})
+\tag{2.69}
+$$
+:::
+
+Evaluemos además el cambio completo de un punto porcentual que motivó la prueba. Conviene distinguir la pendiente en el punto de partida del incremento que efectivamente predice el modelo:
+
+```{python}
+#| label: cleaner-check
+# Evaluamos las dos perturbaciones pequeñas y las condiciones de la prueba.
+reference = 0.75
+h = 1e-5
+responses = []
+for setting_i in [reference - h, reference + h, reference, 0.76]:
+    product_i = cleaner_balance(setting_i)[-1]
+    responses.append(np.array([product_i[0], product_i[0] / product_i.sum()]))
+
+# Contrastamos las derivadas y expresamos los cambios en unidades de planta.
+numeric = (responses[1] - responses[0]) / (2 * h)
+gradient = cleaner_gradient(reference)
+np.testing.assert_allclose(
+    gradient,
+    numeric,
+    rtol=1e-7,
+)
+increments = np.array([0.01 * gradient, responses[3] - responses[2]])
+pd.DataFrame(
+    increments * [1000, 100],
+    index=["Aproximación local", "Balance completo"],
+    columns=["Cobre adicional (kg/h)", "Cambio de ley (puntos porcentuales)"],
+).round(3)
+```
+
+De los casi 118 kg/h que habíamos celebrado inicialmente quedan unos 13.7 kg/h en la aproximación lineal. Al cerrar nuevamente el balance para 76%, la ganancia es de 13.55 kg/h y perdemos 1.15 puntos porcentuales de ley. La diferencia entre ambas filas mide la curvatura que ignoramos al usar la tangente durante todo el intervalo.
+
+Pongámosle ahora una restricción al ejercicio. Supongamos que necesitamos entregar un concentrado de al menos 28% de cobre y que el objetivo es recuperar la mayor cantidad de cobre posible:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\underset{u}{\operatorname{maximizar}}\quad &c_{1}(u)\\
+\text{s.a.:}\quad & g(u)\geq 0.28\\
+&0.70\leq u\leq 0.84
+\end{aligned}
+\tag{2.70}
+$$
+:::
+
+Podríamos mandarle el problema a un optimizador. Pero después de todo el trabajo que nos dimos calculando las derivadas, aprovechémoslas. El cobre recuperado aumenta con $u$. Para ver qué ocurre con la ley, dividamos la derivada de cada flujo por el flujo mismo. Si $R_{j}=c_{j}/F_{j}$ representa la recuperación global del componente $j$, obtenemos
+
+::: {.eq-scroll}
+$$
+\frac{c_{1}'(u)}{c_{1}(u)}=\frac{1-R_{1}}{u}
+\quad ;\quad
+\frac{c_{2}'(u)}{c_{2}(u)}=\frac{5(1-R_{2})}{u}
+\tag{2.71}
+$$
+:::
+
+Ambas recuperaciones crecen en el intervalo. Incluso en el extremo superior, la segunda apenas alcanza 4.7%. El segundo cociente es, por lo tanto, mayor que el primero. Crece $c_{2}/c_{1}$ y decrece $g=1/(1+c_{2}/c_{1})$. La mejor condición factible será aquella en la cual la restricción de ley se cumpla con igualdad.
+
+Apliquemos **bisección**. Conservaremos un extremo factible y otro que no cumple con la ley. En cada iteración probaremos el punto medio y descartaremos la mitad del intervalo en la que sabemos que no se encuentra el cruce:
+
+```{python}
+#| label: cleaner-bisection
+# Verificamos que los extremos estén a lados opuestos de la ley exigida.
+lower, upper = 0.70, 0.84
+target = 0.28
+for bound_i, feasible_i in [(lower, True), (upper, False)]:
+    product_i = cleaner_balance(bound_i)[-1]
+    assert (product_i[0] / product_i.sum() >= target) == feasible_i
+
+# Reducimos el intervalo y conservamos la última condición factible.
+for _ in range(40):
+    midpoint_i = (lower + upper) / 2
+    product_i = cleaner_balance(midpoint_i)[-1]
+    if product_i[0] / product_i.sum() >= target:
+        lower = midpoint_i
+    else:
+        upper = midpoint_i
+
+# Reconstruimos la curva y el cobre sacrificado por cumplir la especificación.
+settings = np.linspace(
+    0.70,
+    0.84,
+    141,
+)
+products = np.array([cleaner_balance(u_i)[-1] for u_i in settings])
+grades = products[:, 0] / products.sum(axis=1)
+optimal = cleaner_balance(lower)[-1]
+print(
+    lower,
+    optimal[0],
+    optimal.sum(),
+    1000 * (responses[2][0] - optimal[0]),
+)
+```
+
+En la @fig-ley-recuperacion la línea discontinua vertical atraviesa ambos paneles. Leamos primero la ley que exige el contrato y subamos desde ese punto hasta la curva de producción de cobre:
+
+```{python}
+#| label: fig-ley-recuperacion
+#| fig-cap: "Producción de cobre fino y ley de concentrado en el modelo sintético. La franja verde reúne las condiciones factibles. Los círculos indican la referencia de 75% y los rombos, el límite de ley."
+# Comparamos los dos resultados con el mismo eje de recuperación.
+fig, axes = plt.subplots(
+    2,
+    1,
+    figsize=(9, 6),
+    sharex=True,
+)
+for ax_i, curve_i, title_i, value_i, initial_i in zip(
+    axes,
+    [products[:, 0], 100 * grades],
+    ["Cobre en el concentrado (t/h)", "Ley del concentrado (% de cobre)"],
+    [optimal[0], 100 * target],
+    [responses[2][0], 100 * responses[2][1]],
+):
+    ax_i.axvspan(
+        70,
+        100 * lower,
+        color="#008369",
+        alpha=0.13,
+    )
+    ax_i.axvline(
+        100 * lower,
+        color="#12615a",
+        ls="--",
+    )
+    ax_i.plot(
+        100 * settings,
+        curve_i,
+        color="#1e3a5f",
+        lw=2.5,
+    )
+    ax_i.scatter(
+        75,
+        initial_i,
+        color="#a13a14",
+        s=70,
+        zorder=4,
+    )
+    ax_i.scatter(
+        100 * lower,
+        value_i,
+        marker="D",
+        s=70,
+        color="#12615a",
+        zorder=4,
+    )
+    ax_i.set_title(title_i)
+    ax_i.set_xlim(70, 84)
+axes[1].axhline(
+    28,
+    color="#374151",
+    ls=":",
+    lw=1.5,
+)
+axes[1].set_xlabel("Recuperación de cobre en limpieza (%)")
+plt.show()
+```
+
+Terminamos moviéndonos en el sentido contrario al de la prueba inicial. Bajamos la recuperación de limpieza a 72.36%, obtenemos unas 31.42 t/h de concentrado con 8.799 t/h de cobre y sacrificamos unos 37.3 kg/h de cobre respecto de la referencia. Ese es el costo físico de imponer la restricción en nuestro modelo.
+
+Y aquí hay otra sutileza. Si la recuperación real oscilara alrededor de 72.36%, una parte de las mediciones podría quedar bajo ley. Para decidir cuánto alejarnos del límite necesitaríamos conocer la dispersión de las pruebas y si la especificación se controla sobre una muestra instantánea o sobre un lote. Para un lote, sumaríamos primero las toneladas de cobre y las de concentrado de todo el período. Promediar las leyes horarias le daría el mismo peso a dos horas que bien podrían haber producido cantidades bastante distintas. ◼︎
+
+En el circuito anterior pudimos aprovechar que conocíamos el balance de masa. En otras redes, la dinámica de los nodos obedece a reglas distintas. Por ejemplo, las **redes de Hopfield** corresponden a redes recurrentes con conexiones simétricas, y pueden interpretarse como sistemas dinámicos que evolucionan hacia mínimos de una función de energía. Los **mapas auto-organizados de Kohonen**, por otro lado, introducen una lógica competitiva y cooperativa entre nodos, permitiendo construir representaciones topológicas de datos de alta dimensión. Finalmente, los **modelos probabilísticos gráficos**, como las redes Bayesianas o los campos aleatorios de Markov, describen relaciones de dependencia entre variables aleatorias, de modo que el problema ya no consiste solamente en propagar activaciones, sino también en inferir distribuciones, marginales o configuraciones más probables.
+
+Desde este punto de vista, una red computacional puede entenderse como una estructura matemática general para organizar cálculo, memoria e inferencia. Las redes neuronales modernas son una realización muy exitosa de esta idea, pero no la única. En todos los casos aparece una misma intuición de fondo, que es descomponer un problema complejo en transformaciones locales conectadas entre sí por medio de una arquitectura de red. Por esta razón, estudiar redes computacionales equivale, en buena medida, a estudiar cómo fluye la información dentro de estructuras discretas, cómo se compone el cálculo a través de nodos intermedios, y cómo pueden ajustarse los parámetros de dichas transformaciones para resolver tareas de predicción, clasificación, representación o decisión.
 
 La @tbl-compgraphs resume, de manera esquemática, algunos de los modelos más importantes en este marco general.
 
@@ -2075,3 +2872,5 @@ También vimos que las redes computacionales no se reducen a las redes neuronale
 Desde una perspectiva más amplia, las redes computacionales funcionan como un puente entre teoría de grafos, cálculo diferencial, optimización numérica y aprendizaje automático. Permiten entender por qué la regla de la cadena puede escalar computacionalmente, por qué la estructura de un modelo condiciona la forma de sus gradientes, y por qué las librerías modernas de aprendizaje profundo pueden automatizar el entrenamiento de modelos extremadamente complejos.
 
 En definitiva, estudiar redes computacionales permite mirar detrás de una enorme caja negra. La retropropagación deja de ser una receta misteriosa y pasa a entenderse como una consecuencia natural de organizar el cálculo en una red dirigida de dependencias. Esa es probablemente la enseñanza más importante de este apunte: Muchas ideas sofisticadas del aprendizaje automático moderno descansan sobre una estructura matemática simple, elegante y profundamente computacional.
+
+En el balance de flotación, la decisión más importante la tomamos antes de derivar. Despejamos el retorno y recién entonces construimos el grafo de cálculo. Una misma tonelada puede volver a la primaria varias veces. Y una misma variable puede influir sobre la salida por más de un camino. Olvidarse de uno de esos caminos nos costó, en el papel, más de 100 kg de cobre por hora.

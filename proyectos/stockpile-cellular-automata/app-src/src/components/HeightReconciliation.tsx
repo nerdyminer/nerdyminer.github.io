@@ -34,8 +34,8 @@ const HEIGHT = 300;
 const BAR_BAND = 0.28;
 
 const COLOUR_MEASURED = "#434444";
-const COLOUR_SIMULATED = "#007ED3";
-const COLOUR_UNMODELLED = "#E8B22C";
+const COLOUR_SIMULATED = "#007362";
+const COLOUR_UNMODELLED = "#c45722";
 
 interface HeightReconciliationProps {
   range: LoadedRange;
@@ -107,7 +107,7 @@ export function HeightReconciliation({
       <figcaption>
         <strong>Altura del acopio</strong>
         <span>
-          Medición del escenario pedagógico sobre el corredor de extracción contra la huella equivalente del modelo. Sesgo medio{" "}
+          Comparamos la altura medida sobre el corredor de extracción con la simulada en la misma zona. Sesgo medio (simulación menos medición){" "}
           {Number.isFinite(meanResidual) ? `${meanResidual >= 0 ? "+" : ""}${formatNumber(meanResidual, 2)} m` : "n/d"}{" "}
           en el rango.
         </span>
@@ -239,12 +239,10 @@ export function HeightReconciliation({
 
       <p className="reconciliation-note">
         <strong>
-          Las barras son mineral que el modelo no explica:{" "}
-          {formatNumber(totalUnmodelledT / 1000, 1)} kt en este rango.
+          Mineral sin reconciliar en el período, {" "}
+          {formatNumber(totalUnmodelledT / 1000, 1)} kt.
         </strong>{" "}
-        Las balanzas dicen que entró más material del que el acopio puede contener. Puede existir
-        un flujo omitido o una inconsistencia instrumental: donde hay barra, hay material cuya
-        trayectoria el modelo desconoce y una hipótesis que debe investigarse antes de recalibrar.
+        Las barras indican intervalos en que el balance de las correas excede la capacidad de la grilla. Antes de recalibrar conviene revisar si omitimos algún flujo o si hay diferencias entre las balanzas.
       </p>
     </figure>
   );

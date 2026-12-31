@@ -1,0 +1,1908 @@
+---
+title: "Análisis espacial y funciones especiales con <strong><font color='darkmagenta'>Scipy</font></strong>"
+subtitle: "Distancias, árboles k-d, Voronoi y envolventes convexas con `scipy.spatial`, y las funciones error, gamma, beta, de Bessel y W de Lambert con `scipy.special`, aplicadas a pilares, camiones, sismicidad, fragmentación y relaves"
+section_href: "/clases/data-analytics/computacion-cientifica-en-python/"
+toc: true
+toc-depth: 3
+page-layout: article
+jupyter: nerdyminer
+number-offset: 9
+resources:
+  - ../../../machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/datasets/pillars_data.csv
+---
+
+::: {.callout-important}
+## Idea central
+
+Consideremos dos pilares de un nivel de producción de una mina subterránea. Si nos preguntan qué tan cerca se encuentran uno del otro, probablemente lo primero que hagamos sea buscar sus coordenadas en el plano del nivel. Ahora bien... ¿Haríamos lo mismo si nos pidieran identificar aquellos pilares que trabajan en condiciones similares a las de un pilar que acaba de colapsar? En esta clase estudiaremos cómo cambia la noción de **vecindad** al escoger las características con que describimos cada pilar. Utilizaremos el módulo `scipy.spatial` para estudiar, entre otros problemas, la distribución espacial del daño y la delimitación de las áreas de descarga de una flota de camiones. Veremos también qué relación guarda este último problema con las máquinas de soporte vectorial.
+
+En la segunda parte nos detendremos en algunas de las **funciones especiales** implementadas en el módulo `scipy.special`. A propósito de una misma pila de material tronado, por ejemplo, veremos cómo calcular la abertura por la que pasa el 80% de la masa y cuánto aportan los fragmentos que pasan por ella al tamaño medio de la pila.
+:::
+
+::: {.class-keywords}
+[Scipy]{.class-keyword}
+[`scipy.spatial`]{.class-keyword}
+[`scipy.special`]{.class-keyword}
+[Árboles k-d]{.class-keyword}
+[Teselación de Voronoi]{.class-keyword}
+[Triangulación de Delaunay]{.class-keyword}
+[Envolvente convexa]{.class-keyword}
+[Función error]{.class-keyword}
+[Función gamma]{.class-keyword}
+[Funciones de Bessel]{.class-keyword}
+[W de Lambert]{.class-keyword}
+[Geomecánica]{.class-keyword}
+:::
+
+## Introducción
+
+En la [clase de elementos finitos](/clases/data-analytics/computacion-cientifica-en-python/introduccion-al-modelamiento-por-elementos-finitos-con-fenics/) utilizamos <strong><font color='dodgerblue'>gmsh</font></strong> para dividir en triángulos una sección de un macizo rocoso y resolver, sobre la malla así construida, una ecuación diferencial. Supongamos ahora que disponemos de un plano con las posiciones de los casi mil pilares que constituyen el layout de un nivel de producción en una mina explotada mediante Panel Caving, y que queremos estimar la carga que soporta cada uno de ellos... ¿Cómo repartiríamos entre los pilares el peso de la roca que se encuentra sobre las galerías?
+
+Una primera aproximación consiste en asignar cada punto del plano al pilar más cercano. Si sólo tuviésemos dos pilares, bastaría con trazar la mediatriz del segmento que une sus centros. A un lado de la recta quedarían los puntos más próximos al primer pilar y al otro lado, los más próximos al segundo. Al agregar un tercer pilar tendríamos que revisar qué parte de lo que acabamos de repartir le corresponde a este último. La generalización de este procedimiento nos conducirá a la **teselación de Voronoi**.
+
+A quienes hayan seguido las clases anteriores probablemente les resulte familiar más de alguna de las funciones que estudiaremos en la segunda parte de esta entrada. Por ejemplo, nos encontramos con la función error en la [clase de computación simbólica](/clases/data-analytics/computacion-cientifica-en-python/computacion-simbolica-y-algebra-con-sympy/) y con la función gamma en la [clase de análisis estadístico](/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/). Incluso volveremos al pozo de bombeo de la clase anterior, esta vez para estudiar cómo evoluciona el nivel de agua a medida que transcurre el tiempo desde el inicio del bombeo.
+
+Utilizaremos resultados de las siguientes lecturas:
+
+- La [clase de interpolación](/clases/data-analytics/computacion-cientifica-en-python/interpolacion-y-estimacion-espacial/) presentó la triangulación de Delaunay y los árboles k-d como herramientas para estimar leyes.
+- La [clase de máquinas de soporte vectorial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/) formula la separación de dos clases como un problema de distancia entre envolventes convexas.
+- El artículo sobre [clustering para inferir rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/) delimita frentes y destinos con envolventes convexas, a partir del mismo GPS que usaremos aquí.
+- En la [clase de optimización](/clases/data-analytics/computacion-cientifica-en-python/optimizacion-con-scipy/) estudiamos las funciones `minimize()`, `linprog()` y `brentq()`. Las dos primeras nos permitirán estudiar la separación entre dos conjuntos de puntos y la última nos servirá para verificar la solución de la ecuación de Colebrook.
+
+Recorreremos el tema en dos partes:
+
+1. **Análisis espacial:** Distancias y métricas, búsqueda de vecinos, teselaciones de Voronoi, triangulaciones y envolventes convexas, con su conexión con las máquinas de soporte vectorial.
+2. **Funciones especiales:** Estabilidad numérica, la función error, las funciones gamma y beta, la cuadratura de Gauss, la integral exponencial, las funciones de Bessel y la función W de Lambert.
+
+::: {.callout-note}
+## Sobre las fuentes de esta entrada
+
+La organización sigue la documentación oficial de [`scipy.spatial`](https://docs.scipy.org/doc/scipy/reference/spatial.html) y [`scipy.special`](https://docs.scipy.org/doc/scipy/reference/special.html). La geometría computacional se apoya en Barber, Dobkin y Huhdanpaa (1996) para el algoritmo Quickhull, en Bentley (1975) para los árboles k-d, y en Voronoi (1908) y Delaunay (1934) para las teselaciones. Las definiciones e identidades de las funciones especiales siguen a Abramowitz y Stegun (1964) y a la *NIST Digital Library of Mathematical Functions* (DLMF). Los modelos de ingeniería son los de Rosin y Rammler (1933) para la fragmentación, Theis (1935) y Hantush y Jacob (1955) para el bombeo de pozos, y Colebrook (1939) para la fricción en tuberías. La función W sigue a Corless y otros (1996).
+:::
+
+## Preparación del entorno
+
+Además de los módulos `spatial` y `special` de <strong><font color='darkmagenta'>Scipy</font></strong>, utilizaremos `optimize` para resolver los problemas de optimización y encontrar ceros de funciones. De <strong><font color='darkmagenta'>Scikit-Learn</font></strong> nos interesan dos clases, `DBSCAN` y `SVC`, que utilizaremos para agrupar los reportes GPS y contrastar el separador que obtendremos geométricamente con el de una máquina de soporte vectorial, respectivamente. Importemos las librerías:
+
+```{python}
+# Importamos las librerías que usaremos a lo largo de esta entrada.
+import time
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from cycler import cycler
+from scipy import optimize, spatial, special
+from sklearn.cluster import DBSCAN
+from sklearn.svm import SVC
+```
+
+Las figuras siguen el esquema de publicación científica de la [clase de estilos](/clases/data-analytics/visualizacion-de-datos/visualizacion-estatica-con-matplotlib-y-seaborn/estilos-y-configuracion-visual/) de <strong><font color='darkmagenta'>Matplotlib</font></strong>:
+
+```{python}
+# Definimos la paleta de Okabe e Ito, que distingue bien los colores con daltonismo.
+okabe_ito = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#000000",
+]
+
+# Reunimos las convenciones de una figura para publicación en un diccionario de parámetros.
+paper_style = {
+    "figure.dpi": 90,
+    "figure.facecolor": "white",
+    "font.family": "serif",
+    "font.serif": ["STIXGeneral", "DejaVu Serif"],
+    "mathtext.fontset": "stix",
+    "font.size": 12,
+    "figure.titlesize": 14,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "figure.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "legend.title_fontsize": 10,
+    "axes.linewidth": 0.9,
+    "axes.grid": False,
+    "axes.prop_cycle": cycler(color=okabe_ito),
+    "axes.formatter.use_mathtext": True,
+    "axes.formatter.limits": (-3, 6),
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "ytick.minor.visible": True,
+    "xtick.major.size": 6,
+    "ytick.major.size": 6,
+    "xtick.minor.size": 3,
+    "ytick.minor.size": 3,
+    "xtick.major.width": 0.9,
+    "ytick.major.width": 0.9,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "lines.linewidth": 1.6,
+}
+
+# Aplicamos la hoja de estilo sobre el estilo de fábrica.
+plt.style.use(["default", paper_style])
+```
+
+Algunos ejemplos usan números aleatorios, así que fijamos un generador con una semilla:
+
+```{python}
+# Creamos un generador de números aleatorios con una semilla fija.
+rng = np.random.default_rng(42)
+```
+
+## Los datos de la operación
+
+En la primera parte trabajaremos con tres conjuntos de datos que ya han aparecido en el blog:
+
+- <strong><font color='forestgreen'>`gps_posiciones_camiones.csv`</font></strong>: Posiciones de ocho camiones durante tres días en la mina ficticia del artículo de rutas de acarreo. Junto a él está <strong><font color='forestgreen'>`caminos_verdad_oculta.csv`</font></strong>, con los vértices de la red de caminos que generó esas posiciones.
+- <strong><font color='forestgreen'>`pillars_data.csv`</font></strong>: Los pilares del nivel de producción de una mina subterránea, con su posición, sus propiedades y un indicador de colapso.
+- <strong><font color='forestgreen'>`seismic_data.csv`</font></strong>: Un catálogo de eventos microsísmicos con sus coordenadas, su momento sísmico y su energía irradiada.
+
+Los tres pueden descargarse aquí:
+
+:::: {.dataset-download}
+<a class="dataset-download-btn" href="/articulos/datasets/gps_posiciones_camiones.csv" download="gps_posiciones_camiones.csv">Descargar gps_posiciones_camiones.csv</a>
+<a class="dataset-download-btn" href="/articulos/datasets/caminos_verdad_oculta.csv" download="caminos_verdad_oculta.csv">Descargar caminos_verdad_oculta.csv</a>
+<a class="dataset-download-btn" href="/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/datasets/pillars_data.csv" download="pillars_data.csv">Descargar pillars_data.csv</a>
+<a class="dataset-download-btn" href="/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/seismic_data.csv" download="seismic_data.csv">Descargar seismic_data.csv</a>
+:::
+
+Leemos los archivos desde las carpetas donde los publican esas entradas:
+
+```{python}
+# Definimos las rutas a los datos que comparten otras entradas del blog.
+gps_path = "../../../../articulos/datasets/gps_posiciones_camiones.csv"
+roads_path = "../../../../articulos/datasets/caminos_verdad_oculta.csv"
+pillars_path = (
+    "../../../machine-learning/aprendizaje-supervisado/modelos-lineales/"
+    "maquinas-de-soporte-vectorial/datasets/pillars_data.csv"
+)
+seismic_path = (
+    "../analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/seismic_data.csv"
+)
+
+# Leemos los cuatro archivos.
+gps_raw = pd.read_csv(gps_path, parse_dates=["fix_utc"])
+roads = pd.read_csv(roads_path)
+pillars = pd.read_csv(pillars_path)
+seismic = pd.read_csv(seismic_path, sep=";")
+```
+
+El GPS trae coordenadas ausentes, posiciones fuera de la mina y registros duplicados. Aplicamos tres de los filtros del artículo y separamos los reportes detenidos (velocidad de hasta 0.5 m/s) de los reportes en movimiento (entre 1 y 20 m/s):
+
+```{python}
+# Descartamos reportes incompletos, fuera de la mina y duplicados.
+gps = (
+    gps_raw
+    .dropna(subset=["x_m", "y_m", "z_m", "fix_utc"])
+    .query("100 <= x_m <= 4000 and 100 <= y_m <= 3000 and 0 <= z_m <= 500")
+    .drop_duplicates(["machine", "fix_utc"])
+    .sort_values(["machine", "fix_utc"])
+    .reset_index(drop=True)
+)
+
+# Separamos los reportes en movimiento de los reportes detenidos.
+moving = gps.query("1.0 < speed < 20.0").reset_index(drop=True)
+stationary = gps.query("speed <= 0.5").reset_index(drop=True)
+
+# Extraemos las posiciones de los pilares como un arreglo de dos columnas.
+pillar_xy = pillars[["coord_x", "coord_y"]].to_numpy()
+seismic_xyz = seismic[["X", "Y", "Z"]].to_numpy()
+
+print(f"Reportes válidos: {len(gps)}, detenidos: {len(stationary)}")
+print(f"Pilares: {len(pillars)}, eventos sísmicos: {len(seismic)}")
+```
+
+La @fig-espacial-datos muestra las tres situaciones físicas. Cada conjunto tiene su propio sistema de coordenadas local, así que no los superpondremos.
+
+```{python}
+#| echo: false
+#| label: fig-espacial-datos
+#| fig-cap: "Los tres conjuntos de datos espaciales de la clase. (a) Reportes GPS de los camiones, en gris los de movimiento y en color los detenidos. (b) Planta del nivel de producción, con los pilares colapsados en color. (c) Planta del catálogo microsísmico, coloreada por la cota de cada evento."
+fig, axes = plt.subplots(1, 3, figsize=(9, 4.2), layout="constrained")
+axes[0].plot(moving["x_m"][::10], moving["y_m"][::10], ".", color="0.7", markersize=1)
+axes[0].plot(*stationary[["x_m", "y_m"]][::10].to_numpy().T, ".", color=okabe_ito[1], markersize=3)
+axes[0].set_title("(a) Camiones", loc="left")
+collapsed_mask = pillars["collapse_flag"] == 1
+for mask_i, color_i, label_i in [
+    (~collapsed_mask, "0.7", "Sin daño"),
+    (collapsed_mask, okabe_ito[1], "Colapsado"),
+]:
+    axes[1].plot(*pillar_xy[mask_i].T, ".", color=color_i, markersize=3, label=label_i)
+axes[1].legend(loc="upper left", markerscale=2)
+axes[1].set_title("(b) Pilares", loc="left")
+axes[2].scatter(*seismic_xyz[::5, :2].T, c=seismic_xyz[::5, 2], s=1, cmap="viridis")
+axes[2].set_title("(c) Sismicidad", loc="left")
+for ax_i in axes:
+    ax_i.set_aspect("equal", adjustable="datalim")
+    ax_i.tick_params(axis="x", rotation=45)
+fig.supxlabel("Este [m]")
+fig.supylabel("Norte [m]")
+plt.show()
+```
+
+## Herramientas de análisis espacial {#el-mapa-de-scipy.spatial}
+
+Volvamos por un momento al plano del nivel de producción. Para asignar un punto del plano al pilar más cercano podríamos calcular su distancia a cada uno de los pilares y quedarnos con el mínimo. Si repitiésemos esta operación para una grilla suficientemente fina, obtendríamos una muy buena idea de la región que le corresponde a cada pilar. Ahora bien... ¿Será necesario calcular todas esas distancias?
+
+Éste es uno de los problemas de **análisis espacial** que podemos abordar con `scipy.spatial`. En la @tbl-mapa-spatial agrupamos las principales herramientas del módulo según el tipo de información que nos interesa obtener de las posiciones relativas de los puntos:
+
+| Herramienta | Pregunta que responde | Ejemplo minero |
+|---|---|---|
+| `distance.cdist()`, `distance.pdist()` | ¿A qué distancia se encuentra cada punto de los demás? | Pilares vecinos a un colapso |
+| `KDTree`, `cKDTree` | ¿Quiénes son los más cercanos? | Alerta de proximidad entre camiones |
+| `Voronoi` | ¿Qué región le corresponde a cada punto? | Área tributaria de un pilar |
+| `Delaunay` | ¿Qué puntos son vecinos naturales? | Mallas e interpolación |
+| `ConvexHull` | ¿Cuál es el contorno convexo de la nube? | Geocerca de un área de descarga |
+| `transform.Rotation` | ¿Cómo está orientado un objeto en 3D? | Plano de una nube sísmica |
+
+: Las herramientas de `scipy.spatial` que estudiaremos. {#tbl-mapa-spatial}
+
+## Distancias y métricas
+
+Antes de decir quién está cerca de quién debemos precisar qué significa *cerca*. Una **métrica** en un conjunto es una función $d$ que asigna a cada par de puntos un número no negativo, que se anula sólo cuando los puntos coinciden, que es simétrica y que cumple la **desigualdad triangular**, $d(\mathbf{x},\mathbf{z})\leq d(\mathbf{x},\mathbf{y})+d(\mathbf{y},\mathbf{z})$. Una familia muy usada en $\mathbb{R}^{n}$ es la de las **distancias de Minkowski**:
+
+::: {.eq-scroll}
+$$
+d_{p}(\mathbf{x},\mathbf{y}) = \left(\sum_{k=1}^{n}\left|x_{k}-y_{k}\right|^{p}\right)^{1/p}
+\tag{9.1}
+$$
+:::
+
+Con $p=2$ obtenemos la distancia Euclidiana, el largo del segmento que une los puntos. Con $p=1$ resulta la distancia de Manhattan, que es la que recorre un equipo obligado a desplazarse por calles y zanjas perpendiculares. En el límite $p\to\infty$ queda la mayor de las diferencias por coordenada, la distancia de Chebyshev.
+
+`scipy.spatial.distance` tiene dos funciones que conviene no confundir. Si disponemos de **dos** arreglos con $m_{A}$ y $m_{B}$ filas, respectivamente, y el mismo número de columnas, `cdist()` entrega una matriz de $m_{A}\times m_{B}$ cuya entrada $(i,j)$ es la distancia entre la fila $i$ del primer arreglo y la fila $j$ del segundo. La función `pdist()` calcula las distancias entre las filas de **un** arreglo y, como la matriz sería simétrica con diagonal nula, sólo guarda los $m(m-1)/2$ valores sobre la diagonal, en un arreglo plano que se llama forma **condensada**. La función `squareform()` convierte entre ambas representaciones.
+
+**Ejemplo 9.1 – La distancia de cada pilar al colapso más cercano:** Los pilares colapsados de la @fig-espacial-datos forman racimos. Si el daño se propaga desde un pilar a sus vecinos, la proporción de pilares colapsados debería disminuir al alejarnos de los colapsos. Ojo con un detalle: Para que la comparación tenga sentido, la distancia de un pilar colapsado debe medirse hasta **otro** pilar colapsado, así que reemplazamos la distancia de cada pilar consigo mismo por infinito:
+
+```{python}
+# Calculamos las distancias de todos los pilares a los pilares colapsados.
+collapsed_index = np.flatnonzero(pillars["collapse_flag"] == 1)
+to_collapsed = spatial.distance.cdist(pillar_xy, pillar_xy[collapsed_index])
+
+# Excluimos la distancia de cada pilar colapsado consigo mismo.
+to_collapsed[collapsed_index, np.arange(len(collapsed_index))] = np.inf
+
+# Resumimos la proporción de colapsos por tramo de distancia.
+proximity = (
+    pillars
+    .assign(nearest_collapse_m=to_collapsed.min(axis=1))
+    .assign(
+        distance_band=lambda data: pd.cut(
+            data["nearest_collapse_m"],
+            bins=[0, 20, 30, 50, 100, np.inf],
+        )
+    )
+    .groupby("distance_band", observed=True)["collapse_flag"]
+    .agg(["count", "mean"])
+    .rename(columns={"count": "Pilares", "mean": "Fracción colapsada"})
+)
+proximity.round(3)
+```
+
+Entre los pilares que tienen **otro** pilar colapsado a una distancia menor o igual que 20 m, la proporción de colapsos es alta y disminuye considerablemente a medida que aumenta la distancia. Supongamos por un momento que dos pilares vecinos se encuentran bajo la influencia de una misma estructura geológica. Aun cuando el colapso de uno de ellos no modificase en absoluto la carga que soporta el otro, podríamos observar una concentración del daño como la que acabamos de obtener.
+
+Para estudiar una eventual transferencia de carga nos interesaría conocer, además del orden en que ocurrieron los colapsos, cómo evolucionó el esfuerzo en los pilares vecinos después de cada uno de ellos. Con la información del plano hemos establecido una **asociación espacial**. ◼︎
+
+### Distancias entre variables de distinta naturaleza
+
+Hasta aquí, al calcular la distancia Euclidiana entre dos pilares, restamos coordenadas expresadas en metros. Consideremos ahora un pilar sometido a un esfuerzo de 40 MPa y con una energía sísmica por unidad de área de 120 kJ/m², y otro con 45 MPa y 100 kJ/m², respectivamente. Si aplicásemos directamente la misma fórmula a estos pares de valores, la segunda característica aportaría $20^{2}$ a la suma y la primera, apenas $5^{2}$. Bastaría con expresar el esfuerzo en kPa para que esta última aportara $5000^{2}$. ¡Y ni siquiera hemos cambiado de pilares!
+
+Una manera de incorporar tanto las escalas de las características como la relación que existe entre ellas consiste en utilizar la **distancia de Mahalanobis**. Si $\mathbf{x},\mathbf{y}\in\mathbb{R}^{n}$ representan dos observaciones y $\boldsymbol{\Sigma}\in\mathbb{R}^{n\times n}$ es la matriz de covarianza de las $n$ características, que supondremos invertible, esta distancia se define como
+
+::: {.eq-scroll}
+$$
+d_{M}(\mathbf{x},\mathbf{y}) = \sqrt{\left(\mathbf{x}-\mathbf{y}\right)^{\top}\boldsymbol{\Sigma}^{-1}\left(\mathbf{x}-\mathbf{y}\right)}
+\tag{9.2}
+$$
+:::
+
+Para interpretar la ecuación (9.2), consideremos primero el caso en que las características están incorrelacionadas. En tal caso, $\boldsymbol{\Sigma}$ es diagonal y su inversa tiene en la diagonal los recíprocos de las varianzas. Dicho de otra forma, obtenemos la distancia Euclidiana que habríamos calculado de haber dividido previamente cada característica por su desviación estándar. Cuando existe correlación, dos desplazamientos de igual longitud pueden contribuir de manera muy distinta a la distancia. El que sigue una dirección en la que los datos exhiben mayor dispersión recibe un peso menor.
+
+**Ejemplo 9.2 – Pilares parecidos a uno colapsado:** Escojamos el pilar colapsado con mayor esfuerzo vertical y busquemos los pilares **sin daño** más parecidos a él en esfuerzo, energía sísmica y tiempo de exposición. Son buenos candidatos para una inspección:
+
+```{python}
+# Escogemos las variables de comparación y el pilar colapsado de mayor esfuerzo.
+features = ["z_axis_tz_stress", "seismic_density", "tz_exposure"]
+reference_index = pillars.query("collapse_flag == 1")["z_axis_tz_stress"].idxmax()
+
+# Calculamos la inversa de la matriz de covarianza de las tres variables.
+inverse_covariance = np.linalg.inv(np.cov(pillars[features].to_numpy(), rowvar=False))
+
+# Medimos la distancia de Mahalanobis de cada pilar al pilar de referencia.
+mahalanobis = spatial.distance.cdist(
+    pillars[features],
+    pillars.loc[[reference_index], features],
+    metric="mahalanobis",
+    VI=inverse_covariance,
+).ravel()
+
+# Ordenamos los pilares sin daño por su parecido con la referencia.
+(
+    pillars
+    .assign(mahalanobis=mahalanobis)
+    .query("collapse_flag == 0")
+    .nsmallest(5, "mahalanobis")
+    [["id_pilar", *features, "mahalanobis"]]
+    .round(3)
+)
+```
+
+En el ejemplo (9.1) buscábamos los vecinos de un pilar en el plano del nivel. Aquí hemos vuelto a utilizar `cdist()`, sólo que las tres columnas que le entregamos corresponden al esfuerzo vertical, la energía sísmica por unidad de área y el tiempo de exposición. Dos pilares ubicados en extremos opuestos del nivel bien podrían ser vecinos en este **espacio de características**. Ése es precisamente el sentido en que hemos escogido los pilares que nos interesaría inspeccionar. ◼︎
+
+## Búsqueda de vecinos con árboles k-d
+
+Supongamos que quisiéramos saber cuántos de los 45108 eventos del catálogo microsísmico ocurrieron en un radio de 25 m en torno a cada uno de ellos. A estas alturas ya sabemos cómo resolver el problema con `cdist()`. Le pasaríamos dos veces el mismo arreglo de coordenadas y contaríamos, por fila, cuántas distancias son menores o iguales que 25 m.
+
+Hagamos un cálculo antes de ejecutar esa instrucción. Para $m$ eventos, la matriz tendría $m^{2}$ elementos. Si cada distancia ocupa 8 bytes, sólo para almacenar las distancias necesitaríamos unos 16 GB de memoria. ¡Todo eso para terminar con una columna de 45108 enteros!
+
+En la [clase de interpolación](/clases/data-analytics/computacion-cientifica-en-python/interpolacion-y-estimacion-espacial/) utilizamos una estructura de datos denominada **árbol k-d** (Bentley, 1975). La idea consiste en subdividir sucesivamente el espacio por medio de cortes perpendiculares a los ejes coordenados. A cada subdivisión le corresponde un nodo del árbol y podemos encerrar los puntos de ese nodo en una caja.
+
+Volvamos al problema de los sismos. Si el punto de la caja más próximo al evento que estamos estudiando se encuentra a más de 25 m de él, podemos descartar de una vez todos los eventos de la caja. Para buscar el vecino más cercano podemos proceder de manera análoga, utilizando como radio la distancia al mejor candidato encontrado hasta ese momento. La @tbl-consultas-kdtree resume las consultas que podemos efectuar sobre un árbol construido con la clase `cKDTree`:
+
+| Método | Entrega |
+|---|---|
+| `query(x, k)` | Distancias e índices de los $k$ vecinos más cercanos |
+| `query_ball_point(x, r)` | Índices de los puntos a distancia menor o igual que $r$ |
+| `query_pairs(r)` | Pares de puntos del árbol separados a lo más $r$ |
+| `count_neighbors(other, r)` | Número de pares entre dos árboles a distancia menor o igual que $r$ |
+
+: Consultas de `cKDTree`. {#tbl-consultas-kdtree}
+
+**Ejemplo 9.3 – La densidad de eventos en torno a cada sismo:** Contemos cuántos eventos ocurrieron a una distancia menor o igual que 25 m de cada evento del catálogo. Es una medida simple de concentración de la sismicidad. Comparemos además el tiempo del árbol con el de la fuerza bruta en una submuestra de 5000 eventos, donde la matriz completa todavía cabe en memoria:
+
+```{python}
+# Comparamos la fuerza bruta con el árbol k-d en una submuestra de eventos.
+subsample = rng.choice(seismic_xyz, size=5000, replace=False)
+
+start = time.perf_counter()
+brute_counts = (spatial.distance.cdist(subsample, subsample) <= 25.0).sum(axis=1)
+brute_seconds = time.perf_counter() - start
+
+start = time.perf_counter()
+tree_counts = spatial.cKDTree(subsample).query_ball_point(subsample, r=25.0, return_length=True)
+tree_seconds = time.perf_counter() - start
+
+print(f"Mismos conteos: {np.array_equal(brute_counts, tree_counts)}")
+print(f"Fuerza bruta: {brute_seconds:.3f} s, árbol k-d: {tree_seconds:.3f} s")
+```
+
+Ambos métodos entregan exactamente los mismos conteos y el árbol es bastante más rápido. Con el árbol podemos procesar el catálogo completo:
+
+```{python}
+# Contamos, para cada evento del catálogo, sus vecinos a menos de 25 m.
+seismic_tree = spatial.cKDTree(seismic_xyz)
+neighbor_counts = seismic_tree.query_ball_point(seismic_xyz, r=25.0, return_length=True) - 1
+
+print(f"Mediana de vecinos: {np.median(neighbor_counts):.0f}")
+print(f"Percentil 95 de vecinos: {np.percentile(neighbor_counts, 95):.0f}")
+```
+
+Al centrar la esfera en uno de los eventos incluimos, por construcción, al propio evento. De ahí que restemos $1$ a cada conteo. Como todas las esferas tienen el mismo volumen, podemos comparar la concentración local de eventos mediante estos conteos. Ojo con la interpretación de un valor alto... ¿Cuánta energía se liberó en ese sector? Para responder esta otra pregunta tendríamos que recuperar los índices de los vecinos y sumar sus energías irradiadas. Del mismo modo, para distinguir un evento aislado de uno mal localizado tendríamos que revisar la calidad de su localización. ◼︎
+
+**Ejemplo 9.4 – Alertas de proximidad entre camiones:** Un sistema anticolisión necesita saber, en cada instante, qué pares de equipos están a menos de cierta distancia. Los reportes de cada camión llegan en instantes distintos, así que primero interpolamos las posiciones sobre una malla de tiempo común, cada 10 s. Definimos la función:
+
+```{python}
+def resample_positions(fixes, time_grid_s, max_gap_s=60.0):
+    """
+    Interpola la posición de un camión sobre una malla de tiempo común.
+
+    Parámetros:
+    -----------
+    fixes : DataFrame con los reportes de un camión, ordenados por `seconds`.
+    time_grid_s : Arreglo con los instantes de la malla, en segundos.
+    max_gap_s : Brecha máxima entre reportes para aceptar la interpolación.
+
+    Retorna:
+    --------
+    Arreglo de geometría (len(time_grid_s), 2) con las posiciones, y NaN en las brechas.
+    """
+    seconds = fixes["seconds"].to_numpy()
+    xy = np.column_stack(
+        [
+            np.interp(time_grid_s, seconds, fixes[column_i])
+            for column_i in ["x_m", "y_m"]
+        ]
+    )
+
+    # Ubicamos el reporte anterior y posterior a cada instante de la malla.
+    after = np.clip(np.searchsorted(seconds, time_grid_s), 1, len(seconds) - 1)
+    gap = seconds[after] - seconds[after - 1]
+    outside = (time_grid_s < seconds[0]) | (time_grid_s > seconds[-1])
+    xy[(gap > max_gap_s) | outside] = np.nan
+    return xy
+```
+
+Ahora construimos la malla y consultamos los pares a menos de 50 m en cada instante. Sólo nos interesan los instantes en que **alguno** de los dos equipos se está moviendo, porque dos camiones esperando en fila frente a una pala no son una alarma:
+
+```{python}
+# Expresamos el tiempo en segundos desde el primer reporte y construimos la malla común.
+gps["seconds"] = (gps["fix_utc"] - gps["fix_utc"].min()).dt.total_seconds()
+time_grid = np.arange(0.0, gps["seconds"].max(), 10.0)
+
+# Interpolamos cada camión sobre la malla: El resultado es (instantes, camiones, 2).
+machines = sorted(gps["machine"].unique())
+fleet_xy = np.stack(
+    [
+        resample_positions(gps[gps["machine"] == machine_i], time_grid)
+        for machine_i in machines
+    ],
+    axis=1,
+)
+
+# Estimamos la rapidez de cada camión entre instantes consecutivos.
+fleet_speed = np.linalg.norm(np.diff(fleet_xy, axis=0, prepend=fleet_xy[:1]), axis=2) / 10.0
+
+# Buscamos los pares cercanos en cada instante con un árbol k-d.
+alerts = []
+for t_i in range(len(time_grid)):
+    valid_i = np.flatnonzero(~np.isnan(fleet_xy[t_i, :, 0]))
+    if len(valid_i) < 2:
+        continue
+    for first_j, second_j in spatial.cKDTree(fleet_xy[t_i, valid_i]).query_pairs(r=50.0):
+        pair_j = (valid_i[first_j], valid_i[second_j])
+        if max(fleet_speed[t_i, pair_j[0]], fleet_speed[t_i, pair_j[1]]) > 2.0:
+            alerts.append((time_grid[t_i], *pair_j, *fleet_xy[t_i, pair_j[0]]))
+
+alerts = pd.DataFrame(alerts, columns=["seconds", "first", "second", "x_m", "y_m"])
+print(f"Instantes evaluados: {len(time_grid)}, alertas: {len(alerts)}")
+```
+
+Cada fila de `alerts` corresponde a un par de camiones en un instante de la grilla. Si los mismos dos camiones permanecen próximos durante varios instantes consecutivos, los contaremos varias veces. Utilicemos las coordenadas del primer camión de cada par para ubicar estas observaciones en el plano de la mina (@fig-espacial-alertas):
+
+```{python}
+#| label: fig-espacial-alertas
+#| fig-cap: "Posiciones en que dos camiones, con al menos uno en movimiento, se encontraron a menos de 50 m. En gris, una submuestra de los reportes en movimiento."
+fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
+ax.plot(moving["x_m"][::5], moving["y_m"][::5], ".", color="0.75", markersize=1)
+ax.plot(alerts["x_m"], alerts["y_m"], ".", color=okabe_ito[1], markersize=3, label="Alerta")
+ax.set_aspect("equal")
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.legend(loc="upper left", markerscale=3)
+plt.show()
+```
+
+Las alertas se concentran en los caminos de uso común, donde los camiones cargados y vacíos se cruzan, y en los accesos a los puntos de carga y descarga. Un cruce normal en un camino de dos pistas también activa la alerta, así que un sistema real debería considerar además el rumbo y la velocidad relativa. Ojo que las posiciones interpoladas tienen el error del GPS más el de suponer movimiento rectilíneo entre reportes: Este cálculo sirve para estudiar dónde se producen las interacciones, y no reemplaza a un sistema de seguridad en tiempo real. ◼︎
+
+**Ejemplo 9.5 – Distancia de los reportes GPS a la red de caminos:** En la mina ficticia del artículo conocemos el trazado de los caminos que utilizamos para generar las trayectorias. Esto nos permite estudiar el error de posición de los reportes en movimiento. Hay, sin embargo, un detalle que conviene tener presente. Aun cuando un camión se encontrase exactamente sobre el eje del camino y su GPS registrase la posición sin error, podría estar a mitad de camino entre dos vértices consecutivos del trazado. La distancia al vértice más cercano incluye, por lo tanto, el efecto de la separación entre vértices. Calculemos esta aproximación para todos los reportes mediante una sola consulta al árbol:
+
+```{python}
+# Medimos la distancia de cada reporte en movimiento al vértice de camino más cercano.
+road_tree = spatial.cKDTree(roads[["x_m", "y_m"]])
+road_error_m, _ = road_tree.query(moving[["x_m", "y_m"]])
+
+for quantile_i in [50, 95, 99.9]:
+    print(f"Percentil {quantile_i}: {np.percentile(road_error_m, quantile_i):.1f} m")
+print(f"Máximo: {road_error_m.max():.0f} m")
+```
+
+La mediana es del orden de unos pocos metros y el 95% de los reportes queda dentro de unos 11 m, pero el máximo supera el kilómetro y medio. Ese peor caso tiene nombre. La **distancia de Hausdorff dirigida** desde un conjunto $A$ hacia un conjunto $B$ es la mayor de las distancias de un punto de $A$ a su vecino más cercano en $B$:
+
+::: {.eq-scroll}
+$$
+h(A,B) = \max_{\mathbf{a}\in A}\,\min_{\mathbf{b}\in B}\,\left\lVert\mathbf{a}-\mathbf{b}\right\rVert
+\tag{9.3}
+$$
+:::
+
+No es simétrica, y la diferencia entre ambos sentidos es informativa:
+
+```{python}
+# Calculamos la distancia de Hausdorff dirigida en ambos sentidos.
+road_points = roads[["x_m", "y_m"]].to_numpy()
+moving_points = moving[["x_m", "y_m"]].to_numpy()
+
+reports_to_roads = spatial.distance.directed_hausdorff(moving_points, road_points)[0]
+roads_to_reports = spatial.distance.directed_hausdorff(road_points, moving_points)[0]
+
+print(f"De los reportes a los caminos: {reports_to_roads:.0f} m")
+print(f"De los caminos a los reportes: {roads_to_reports:.1f} m")
+```
+
+Si partimos de los vértices de la red, incluso el vértice más alejado de un reporte tiene uno a pocos metros. Al invertir la consulta encontramos reportes a más de un kilómetro y medio de la red. Basta uno de esos saltos del GPS para determinar el máximo, por mucho que los demás reportes se ajusten al trazado. En el artículo aplicamos un filtro cinemático para eliminar estos saltos. Para describir lo que le ocurre a un camión en un instante típico del recorrido resulta bastante más informativa la mediana que calculamos al comienzo del ejemplo. ◼︎
+
+## Teselaciones de Voronoi y triangulaciones de Delaunay
+
+Dado un conjunto de puntos $\{\mathbf{p}_{1},\dots,\mathbf{p}_{m}\}$, llamados **generadores**, la **región de Voronoi** de $\mathbf{p}_{i}$ es el conjunto de los lugares que están más cerca de él que de cualquier otro generador:
+
+::: {.eq-scroll}
+$$
+V_{i} = \left\{\mathbf{x}\in\mathbb{R}^{2} : \left\lVert\mathbf{x}-\mathbf{p}_{i}\right\rVert \leq \left\lVert\mathbf{x}-\mathbf{p}_{j}\right\rVert \text{ para todo } j\neq i\right\}
+\tag{9.4}
+$$
+:::
+
+Cada desigualdad define un semiplano, limitado por la mediatriz del segmento entre $\mathbf{p}_{i}$ y $\mathbf{p}_{j}$. Por lo tanto, $V_{i}$ es una intersección de semiplanos, es decir, un polígono **convexo**, que puede ser no acotado. Las regiones cubren el plano sin superponerse y forman la **teselación de Voronoi**.
+
+La clase `Voronoi` la calcula. Sus atributos más útiles son `vertices`, las coordenadas de los vértices de los polígonos, `regions`, una lista con los índices de los vértices de cada región, donde el índice $-1$ indica que la región se escapa al infinito, y `point_region`, que dice qué región le corresponde a cada generador.
+
+**Ejemplo 9.6 – El área tributaria y la razón de extracción de cada pilar:** En un nivel de producción, la roca que queda sobre las galerías descansa en los pilares. La **teoría del área tributaria** supone que cada pilar soporta la columna de roca que está más cerca de él que de sus vecinos, es decir, su región de Voronoi. Si $A_{p}$ es el área de la sección del pilar y $A_{t}$ el área tributaria, la **razón de extracción** local y el esfuerzo medio en el pilar son
+
+::: {.eq-scroll}
+$$
+e = 1 - \frac{A_{p}}{A_{t}} \quad ;\quad \sigma_{p} = \sigma_{v}\,\frac{A_{t}}{A_{p}} = \frac{\sigma_{v}}{1-e}
+\tag{9.5}
+$$
+:::
+
+donde $\sigma_{v}$ es el esfuerzo vertical antes de excavar (Brady y Brown, 2006). Las regiones del borde del nivel son enormes o infinitas, porque no tienen vecinos hacia afuera. Sólo conservaremos las regiones acotadas cuyos vértices caen dentro de la envolvente convexa de los pilares. Para verificarlo usamos una triangulación, cuyo método `find_simplex()` entrega $-1$ para los puntos que quedan fuera:
+
+```{python}
+def tributary_areas(points):
+    """
+    Calcula el área de la región de Voronoi de cada punto interior de una nube.
+
+    Parámetros:
+    -----------
+    points : Arreglo de geometría (m, 2) con las coordenadas de los generadores.
+
+    Retorna:
+    --------
+    La teselación, y un arreglo con el área de cada región, con NaN en las regiones de borde.
+    """
+    tessellation = spatial.Voronoi(points)
+    boundary = spatial.Delaunay(points)
+    areas = np.full(len(points), np.nan)
+    for i, region_i in enumerate(tessellation.point_region):
+        indices_i = tessellation.regions[region_i]
+        if not indices_i or -1 in indices_i:
+            continue
+        polygon_i = tessellation.vertices[indices_i]
+        if np.all(boundary.find_simplex(polygon_i) >= 0):
+            areas[i] = spatial.ConvexHull(polygon_i).volume
+    return tessellation, areas
+```
+
+Usamos `ConvexHull` para el área de cada polígono, y ojo con su nomenclatura: En dos dimensiones el atributo `volume` es el **área** y el atributo `area` es el **perímetro**. Dos pares de filas del archivo comparten coordenadas, así que eliminamos los duplicados antes de teselar:
+
+```{python}
+# Conservamos un generador por posición y calculamos las áreas tributarias.
+pillar_sites = pillars.drop_duplicates(["coord_x", "coord_y"]).reset_index(drop=True)
+tessellation, tributary_m2 = tributary_areas(pillar_sites[["coord_x", "coord_y"]].to_numpy())
+
+# Calculamos la razón de extracción de cada pilar interior.
+pillar_sites = pillar_sites.assign(
+    tributary_m2=tributary_m2,
+    extraction_ratio=lambda data: 1 - data["pillar_area"] / data["tributary_m2"],
+)
+interior = pillar_sites.dropna(subset=["tributary_m2"])
+
+print(f"Pilares interiores: {len(interior)} de {len(pillar_sites)}")
+interior[["pillar_area", "tributary_m2", "extraction_ratio"]].describe().round(3)
+```
+
+La región tributaria mediana es de unos 520 m², la sección mediana de los pilares de unos 346 m² y la razón de extracción mediana de un 34%. Según la ecuación (9.5), un pilar típico soporta cerca de 1.5 veces el esfuerzo vertical previo. La @fig-espacial-voronoi muestra la teselación.
+
+```{python}
+#| label: fig-espacial-voronoi
+#| fig-cap: "Áreas tributarias de los pilares interiores del nivel de producción. (a) Razón de extracción local, en planta. (b) Detalle de la teselación, con los generadores, sus regiones y, en línea discontinua, las aristas de la triangulación de Delaunay."
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.8), layout="constrained")
+points = axes[0].scatter(
+    interior["coord_x"],
+    interior["coord_y"],
+    c=interior["extraction_ratio"],
+    s=8,
+    marker="s",
+    cmap="viridis",
+)
+fig.colorbar(points, ax=axes, label="Razón de extracción", orientation="horizontal", shrink=0.5)
+axes[0].set_title("(a) Razón de extracción", loc="left")
+
+# Dibujamos el detalle de la teselación y de su triangulación dual.
+detail_points = tessellation.points
+spatial.voronoi_plot_2d(
+    tessellation,
+    ax=axes[1],
+    show_vertices=False,
+    line_colors="0.4",
+    point_size=4,
+)
+detail_mesh = spatial.Delaunay(detail_points)
+axes[1].triplot(*detail_points.T, detail_mesh.simplices, color=okabe_ito[0], ls="--", lw=0.8)
+center = np.median(detail_points, axis=0)
+axes[1].set_xlim(center[0] - 50, center[0] + 50)
+axes[1].set_ylim(center[1] - 50, center[1] + 50)
+axes[1].set_title("(b) Voronoi y Delaunay", loc="left")
+# El panel (a) ajusta sus límites y el (b) conserva la ventana cuadrada que fijamos.
+axes[0].set_aspect("equal", adjustable="datalim")
+axes[1].set_aspect("equal", adjustable="box")
+for ax_i in axes:
+    ax_i.set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+plt.show()
+```
+
+La razón de extracción varía de un sector a otro según la geometría del trazado. La teoría del área tributaria es una primera aproximación: Supone un nivel extenso, pilares de igual rigidez y carga puramente vertical. Para un pilar bajo el frente de hundimiento, como vimos en el ejemplo (8.8), el esfuerzo depende además de la posición del frente y se requiere un modelo numérico. En la base de datos, la columna `z_axis_tz_stress` contiene precisamente esa estimación. ◼︎
+
+### La triangulación dual
+
+En la @fig-espacial-voronoi (b) las líneas discontinuas unen dos generadores exactamente cuando sus regiones de Voronoi comparten una arista. El resultado es la **triangulación de Delaunay**, que presentamos en la clase de interpolación mediante la propiedad de la circunferencia vacía. Ambas estructuras son **duales**: Cada vértice de Voronoi es el centro de la circunferencia circunscrita a un triángulo de Delaunay, y el grado de un generador en la triangulación es el número de lados de su polígono.
+
+Podemos entonces identificar los **vecinos naturales** de un pilar sin fijar de antemano un radio de búsqueda. Para ello utilizaremos el atributo `vertex_neighbor_vertices` de la triangulación. Si recordamos la representación de las [matrices dispersas en formato CSR](/clases/data-analytics/computacion-cientifica-en-python/matrices-dispersas-y-computacion-eficiente/), reconoceremos enseguida la forma en que se almacena esta información. Un arreglo, que llamaremos `neighbors`, contiene los índices de los vecinos de todos los pilares, uno a continuación del otro. Un segundo arreglo, `pointer`, indica dónde comienza la lista de cada pilar. Por lo tanto, para contar los vecinos del pilar $i$ basta restar dos posiciones consecutivas de `pointer`:
+
+```{python}
+# Obtenemos los vecinos naturales de cada pilar desde la triangulación.
+pillar_mesh = spatial.Delaunay(pillar_sites[["coord_x", "coord_y"]])
+pointer, neighbors = pillar_mesh.vertex_neighbor_vertices
+degree = np.diff(pointer)[~np.isnan(tributary_m2)]
+
+print(f"Vecinos naturales por pilar interior: media {degree.mean():.2f}")
+```
+
+En promedio obtenemos cerca de $6$ vecinos por pilar interior. Podemos hacernos una idea de dónde viene este número contando las aristas de la triangulación. Si tenemos $m$ vértices, $a$ aristas y $t$ triángulos, la fórmula de Euler para una triangulación plana conexa nos dice que $m-a+t=1$ (hemos excluido la cara exterior). Al contar los tres lados de cada triángulo contamos dos veces las aristas interiores y una sola vez cada una de las $h$ aristas del contorno. De ahí que $3t=2a-h$.
+
+Al eliminar $t$ obtenemos $a=3m-3-h$. Como cada arista une a dos vecinos, el número medio de vecinos de **todos** los vértices es $2a/m=6-2(3+h)/m$. Cuando los vértices del contorno representan una fracción pequeña del total, este promedio se aproxima a $6$. En el cálculo anterior excluimos los pilares cuyas regiones de Voronoi son abiertas, de modo que estamos comparando dos promedios ligeramente distintos.
+
+## La envolvente convexa
+
+Un conjunto $\mathcal{S}$ es **convexo** si el segmento que une cualquier par de sus puntos está contenido en él. La **envolvente convexa** de un conjunto finito de puntos es el menor conjunto convexo que los contiene, o bien, el conjunto de todas sus combinaciones convexas:
+
+::: {.eq-scroll}
+$$
+\mathrm{conv}(\mathcal{P}) = \left\{\sum_{i=1}^{m}\lambda_{i}\,\mathbf{p}_{i} \;:\; \lambda_{i}\geq 0 \;,\; \sum_{i=1}^{m}\lambda_{i}=1\right\}
+\tag{9.6}
+$$
+:::
+
+Es la misma definición de la ecuación (7.61) de la clase de máquinas de soporte vectorial y de la ecuación (10) del artículo de rutas. En el artículo implementamos la cadena monótona de Andrew para calcularla en el plano. Aquí usaremos `ConvexHull`, que emplea la biblioteca Qhull y funciona en cualquier dimensión.
+
+El polígono (o poliedro) resultante admite dos descripciones. La primera enumera sus **vértices**. La segunda lo describe como la intersección de un número finito de semiespacios, uno por cada cara:
+
+::: {.eq-scroll}
+$$
+\mathrm{conv}(\mathcal{P}) = \left\{\mathbf{x} : \mathbf{n}_{k}^{\top}\mathbf{x} + b_{k} \leq 0 \;,\; k = 1,\dots,F\right\}
+\tag{9.7}
+$$
+:::
+
+donde $\mathbf{n}_{k}$ es la normal unitaria exterior de la cara $k$ y $b_{k}$ su desplazamiento. Ambas descripciones están disponibles como atributos, que se resumen en la @tbl-atributos-hull.
+
+| Atributo | Contenido | En 2D | En 3D |
+|---|---|---|---|
+| `vertices` | Índices de los puntos que son vértices | Ordenados en sentido antihorario | Sin orden particular |
+| `simplices` | Índices de los puntos de cada cara | Aristas | Triángulos |
+| `equations` | Filas $(\mathbf{n}_{k}, b_{k})$ de la ecuación (9.7) | Rectas | Planos |
+| `volume` | Medida del interior | Área | Volumen |
+| `area` | Medida de la frontera | Perímetro | Área de la superficie |
+
+: Atributos principales de `ConvexHull`. {#tbl-atributos-hull}
+
+La descripción (9.7) tiene una consecuencia muy práctica: Para saber si un punto está dentro basta evaluar $F$ expresiones lineales, sin recorrer los puntos originales. Definimos la función:
+
+```{python}
+def inside_hull(hull, points, tolerance=1e-9):
+    """
+    Indica qué puntos están dentro de una envolvente convexa.
+
+    Parámetros:
+    -----------
+    hull : Objeto ConvexHull.
+    points : Arreglo de geometría (m, n) con los puntos a evaluar.
+    tolerance : Holgura, en las unidades de las coordenadas.
+
+    Retorna:
+    --------
+    Arreglo booleano de largo m.
+    """
+    normals, offsets = hull.equations[:, :-1], hull.equations[:, -1]
+    signed_distance = np.asarray(points) @ normals.T + offsets
+    return np.all(signed_distance <= tolerance, axis=1)
+```
+
+Como las normales son unitarias, `signed_distance` está en metros, y el argumento `tolerance` permite agregar un margen de seguridad a una geocerca.
+
+### Las áreas de trabajo del artículo de rutas
+
+Los camiones detenidos se acumulan en lugares pequeños: Los frentes de carga, el chancador, el botadero y el taller. El [artículo de rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/) los identifica agrupando los reportes detenidos con DBSCAN, un algoritmo que forma grupos con las zonas donde los puntos son densos, y encierra cada grupo en su envolvente convexa.
+
+**Ejemplo 9.7 – Geocercas de las áreas de trabajo:** Reproducimos la agrupación con los mismos parámetros del artículo, un radio de 25 m y un mínimo de 80 reportes, y construimos una envolvente por área:
+
+```{python}
+# Agrupamos los reportes detenidos en áreas de trabajo.
+stationary_xy = stationary[["x_m", "y_m"]].to_numpy()
+area_labels = DBSCAN(eps=25.0, min_samples=80).fit_predict(stationary_xy)
+
+# Construimos la envolvente convexa de cada área, descartando el ruido.
+work_areas = {
+    label_i: stationary_xy[area_labels == label_i]
+    for label_i in range(area_labels.max() + 1)
+}
+work_hulls = {
+    label_i: spatial.ConvexHull(points_i)
+    for label_i, points_i in work_areas.items()
+}
+
+# Resumimos cada geocerca.
+pd.DataFrame(
+    [
+        {
+            "Área": label_i,
+            "Reportes": len(work_areas[label_i]),
+            "Vértices": len(hull_i.vertices),
+            "Superficie [m2]": hull_i.volume,
+            "Perímetro [m]": hull_i.area,
+        }
+        for label_i, hull_i in work_hulls.items()
+    ]
+).round(0)
+```
+
+Miles de reportes quedan resumidos en poco más de una decena de vértices por área. Ahora usemos las geocercas para medir qué fracción del tiempo pasa la flota en cada una, evaluando **todos** los reportes válidos, detenidos o no:
+
+```{python}
+# Calculamos la fracción de los reportes válidos que cae en cada geocerca.
+all_xy = gps[["x_m", "y_m"]].to_numpy()
+occupancy = pd.Series(
+    {
+        label_i: 100 * inside_hull(hull_i, all_xy).mean()
+        for label_i, hull_i in work_hulls.items()
+    },
+    name="Reportes dentro [%]",
+)
+occupancy.round(1)
+```
+
+Superpongamos las siete geocercas a las trayectorias de los camiones. En el detalle de la @fig-espacial-geocercas podremos distinguir cuáles de los reportes de camiones detenidos determinan el contorno de una de ellas:
+
+```{python}
+#| label: fig-espacial-geocercas
+#| fig-cap: "Áreas de trabajo inferidas desde los reportes detenidos. (a) Ubicación de las siete geocercas sobre los reportes en movimiento. (b) Detalle de una de ellas, con los reportes detenidos, los vértices de la envolvente convexa y sus aristas."
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), width_ratios=[1.6, 1], layout="constrained")
+axes[0].plot(moving["x_m"][::10], moving["y_m"][::10], ".", color="0.75", markersize=1)
+for label_i, hull_i in work_hulls.items():
+    polygon_i = work_areas[label_i][hull_i.vertices]
+    axes[0].fill(*polygon_i.T, color=okabe_ito[1])
+    center_i = polygon_i.mean(axis=0)
+    axes[0].annotate(str(label_i), center_i, xytext=(6, 6), textcoords="offset points")
+axes[0].set_title("(a) Siete áreas de trabajo", loc="left")
+
+detail_points = work_areas[0]
+detail_hull = work_hulls[0]
+closed_i = np.r_[detail_hull.vertices, detail_hull.vertices[:1]]
+axes[1].plot(*detail_points.T, ".", color=okabe_ito[0], markersize=2)
+axes[1].plot(*detail_points[closed_i].T, "o-", color=okabe_ito[1], markersize=4)
+axes[1].set_title("(b) Área 0", loc="left")
+for ax_i in axes:
+    ax_i.set_aspect("equal", adjustable="datalim")
+    ax_i.set_xlabel("Este [m]")
+axes[0].set_ylabel("Norte [m]")
+plt.show()
+```
+
+Imaginemos que aplicamos el mismo procedimiento a los reportes de un camión que recorre una curva cerrada de una rampa. Por definición, la envolvente convexa contendrá el segmento que une la entrada con la salida de la curva, aun cuando ese segmento atraviese el talud. En las áreas de trabajo del ejemplo, bastante más compactas, la aproximación resulta razonable. En el artículo de rutas de acarreo estudiamos también cómo recortar la envolvente cuando unos pocos reportes extremos amplían artificialmente la geocerca. ◼︎
+
+### Envolventes en tres dimensiones
+
+Qhull funciona igual en tres dimensiones, donde las aristas del polígono pasan a ser caras triangulares.
+
+**Ejemplo 9.8 – El volumen de la nube sísmica:** ¿Qué volumen de roca está respondiendo a la minería? Calculemos la envolvente del catálogo completo y la del 95% de los eventos con vecinos más próximos, usando la distancia al décimo vecino como criterio de aislamiento:
+
+```{python}
+# Medimos la distancia de cada evento a su décimo vecino.
+tenth_distance = seismic_tree.query(seismic_xyz, k=11)[0][:, 10]
+
+# Retiramos el 5% de los eventos más aislados.
+core_events = seismic_xyz[tenth_distance <= np.quantile(tenth_distance, 0.95)]
+
+# Comparamos ambas envolventes.
+full_hull = spatial.ConvexHull(seismic_xyz)
+core_hull = spatial.ConvexHull(core_events)
+
+print(f"Envolvente completa: {full_hull.volume / 1e6:.0f} millones de m3")
+print(f"Envolvente sin aislados: {core_hull.volume / 1e6:.0f} millones de m3")
+```
+
+Al retirar el 5% de los eventos, el volumen se reduce a menos de la cuarta parte del original. Para entender la magnitud de esta diferencia, imaginemos que eliminamos todos los eventos interiores y conservamos únicamente los vértices de la envolvente. ¡Obtendríamos exactamente el mismo volumen! En cambio, basta desplazar uno de esos vértices para modificarlo. Si vamos a informar el volumen de la nube sísmica, conviene indicar qué criterio utilizamos para seleccionar los eventos y cuánto varía la estimación al modificarlo. Un evento alejado puede corresponder tanto a un error de localización como a actividad sísmica en otro sector de la mina. ◼︎
+
+### La orientación de una nube de puntos
+
+El módulo `scipy.spatial.transform` contiene la clase `Rotation`, que representa rotaciones en el espacio y permite construirlas desde ángulos de Euler, matrices o cuaterniones. Nos sirve para cambiar de sistema de referencia: Por ejemplo, para mirar una nube de puntos *de frente* al plano que mejor la representa.
+
+**Ejemplo 9.9 – El plano que mejor ajusta la sismicidad:** Si la sismicidad se concentrase sobre una estructura, los eventos estarían cerca de un plano. La descomposición en valores singulares de las coordenadas centradas entrega tres direcciones ortogonales, ordenadas por dispersión. La tercera es la normal del plano de mejor ajuste, y de ella obtenemos el **manteo** (inclinación respecto de la horizontal) y la **dirección de manteo** (acimut hacia donde baja el plano):
+
+```{python}
+# Centramos la nube y obtenemos sus direcciones principales.
+centered = core_events - core_events.mean(axis=0)
+_, singular_values, directions = np.linalg.svd(centered, full_matrices=False)
+
+# Orientamos la normal hacia arriba y calculamos el manteo y la dirección de manteo.
+normal = directions[2] * np.sign(directions[2, 2])
+dip_deg = np.degrees(np.arccos(normal[2]))
+dip_direction_deg = np.degrees(np.arctan2(normal[0], normal[1])) % 360
+
+# Construimos la rotación que lleva la normal del plano al eje vertical.
+rotation, _ = spatial.transform.Rotation.align_vectors([[0, 0, 1]], [normal])
+in_plane = rotation.apply(centered)
+
+print(f"Manteo {dip_deg:.0f}°, dirección de manteo {dip_direction_deg:.0f}°")
+print(f"Desviaciones por dirección: {np.round(singular_values / np.sqrt(len(centered)), 0)} m")
+print(f"Desviación respecto del plano: {in_plane[:, 2].std():.0f} m")
+```
+
+El plano ajustado mantea cerca de 46° hacia el este-sureste. Ahora bien... ¿Qué tan bien se aproxima la nube a un plano? Si los eventos se distribuyesen sobre una superficie prácticamente plana, esperaríamos que la dispersión en la dirección perpendicular a ella fuese pequeña en comparación con las otras dos. Las desviaciones estándar que obtuvimos son de unos 172, 75 y 48 m. La primera se distingue bastante más de las otras dos de lo que se distinguen éstas entre sí.
+
+Dicho de otra forma, podemos identificar con mayor claridad un **eje de elongación** de la nube que un plano. Antes de asociar el manteo calculado a una estructura geológica, podríamos separar los grupos de eventos, por ejemplo mediante HDBSCAN, y repetir el ajuste para cada uno de ellos. ◼︎
+
+## Envolventes convexas y máquinas de soporte vectorial
+
+En la [clase de máquinas de soporte vectorial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/) clasificamos puntos con etiquetas $y_{i}\in\{-1,+1\}$ buscando el hiperplano que deja el mayor margen entre ambas clases. Allí vimos que el problema puede plantearse de manera puramente geométrica: Encontrar los puntos $\mathbf{p}$ y $\mathbf{q}$, uno en la envolvente convexa de cada clase, que estén a la menor distancia posible. Ahora tenemos las herramientas para calcularlo.
+
+La pregunta previa es cuándo existe un hiperplano separador, y la responde un resultado clásico.
+
+::: {.callout-tip}
+## Teorema 9.1 – Del hiperplano separador
+
+*Sean $\mathcal{A},\mathcal{B}\subset\mathbb{R}^{n}$ dos conjuntos convexos, compactos, no vacíos y disjuntos, y sean $\mathbf{p}\in\mathcal{A}$ y $\mathbf{q}\in\mathcal{B}$ puntos que realizan la distancia mínima entre ellos. Entonces el hiperplano perpendicular a $\mathbf{w}=\mathbf{p}-\mathbf{q}$ que pasa por el punto medio del segmento separa estrictamente a $\mathcal{A}$ de $\mathcal{B}$.*
+:::
+
+En efecto, sea $\mathbf{a}\in\mathcal{A}$. Por convexidad, $\mathbf{p}+t(\mathbf{a}-\mathbf{p})$ pertenece a $\mathcal{A}$ para $t\in[0,1]$. Como $\mathbf{p}$ es el punto de $\mathcal{A}$ más cercano a $\mathbf{q}$, la función $g(t)=\left\lVert\mathbf{w}+t(\mathbf{a}-\mathbf{p})\right\rVert^{2}$ alcanza en $[0,1]$ su mínimo en $t=0$, así que $g'(0)=2\,\mathbf{w}^{\top}(\mathbf{a}-\mathbf{p})\geq 0$. Es decir, todos los puntos de $\mathcal{A}$ cumplen $\mathbf{w}^{\top}\mathbf{a}\geq\mathbf{w}^{\top}\mathbf{p}$. El mismo argumento en $\mathcal{B}$ da $\mathbf{w}^{\top}\mathbf{b}\leq\mathbf{w}^{\top}\mathbf{q}$. Finalmente, $\mathbf{w}^{\top}\mathbf{p}-\mathbf{w}^{\top}\mathbf{q}=\left\lVert\mathbf{w}\right\rVert^{2}>0$, de modo que queda una franja de ancho $\left\lVert\mathbf{w}\right\rVert$ entre ambos conjuntos. ◆
+
+El ancho de esa franja es el **margen** de la máquina de soporte vectorial. Escribiendo $\mathbf{p}$ y $\mathbf{q}$ como combinaciones convexas de los vértices de cada envolvente, organizados en las filas de las matrices $\mathbf{A}$ y $\mathbf{B}$, obtenemos el programa cuadrático de la ecuación (7.65):
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\min_{\boldsymbol{\alpha},\,\boldsymbol{\beta}} \quad & \frac{1}{2}\left\lVert\mathbf{A}^{\top}\boldsymbol{\alpha}-\mathbf{B}^{\top}\boldsymbol{\beta}\right\rVert^{2} \\
+\text{s.a.:} \quad & \mathbf{1}^{\top}\boldsymbol{\alpha}=1 \\
+& \mathbf{1}^{\top}\boldsymbol{\beta}=1 \\
+& \boldsymbol{\alpha},\boldsymbol{\beta}\geq\mathbf{0}
+\end{aligned}
+\tag{9.8}
+$$
+:::
+
+Notemos cuánto ganamos al pasar por las envolventes. La formulación original tiene un multiplicador por cada observación. Como todo punto de la nube es combinación convexa de los vértices, la ecuación (9.8) sólo necesita uno por cada **vértice**. La contraparte es que calcular envolventes se vuelve carísimo cuando la dimensión crece, y por eso este camino es útil en el plano o en el espacio, pero no en general.
+
+**Ejemplo 9.10 – La frontera óptima entre dos geocercas:** Las áreas de trabajo del ejemplo (9.7) son disjuntas. Consideremos las dos más próximas y tracemos entre ellas la frontera de máximo margen, por ejemplo para asignar cada reporte intermedio a uno de los dos sectores. Definimos la función que resuelve la ecuación (9.8):
+
+```{python}
+def closest_points_between_hulls(a_points, b_points):
+    """
+    Encuentra los puntos más cercanos entre las envolventes convexas de dos nubes separables.
+
+    Parámetros:
+    -----------
+    a_points : Arreglo de geometría (m_a, n) con la primera nube.
+    b_points : Arreglo de geometría (m_b, n) con la segunda nube.
+
+    Retorna:
+    --------
+    Los puntos p y q, y los pesos de los vértices de cada envolvente.
+    """
+    a_vertices = a_points[spatial.ConvexHull(a_points).vertices]
+    b_vertices = b_points[spatial.ConvexHull(b_points).vertices]
+
+    # Centramos y escalamos las coordenadas para que el optimizador esté bien condicionado.
+    center = np.vstack([a_vertices, b_vertices]).mean(axis=0)
+    scale = np.ptp(np.vstack([a_vertices, b_vertices]), axis=0).max()
+    matrix = np.vstack([a_vertices - center, -(b_vertices - center)]) / scale
+    n_a, n_b = len(a_vertices), len(b_vertices)
+
+    def objective(weights):
+        difference = matrix.T @ weights
+        return 0.5 * difference @ difference, matrix @ difference
+
+    # Cada grupo de pesos debe sumar 1.
+    constraints = [
+        {"type": "eq", "fun": lambda weights: weights[:n_a].sum() - 1},
+        {"type": "eq", "fun": lambda weights: weights[n_a:].sum() - 1},
+    ]
+    result = optimize.minimize(
+        objective,
+        x0=np.r_[np.full(n_a, 1 / n_a), np.full(n_b, 1 / n_b)],
+        jac=True,
+        bounds=[(0, 1)] * (n_a + n_b),
+        constraints=constraints,
+        method="SLSQP",
+        options={"ftol": 1e-14, "maxiter": 500},
+    )
+    if not result.success:
+        raise RuntimeError(result.message)
+
+    alpha, beta = result.x[:n_a], result.x[n_a:]
+    return alpha @ a_vertices, beta @ b_vertices, alpha, beta
+```
+
+Buscamos el par de áreas más próximas y resolvemos:
+
+```{python}
+# Buscamos el par de áreas cuyos reportes están más cerca.
+area_pairs = [
+    (first_i, second_j)
+    for first_i in work_areas
+    for second_j in work_areas
+    if first_i < second_j
+]
+first_area, second_area = min(
+    area_pairs,
+    key=lambda pair: spatial.distance.cdist(work_areas[pair[0]], work_areas[pair[1]]).min(),
+)
+
+# Resolvemos el problema de distancia entre ambas envolventes.
+point_p, point_q, alpha, beta = closest_points_between_hulls(
+    work_areas[first_area],
+    work_areas[second_area],
+)
+normal_vector = point_p - point_q
+midpoint = (point_p + point_q) / 2
+
+print(f"Áreas {first_area} y {second_area}")
+print(f"Variables del problema: {len(alpha) + len(beta)}")
+print(f"Reportes en juego: {len(work_areas[first_area]) + len(work_areas[second_area])}")
+print(f"Margen: {np.linalg.norm(normal_vector):.1f} m")
+```
+
+Miles de reportes se reducen a un par de decenas de variables. Comparemos con `SVC` de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, usando un kernel lineal y un valor muy grande de $C$, que equivale en la práctica a un margen rígido. Para su solución, el margen es $2/\left\lVert\mathbf{w}\right\rVert$:
+
+```{python}
+# Ajustamos una SVM lineal de margen rígido sobre todos los reportes de ambas áreas.
+svm_points = np.vstack([work_areas[first_area], work_areas[second_area]])
+svm_labels = np.r_[
+    np.ones(len(work_areas[first_area])),
+    -np.ones(len(work_areas[second_area])),
+]
+svm_center = svm_points.mean(axis=0)
+svm = SVC(kernel="linear", C=1e6).fit(svm_points - svm_center, svm_labels)
+
+# Calculamos el margen y el ángulo entre ambas normales.
+svm_margin = 2 / np.linalg.norm(svm.coef_)
+cosine = svm.coef_[0] @ normal_vector / np.linalg.norm(svm.coef_) / np.linalg.norm(normal_vector)
+
+print(f"Margen de la SVM: {svm_margin:.1f} m")
+print(f"Ángulo entre las normales: {np.degrees(np.arccos(min(cosine, 1.0))):.2f}°")
+print(f"Vectores de soporte: {len(svm.support_)}")
+```
+
+Los dos caminos llegan a la misma frontera: El margen y la dirección de la normal coinciden salvo por las tolerancias de los solvers. La @fig-espacial-svm muestra la construcción.
+
+```{python}
+#| label: fig-espacial-svm
+#| fig-cap: "La frontera de máximo margen entre dos áreas de trabajo. El segmento une los puntos más cercanos de ambas envolventes, la línea continua es el hiperplano separador y las líneas discontinuas delimitan el margen."
+fig, ax = plt.subplots(figsize=(9, 5.0), layout="constrained")
+for label_i, color_i in zip([first_area, second_area], [okabe_ito[0], okabe_ito[2]]):
+    points_i = work_areas[label_i]
+    vertices_i = work_hulls[label_i].vertices
+    ax.plot(*points_i.T, ".", color=color_i, markersize=2)
+    ax.fill(*points_i[vertices_i].T, facecolor="none", edgecolor=color_i)
+ax.plot(*np.array([point_p, point_q]).T, "o-", color=okabe_ito[1], label="Distancia mínima")
+
+# Trazamos el hiperplano y los bordes del margen, perpendiculares a la normal.
+direction = np.array([-normal_vector[1], normal_vector[0]]) / np.linalg.norm(normal_vector)
+for anchor_i, style_i in [(midpoint, "-"), (point_p, "--"), (point_q, "--")]:
+    line_i = anchor_i + np.outer([-200, 200], direction)
+    ax.plot(*line_i.T, style_i, color="black", linewidth=1)
+ax.set_aspect("equal", adjustable="datalim")
+ax.set_xlabel("Este [m]")
+ax.set_ylabel("Norte [m]")
+ax.legend(loc="best")
+plt.show()
+```
+
+El hiperplano depende sólo de unos pocos puntos de cada área, los **vectores de soporte**. Podríamos mover cualquier otro reporte dentro de su envolvente sin cambiar la frontera. ◼︎
+
+**Ejemplo 9.11 – Cuando las envolventes se intersectan:** ¿Podríamos hacer lo mismo con los pilares, separando los colapsados de los sanos según su esfuerzo y la energía sísmica recibida? El teorema (9.1) exige envolventes disjuntas. Dos envolventes se intersectan si existe un punto que es combinación convexa de ambas, es decir, si el sistema $\mathbf{A}^{\top}\boldsymbol{\alpha}=\mathbf{B}^{\top}\boldsymbol{\beta}$, con las restricciones de la ecuación (9.8), es factible. Eso es un problema de factibilidad lineal, que resolvemos con `linprog()` usando un objetivo nulo:
+
+```{python}
+# Estandarizamos las dos variables y separamos las clases.
+pillar_features = pillars[["z_axis_tz_stress", "seismic_density"]]
+standardized = ((pillar_features - pillar_features.mean()) / pillar_features.std()).to_numpy()
+damaged = standardized[pillars["collapse_flag"] == 1]
+intact = standardized[pillars["collapse_flag"] == 0]
+
+# Planteamos el sistema de igualdades sobre los vértices de ambas envolventes.
+damaged_vertices = damaged[spatial.ConvexHull(damaged).vertices]
+intact_vertices = intact[spatial.ConvexHull(intact).vertices]
+n_damaged, n_intact = len(damaged_vertices), len(intact_vertices)
+equalities = np.vstack(
+    [
+        np.hstack([damaged_vertices.T, -intact_vertices.T]),
+        np.r_[np.ones(n_damaged), np.zeros(n_intact)],
+        np.r_[np.zeros(n_damaged), np.ones(n_intact)],
+    ]
+)
+
+# Resolvemos el problema de factibilidad.
+feasibility = optimize.linprog(
+    c=np.zeros(n_damaged + n_intact),
+    A_eq=equalities,
+    b_eq=[0, 0, 1, 1],
+)
+print(f"Las envolventes se intersectan: {feasibility.success}")
+
+# Contamos cuántos pilares de cada clase caen dentro de la envolvente de la otra.
+print(f"Colapsados dentro de la envolvente sana: "
+      f"{100 * inside_hull(spatial.ConvexHull(intact), damaged).mean():.1f}%")
+print(f"Sanos dentro de la envolvente colapsada: "
+      f"{100 * inside_hull(spatial.ConvexHull(damaged), intact).mean():.1f}%")
+```
+
+El sistema es factible y gran parte de cada clase cae dentro de la envolvente de la otra. No existe una recta que las separe, así que el problema de margen rígido no tiene solución. La clase de máquinas de soporte vectorial ofrece las dos salidas: El **margen blando**, que admite observaciones mal clasificadas a cambio de una penalización, y los **kernels**, que buscan la separación en un espacio de características de mayor dimensión. Calcular las envolventes antes de ajustar un modelo es, entonces, un diagnóstico barato para dos o tres variables. ◼︎
+
+## Familias de funciones especiales {#el-mapa-de-scipy.special}
+
+Supongamos que conocemos la distribución de las leyes de cobre de un yacimiento y nos interesa estimar la proporción de bloques cuya ley excede una ley de corte. Si ajustamos una distribución lognormal, el cálculo se reduce a integrar la densidad de una variable normal estándar hasta un cierto valor. A poco andar nos encontraremos con la integral de $e^{-x^{2}}$, que no admite una primitiva expresable en términos de funciones elementales.
+
+A esta integral, con una elección particular de los límites de integración y de la constante que la multiplica, la conocemos como **función error**. Es un ejemplo de lo que en matemática aplicada se denomina una **función especial**. Muchas de las funciones que estudiaremos a continuación se definen mediante integrales que aparecen reiteradamente en problemas de naturaleza bastante distinta. Otras se obtienen al resolver una ecuación diferencial o una ecuación trascendente.
+
+El módulo `scipy.special` implementa varios cientos de ellas. La mayoría son **funciones universales** (*ufuncs*) de <strong><font color='darkmagenta'>Numpy</font></strong>: Se aplican elemento a elemento sobre arreglos, respetan el *broadcasting* y no requieren ciclos. Las familias que recorreremos están en la @tbl-mapa-special.
+
+| Familia | Se define mediante | Funciones de `scipy.special` |
+|---|---|---|
+| Versiones estables de expresiones elementales | Álgebra | `log1p()`, `expm1()`, `logsumexp()`, `expit()` |
+| Información y entropía | Logaritmos | `entr()`, `rel_entr()`, `xlogy()` |
+| Error y ley normal | Una integral de la campana de Gauss | `erf()`, `erfc()`, `ndtr()`, `ndtri()` |
+| Gamma y beta | Integrales de Euler | `gamma()`, `gammaln()`, `gammainc()`, `betainc()` |
+| Polinomios ortogonales | Ortogonalidad | `eval_legendre()`, `roots_legendre()` |
+| Integral exponencial | Una integral | `exp1()`, `expi()` |
+| Bessel | Una ecuación diferencial | `j0()`, `j1()`, `jn_zeros()`, `i0()`, `k0()` |
+| W de Lambert | Una ecuación trascendente | `lambertw()`, `wrightomega()` |
+
+: Familias de funciones especiales de la clase. {#tbl-mapa-special}
+
+Ojo con las convenciones que utiliza cada autor. Por ejemplo, al buscar la función gamma incompleta en un texto podemos encontrarnos con una integral cuyo valor crece hasta $\Gamma(a)$. Si evaluamos `gammainc()` para el mismo valor de $a>0$, veremos que el resultado a lo más llega a $1$. Como veremos más adelante, <strong><font color='darkmagenta'>Scipy</font></strong> divide la integral por $\Gamma(a)$. Conviene verificar tanto la definición como el orden de los argumentos antes de llevar una expresión del papel a Python.
+
+## Estabilidad numérica
+
+Antes de estudiar estas familias de funciones, hagamos un pequeño experimento... ¿Cuánto vale $\ln(1+10^{-18})$? Si recordamos el desarrollo de Taylor de $\ln(1+x)$ en torno a $x=0$, el primer término es $x$ y el siguiente es $-x^{2}/2$. Para el valor que escogimos, la corrección es del orden de $10^{-36}$, de modo que $10^{-18}$ debiera ser una excelente aproximación.
+
+Ahora bien, un número de punto flotante de doble precisión permite representar unas 16 cifras significativas. Al efectuar primero la suma, $1+10^{-18}$ se redondea a $1$ y terminamos calculando $\ln 1=0$. La función `log1p()` evalúa $\ln(1+x)$ conservando la precisión para valores pequeños de $x$. La función `expm1()` cumple un propósito similar para $e^{x}-1$.
+
+Algo parecido ocurre con los exponentes grandes. La función **logística** y su inversa, la función **logit**, son
+
+::: {.eq-scroll}
+$$
+\mathrm{expit}(x) = \frac{1}{1+e^{-x}} \quad ;\quad \mathrm{logit}(p) = \ln\left(\frac{p}{1-p}\right)
+\tag{9.9}
+$$
+:::
+
+y el logaritmo de una suma de exponenciales, $\ln\sum_{i}e^{a_{i}}$, se calcula de forma estable restando el mayor exponente:
+
+::: {.eq-scroll}
+$$
+\ln\sum_{i}e^{a_{i}} = a_{\max} + \ln\sum_{i}e^{a_{i}-a_{\max}}
+\tag{9.10}
+$$
+:::
+
+que es lo que implementa `logsumexp()`. La función `softmax()` usa la misma idea para transformar puntajes en probabilidades que suman 1.
+
+**Ejemplo 9.12 – Pérdida de precisión y desbordamiento:** Comparemos la evaluación directa de cinco expresiones con el resultado que obtenemos al utilizar las funciones de `scipy.special`:
+
+```{python}
+# Evaluamos cada expresión de forma directa y con scipy.special.
+scores = np.array([1000.0, 1001.0, 999.0])
+
+with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+    comparison = pd.DataFrame(
+        {
+            "Directa": [
+                np.log(1 + 1e-18),
+                np.log(np.sum(np.exp(scores))),
+                1 - special.erf(10.0),
+                np.log(special.gamma(200.0)),
+                0.0 * np.log(0.0),
+            ],
+            "scipy.special": [
+                special.log1p(1e-18),
+                special.logsumexp(scores),
+                special.erfc(10.0),
+                special.gammaln(200.0),
+                special.xlogy(0.0, 0.0),
+            ],
+        },
+        index=["ln(1 + 1e-18)", "ln Σ e^a", "1 − erf(10)", "ln Γ(200)", "0 · ln 0"],
+    )
+
+comparison
+```
+
+En la primera fila recuperamos el $10^{-18}$ que anticipamos con el desarrollo de Taylor. En la tercera ocurre algo parecido. Para $x=10$, la función error está tan próxima a $1$ que al restarla de $1$ obtenemos cero. Si lo que nos interesa es precisamente la pequeña probabilidad que queda en una cola de la distribución, acabamos de perder toda la información que buscábamos. La función `erfc()` permite calcular directamente ese complemento.
+
+En las filas segunda y cuarta, el resultado intermedio se hace demasiado grande antes de que alcancemos a calcular su logaritmo. Es un problema frecuente al trabajar con verosimilitudes. La última fila merece una aclaración aparte. La expresión $0\ln 0$ está indefinida, pero el límite de $x\ln x$ cuando $x$ tiende a cero por la derecha es $0$. Ésta es la convención que utiliza `xlogy()` y que nos permitirá incluir en el cálculo de la entropía especies minerales ausentes en una muestra. ◼︎
+
+### Entropía de un conjunto mineralógico
+
+La **entropía** de una distribución discreta, que estudiamos en el [apunte de teoría de la información](/apuntes/grafos-e-informacion/introduccion-a-la-teoria-de-la-informacion/), mide qué tan repartida está. La función `entr()` calcula el término $-p\ln p$, con el valor correcto en $p=0$, y `rel_entr()` calcula $p\ln(p/q)$, cuya suma es la **divergencia de Kullback–Leibler** entre dos distribuciones:
+
+::: {.eq-scroll}
+$$
+H(\mathbf{p}) = -\sum_{k=1}^{K}p_{k}\ln p_{k} \quad ;\quad D_{\mathrm{KL}}(\mathbf{p}\,\|\,\mathbf{q}) = \sum_{k=1}^{K}p_{k}\ln\frac{p_{k}}{q_{k}}
+\tag{9.11}
+$$
+:::
+
+**Ejemplo 9.13 – La mineralogía de cobre de cada mina:** El archivo <strong><font color='forestgreen'>`mineralogy_log.csv`</font></strong> registra el contenido de distintas fases minerales en muestras de varias minas. Dos alimentaciones con la misma ley de cobre pueden comportarse de manera muy distinta en flotación. Pensemos, por ejemplo, en una alimentación en que predomina la calcopirita y en otra en que el cobre se distribuye entre calcopirita, covelina, calcosina, digenita, bornita y enargita. En esta última, para anticipar la recuperación global tendríamos que conocer cuánto cobre aporta cada especie y cómo se recupera cada una de ellas.
+
+:::: {.dataset-download}
+<a class="dataset-download-btn" href="/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/mineralogy_log.csv" download="mineralogy_log.csv">Descargar mineralogy_log.csv</a>
+:::
+
+El archivo marca los valores ausentes con un guion, así que lo declaramos al leer. Calculamos la composición media de los minerales de cobre de cada mina:
+
+```{python}
+# Definimos las fases de cobre y leemos el registro mineralógico.
+copper_phases = ["ore_cp", "ore_cv", "ore_cc", "ore_dg", "ore_bn", "ore_en"]
+mineralogy = pd.read_csv(
+    "../analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/mineralogy_log.csv",
+    na_values="-",
+)
+
+# Promediamos cada fase por mina y normalizamos para que las proporciones sumen 1.
+composition = (
+    mineralogy
+    .dropna(subset=copper_phases)
+    .groupby("mine")[copper_phases]
+    .mean()
+    .clip(lower=0)
+    .pipe(lambda data: data.div(data.sum(axis=1), axis=0))
+)
+composition.round(3)
+```
+
+La Mina C no aparece porque no tiene registros de estas fases. Ahora calculamos la entropía de cada composición y su divergencia respecto de la composición de la Mina A:
+
+```{python}
+# Calculamos la entropía y la divergencia respecto de la Mina A.
+reference = composition.loc["Mina A"].to_numpy()
+diversity = pd.DataFrame(
+    {
+        "Entropía [nats]": special.entr(composition.to_numpy()).sum(axis=1),
+        "Especies equivalentes": np.exp(special.entr(composition.to_numpy()).sum(axis=1)),
+        "Divergencia con Mina A": special.rel_entr(composition.to_numpy(), reference).sum(axis=1),
+    },
+    index=composition.index,
+)
+diversity.round(3)
+```
+
+La exponencial de la entropía tiene una lectura directa: Es el número de especies **igualmente abundantes** que tendrían la misma diversidad. La @fig-especiales-mineralogia muestra las composiciones que hay detrás de esos números.
+
+```{python}
+#| label: fig-especiales-mineralogia
+#| fig-cap: "Composición media de los minerales de cobre en las minas con registros, como fracción del total de las seis fases."
+phase_names = ["Calcopirita", "Covelina", "Calcosina", "Digenita", "Bornita", "Enargita"]
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+left = np.zeros(len(composition))
+for phase_i, name_i in zip(copper_phases, phase_names):
+    ax.barh(composition.index, composition[phase_i], left=left, label=name_i)
+    left += composition[phase_i].to_numpy()
+ax.set_xlabel("Fracción de los minerales de cobre")
+ax.set_xlim(0, 1)
+fig.legend(loc="outside upper center", ncols=6, handlelength=1)
+plt.show()
+```
+
+Las minas A y D tienen entropías muy parecidas. En la primera predomina la calcopirita y en la segunda, la covelina y la digenita. Imaginemos por un momento que intercambiamos las columnas de calcopirita y enargita en una de las composiciones. Como lo único que hicimos fue cambiar el orden de los sumandos, la entropía se mantendría exactamente igual. Difícilmente nos daría lo mismo hacer ese cambio en la alimentación de la planta, pues la enargita aporta arsénico. Para comparar las composiciones mediante la divergencia sí debemos hacer coincidir las especies de ambas muestras, columna por columna. ◼︎
+
+## La función error y la ley normal
+
+La **función error** y su complemento son
+
+::: {.eq-scroll}
+$$
+\mathrm{erf}(x) = \frac{2}{\sqrt{\pi}}\int_{0}^{x}e^{-t^{2}}\,\mathrm{d}t \quad ;\quad \mathrm{erfc}(x) = 1-\mathrm{erf}(x)
+\tag{9.12}
+$$
+:::
+
+La integral no tiene primitiva elemental. Con un cambio de variable se obtiene la función de distribución de la normal estándar, que `scipy.special` llama `ndtr()`:
+
+::: {.eq-scroll}
+$$
+\Phi(z) = \frac{1}{\sqrt{2\pi}}\int_{-\infty}^{z}e^{-t^{2}/2}\,\mathrm{d}t = \frac{1}{2}\,\mathrm{erfc}\left(-\frac{z}{\sqrt{2}}\right)
+\tag{9.13}
+$$
+:::
+
+Su inversa es `ndtri()`, y `log_ndtr()` calcula $\ln\Phi(z)$ sin perder precisión en las colas. El objeto `stats.norm` usa estas mismas funciones por debajo: Las de `scipy.special` son más directas y más rápidas cuando sólo necesitamos evaluar.
+
+**Ejemplo 9.14 – Tonelaje y ley sobre la ley de corte:** Si la ley $G$ de los bloques sigue una distribución **lognormal**, es decir, $\ln G\sim\mathcal{N}(\mu,\sigma^{2})$, la fracción de bloques sobre una ley de corte $c$ y la ley media de esos bloques tienen expresiones cerradas:
+
+::: {.eq-scroll}
+$$
+T(c) = \Phi\left(\frac{\mu-\ln c}{\sigma}\right) \quad ;\quad \overline{g}(c) = \frac{e^{\mu+\sigma^{2}/2}}{T(c)}\,\Phi\left(\frac{\mu+\sigma^{2}-\ln c}{\sigma}\right)
+\tag{9.14}
+$$
+:::
+
+Volvamos al modelo de bloques del pórfido de cobre que utilizamos en las clases anteriores. Al calcular la fracción de bloques que supera la ley de corte estamos asignando el mismo peso a cada bloque. Si todos representan el mismo tonelaje, esta fracción coincide con la fracción del tonelaje que enviaríamos a planta. Si variase la densidad de la roca o tuviésemos bloques de distinto volumen, tendríamos que ponderar tanto el conteo como el cálculo de la ley media por las toneladas de cada bloque. Trabajaremos con el primer supuesto:
+
+:::: {.dataset-download}
+<a class="dataset-download-btn" href="/clases/data-analytics/computacion-cientifica-en-python/interpolacion-y-estimacion-espacial/datasets/blocks_3d.csv" download="blocks_3d.csv">Descargar blocks_3d.csv</a>
+:::
+
+Ajustamos $\mu$ y $\sigma$ como la media y la desviación estándar del logaritmo de la ley, y comparamos las curvas del modelo con las empíricas:
+
+```{python}
+# Leemos el modelo de bloques y ajustamos los parámetros lognormales.
+block_model = pd.read_csv("../interpolacion-y-estimacion-espacial/datasets/blocks_3d.csv")
+grades = block_model["Cu"].to_numpy()
+log_mean, log_std = np.log(grades).mean(), np.log(grades).std()
+
+# Evaluamos las curvas del modelo y las empíricas sobre una grilla de leyes de corte.
+cutoffs = np.linspace(0.05, 2.0, 80)
+z_values = (log_mean - np.log(cutoffs)) / log_std
+model_tonnage = special.ndtr(z_values)
+model_grade = (
+    np.exp(log_mean + log_std**2 / 2) * special.ndtr(z_values + log_std) / model_tonnage
+)
+data_tonnage = np.array([(grades >= cutoff_i).mean() for cutoff_i in cutoffs])
+data_grade = np.array([grades[grades >= cutoff_i].mean() for cutoff_i in cutoffs])
+```
+
+Para cada ley de corte hemos calculado dos cantidades. En la @fig-especiales-lognormal compararemos por separado la fracción de bloques que enviaríamos a planta y la ley media con que la alimentaríamos:
+
+```{python}
+#| label: fig-especiales-lognormal
+#| fig-cap: "Curvas de tonelaje y ley media sobre la ley de corte en el modelo de bloques, comparadas con las del modelo lognormal. (a) Fracción de bloques sobre el corte. (b) Ley media de esos bloques."
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), layout="constrained")
+for ax_i, data_i, model_i in zip(
+    axes,
+    [data_tonnage, data_grade],
+    [model_tonnage, model_grade],
+):
+    ax_i.plot(cutoffs, data_i, label="Bloques")
+    ax_i.plot(cutoffs, model_i, "--", label="Lognormal")
+    ax_i.legend()
+axes[0].set_title("(a) Tonelaje", loc="left")
+axes[0].set_ylabel("Fracción sobre el corte")
+axes[1].set_title("(b) Ley media", loc="left")
+axes[1].set_ylabel("Ley de cobre [%]")
+fig.supxlabel("Ley de corte [%Cu]")
+plt.show()
+```
+
+Para una ley de corte de 0.5%, la ley media de los bloques seleccionados es de aproximadamente 0.92%. Con el ajuste lognormal obtenemos 1.04%. La diferencia parece pequeña hasta que hacemos el balance de cobre. Por cada 1000 t de mineral seleccionado estaríamos estimando 10.4 t de cobre contenido en lugar de las 9.2 t que obtenemos de los bloques.
+
+¿Cómo se explica esta diferencia si la curva de tonelaje se ajusta tan bien? Al contar bloques, uno de 2% de cobre contribuye tanto como uno de 0.6%. Al calcular el metal contenido, en cambio, el primero aporta más del triple que el segundo. El logaritmo de las leyes exhibe cierta asimetría negativa y el modelo lognormal asigna demasiado peso a las leyes altas. A medida que aumentamos la ley de corte, la discrepancia en la ley media se acentúa, con el consiguiente efecto sobre la estimación de los ingresos del plan.
+
+Invirtamos ahora el problema... ¿Qué ley de corte tendríamos que utilizar para enviar a planta el 20% de los bloques? Calculemos el cuantil correspondiente con la función inversa de la distribución normal y comparémoslo con el cuantil empírico:
+
+```{python}
+# Despejamos la ley de corte que deja un 20% de los bloques sobre ella.
+target_fraction = 0.20
+model_cutoff = np.exp(log_mean - log_std * special.ndtri(target_fraction))
+
+print(f"Ley de corte del modelo: {model_cutoff:.3f}%")
+print(f"Cuantil empírico: {np.quantile(grades, 1 - target_fraction):.3f}%")
+```
+
+Ambos valores difieren muy poco, como esperábamos para una pregunta que sólo involucra tonelaje. Si la decisión dependiera del metal contenido, usaríamos la curva empírica o un modelo que reproduzca mejor la cola superior. ◼︎
+
+## Las funciones gamma y beta
+
+La **función gamma** extiende el factorial a los números reales y complejos:
+
+::: {.eq-scroll}
+$$
+\Gamma(a) = \int_{0}^{\infty}t^{a-1}e^{-t}\,\mathrm{d}t
+\tag{9.15}
+$$
+:::
+
+Integrando por partes se obtiene $\Gamma(a+1)=a\,\Gamma(a)$ y, como $\Gamma(1)=1$, resulta $\Gamma(n+1)=n!$ para $n$ natural. Si detenemos la integral en un valor $x$ y la normalizamos, obtenemos la **función gamma incompleta regularizada**, que `scipy.special` llama `gammainc()`, y su complemento, `gammaincc()`:
+
+::: {.eq-scroll}
+$$
+P(a,x) = \frac{1}{\Gamma(a)}\int_{0}^{x}t^{a-1}e^{-t}\,\mathrm{d}t \quad ;\quad Q(a,x) = 1-P(a,x)
+\tag{9.16}
+$$
+:::
+
+$P(a,x)$ es una función creciente de $x$ que va de 0 a 1. Es, de hecho, la función de distribución de una variable gamma de forma $a$. La función `gammaincinv()` la invierte.
+
+### La distribución de Rosin–Rammler
+
+La fragmentación de una tronadura suele describirse con la distribución de **Rosin–Rammler** (1933), que entrega la fracción en masa del material de tamaño menor que $d$:
+
+::: {.eq-scroll}
+$$
+F(d) = 1-\exp\left[-\left(\frac{d}{d_{c}}\right)^{n}\right]
+\tag{9.17}
+$$
+:::
+
+donde $d_{c}$ es el **tamaño característico**, bajo el cual queda el 63.2% de la masa, y $n$ es el **índice de uniformidad**. Para calcular el momento de orden $k$ podemos efectuar el cambio de variable $u=(d/d_{c})^{n}$. Con este cambio, la fracción de masa en el intervalo diferencial se escribe como $e^{-u}\,\mathrm{d}u$ y $d^{k}=d_{c}^{k}u^{k/n}$. Al integrar el producto entre $0$ e infinito reconocemos la función gamma de la ecuación (9.15):
+
+::: {.eq-scroll}
+$$
+\mathrm{E}\left[d^{k}\right] = d_{c}^{k}\,\Gamma\left(1+\frac{k}{n}\right) \quad ;\quad k > -n
+\tag{9.18}
+$$
+:::
+
+**Ejemplo 9.15 – La granulometría de una pila tronada:** En la [clase de procesamiento de imágenes](/clases/data-analytics/computacion-cientifica-en-python/procesamiento-y-manipulacion-de-imagenes/) segmentamos la fotografía de una pila. Partiremos de los tamaños de los fragmentos visibles de ese ejercicio:
+
+:::: {.dataset-download}
+<a class="dataset-download-btn" href="/clases/data-analytics/computacion-cientifica-en-python/procesamiento-y-manipulacion-de-imagenes/datasets/blasted_muckpile_fragments.csv" download="blasted_muckpile_fragments.csv">Descargar blasted_muckpile_fragments.csv</a>
+:::
+
+Supondremos que la masa de cada fragmento es proporcional al cubo de su diámetro equivalente. Con ese supuesto construimos la curva de masa acumulada y ajustamos la ecuación (9.17), que se vuelve una recta al graficar $\ln[-\ln(1-F)]$ contra $\ln d$:
+
+```{python}
+# Leemos los diámetros equivalentes visibles y los ordenamos.
+fragments = pd.read_csv(
+    "../procesamiento-y-manipulacion-de-imagenes/datasets/blasted_muckpile_fragments.csv"
+)
+diameters = np.sort(fragments["visible_eq_diameter_cm"].to_numpy())
+
+# Acumulamos la masa, proporcional al cubo del diámetro.
+passing = np.cumsum(diameters**3) / np.sum(diameters**3)
+
+# Ajustamos la recta, excluyendo los extremos donde el logaritmo diverge.
+fit_mask = passing < 0.999
+uniformity, intercept = np.polyfit(
+    np.log(diameters[fit_mask]),
+    np.log(-special.log1p(-passing[fit_mask])),
+    deg=1,
+)
+size_c = np.exp(-intercept / uniformity)
+
+# Calculamos el P80 y el tamaño medio en masa con las funciones gamma.
+p80 = size_c * special.gammaincinv(1.0, 0.8) ** (1 / uniformity)
+mean_size = size_c * special.gamma(1 + 1 / uniformity)
+
+print(f"n = {uniformity:.2f}, tamaño característico = {size_c:.1f} cm")
+print(f"P80 = {p80:.1f} cm, tamaño medio en masa = {mean_size:.1f} cm")
+```
+
+Para calcular el $P_{80}$ igualamos la ecuación (9.17) a $0.8$. Al despejar el diámetro obtenemos $d_{c}[-\ln(0.2)]^{1/n}$. Entonces... ¿De dónde salió la función `gammaincinv()` que utilizamos en el código? Al hacer $a=1$ en la ecuación (9.16) obtenemos $P(1,x)=1-e^{-x}$, de manera que `gammaincinv(1, 0.8)` devuelve precisamente $-\ln(0.2)$. Para el tamaño medio basta hacer $k=1$ en la ecuación (9.18).
+
+Podemos ir un poco más allá y calcular cuánto aportan al tamaño medio los fragmentos que pasan por una abertura determinada. Al acotar la integral del primer momento por el diámetro de la abertura obtenemos
+
+::: {.eq-scroll}
+$$
+\frac{\mathrm{E}\left[d\,\mathbf{1}\{d\leq x\}\right]}{\mathrm{E}\left[d\right]} = P\left(1+\frac{1}{n},\,\left(\frac{x}{d_{c}}\right)^{n}\right)
+\tag{9.19}
+$$
+:::
+
+Calculamos para algunas aberturas la masa que pasa y su contribución al tamaño medio:
+
+```{python}
+# Evaluamos la masa pasante y la contribución al tamaño medio en algunas aberturas.
+openings = np.array([20.0, 30.0, 40.0, 50.0, 60.0])
+reduced = (openings / size_c) ** uniformity
+
+pd.DataFrame(
+    {
+        "Abertura [cm]": openings,
+        "Masa pasante [%]": 100 * special.gammainc(1.0, reduced),
+        "Aporte al tamaño medio [%]": 100 * special.gammainc(1 + 1 / uniformity, reduced),
+    }
+).round(1)
+```
+
+Para una misma abertura, el porcentaje que aportan los fragmentos pasantes al tamaño medio es menor que el porcentaje de la masa que representan. En efecto, al calcular el primer momento ponderamos la masa de cada fragmento por su diámetro. Volvamos a la curva granulométrica y examinemos también la recta que utilizamos para estimar los parámetros del modelo (@fig-especiales-fragmentacion):
+
+```{python}
+#| label: fig-especiales-fragmentacion
+#| fig-cap: "Curva granulométrica en masa de los fragmentos visibles y ajuste de Rosin–Rammler. (a) Curva acumulada, con el P80 marcado. (b) Linealización usada en el ajuste."
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), layout="constrained")
+size_grid = np.linspace(diameters[0], diameters[-1], 200)
+axes[0].plot(diameters, 100 * passing, ".", label="Fragmentos")
+axes[0].plot(size_grid, -100 * special.expm1(-((size_grid / size_c) ** uniformity)), label="Ajuste")
+axes[0].axvline(p80, color="0.5", linestyle=":", label="P80")
+axes[0].set_xlabel("Diámetro equivalente [cm]")
+axes[0].set_ylabel("Masa pasante [%]")
+axes[0].set_title("(a) Curva acumulada", loc="left")
+axes[0].legend()
+axes[1].plot(np.log(diameters[fit_mask]), np.log(-special.log1p(-passing[fit_mask])), ".")
+axes[1].plot(np.log(size_grid), uniformity * np.log(size_grid / size_c))
+axes[1].set_xlabel(r"$\ln d$")
+axes[1].set_ylabel(r"$\ln[-\ln(1-F)]$")
+axes[1].set_title("(b) Linealización", loc="left")
+plt.show()
+```
+
+El ajuste reproduce bastante bien la parte central de la curva. Para interpretar las diferencias en los extremos conviene recordar cómo construimos la curva experimental. Si dos fragmentos tienen diámetros equivalentes en razón de $2$ a $1$, al primero le asignamos ocho veces la masa del segundo. Por lo tanto, un error al delimitar uno de los fragmentos grandes puede modificar apreciablemente el porcentaje pasante. En el otro extremo, los finos que quedan por debajo de la resolución de la fotografía ni siquiera entran al cálculo. A esto se suma que sólo observamos la superficie de la pila. ◼︎
+
+### Conteos de Poisson y la fórmula de Erlang
+
+Si las llegadas a un equipo ocurren de manera independiente, a una tasa constante, el número $N$ de llegadas en un intervalo sigue una distribución de **Poisson** de media $\lambda$. Su función de distribución es una gamma incompleta:
+
+::: {.eq-scroll}
+$$
+\Pr(N\leq k) = \sum_{j=0}^{k}\frac{\lambda^{j}e^{-\lambda}}{j!} = Q(k+1,\lambda)
+\tag{9.20}
+$$
+:::
+
+que `scipy.special` calcula con `pdtr(k, λ)`. Si un punto de atención tiene $c$ posiciones, la **carga ofrecida** $a$ es el producto de la tasa de llegada por el tiempo medio de servicio, y los clientes que encuentran todo ocupado se van, la probabilidad de encontrarlo completo es la **fórmula B de Erlang**:
+
+::: {.eq-scroll}
+$$
+B(c,a) = \frac{a^{c}/c!}{\sum_{j=0}^{c}a^{j}/j!}
+\tag{9.21}
+$$
+:::
+
+**Ejemplo 9.16 – Las llegadas al chancador primario:** El archivo <strong><font color='forestgreen'>`ciclos_de_acarreo.csv`</font></strong> registra los ciclos de la flota que generó el GPS. El diagrama de la @fig-especiales-chancador muestra el sistema que estudiaremos.
+
+:::: {.dataset-download}
+<a class="dataset-download-btn" href="/articulos/datasets/ciclos_de_acarreo.csv" download="ciclos_de_acarreo.csv">Descargar ciclos_de_acarreo.csv</a>
+:::
+
+```{mermaid}
+%%| label: fig-especiales-chancador
+%%| fig-cap: "Los camiones cargados llegan al chancador primario, descargan si la posición está libre y vuelven vacíos al frente."
+flowchart LR
+    A["Frentes<br/>de carga"] --> B["Camiones<br/>cargados"]
+    B --> C["Posición de<br/>descarga"]
+    C --> D["Chancador<br/>primario"]
+    C --> A
+    classDef data fill:#1E3A5F,stroke:#60A5FA,color:#FFFFFF
+    classDef step fill:#374151,stroke:#9CA3AF,color:#FFFFFF
+    classDef main fill:#8B1E2D,stroke:#F19CA8,color:#FFFFFF
+    class A data
+    class B,C step
+    class D main
+```
+
+Calculamos la tasa de llegada y el tiempo que cada camión ocupa la descarga, desde que comienza a descargar hasta que cierra el ciclo. Después contamos las llegadas por cada hora completa:
+
+```{python}
+# Leemos los ciclos que descargan en el chancador, ordenados por instante de descarga.
+crusher = (
+    pd.read_csv(
+        "../../../../articulos/datasets/ciclos_de_acarreo.csv",
+        parse_dates=["t_dump_start", "t_cycle_end"],
+    )
+    .query("sink == 'Chancador primario'")
+    .sort_values("t_dump_start")
+)
+
+# Calculamos las llegadas por hora, descartando las horas incompletas de los extremos.
+hourly = crusher.resample("h", on="t_dump_start").size().iloc[1:-1]
+service_min = (crusher["t_cycle_end"] - crusher["t_dump_start"]).dt.total_seconds().mean() / 60
+rate_per_hour = hourly.mean()
+offered_load = rate_per_hour * service_min / 60
+
+print(f"Llegadas por hora: media {rate_per_hour:.1f}, varianza {hourly.var():.1f}")
+print(f"Ocupación media: {service_min:.2f} min, carga ofrecida: {offered_load:.2f}")
+```
+
+En una distribución de Poisson la media y la varianza coinciden. Aquí la varianza es menos de un tercio de la media, lo que ya es una señal de alerta: Las llegadas son mucho más **regulares** que las de un proceso de Poisson. Comparemos las frecuencias observadas con las del modelo y evaluemos la fórmula (9.21), que puede escribirse como el cociente entre la probabilidad puntual y la acumulada de Poisson:
+
+```{python}
+# Comparamos la distribución empírica de las llegadas con la de Poisson.
+counts = np.arange(0, hourly.max() + 1)
+empirical_cdf = np.array([(hourly <= count_i).mean() for count_i in counts])
+poisson_cdf = special.pdtr(counts, rate_per_hour)
+
+# Evaluamos la fórmula B de Erlang para una, dos y tres posiciones de descarga.
+positions = np.array([1, 2, 3])
+poisson_pmf = np.exp(special.xlogy(positions, offered_load) - special.gammaln(positions + 1))
+blocking = poisson_pmf * np.exp(-offered_load) / special.pdtr(positions, offered_load)
+
+pd.DataFrame({"Posiciones": positions, "Probabilidad de encontrar todo ocupado": blocking}).round(3)
+```
+
+Para un mismo número de llegadas $k$, comparemos la fracción de horas en que llegaron a lo más $k$ camiones con la probabilidad que les asigna el modelo de Poisson (@fig-especiales-poisson):
+
+```{python}
+#| label: fig-especiales-poisson
+#| fig-cap: "Función de distribución de las llegadas por hora al chancador primario, observada y según el modelo de Poisson con la misma media."
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.step(counts, empirical_cdf, where="post", label="Observada")
+ax.step(counts, poisson_cdf, where="post", linestyle="--", label="Poisson")
+ax.set_xlabel("Llegadas en una hora")
+ax.set_ylabel("Probabilidad acumulada")
+ax.legend(loc="upper left")
+plt.show()
+```
+
+En la @fig-especiales-poisson podemos apreciar cuánto más concentrados están los conteos observados en torno a su media. Recordemos que los camiones pertenecen a una flota pequeña y recorren un circuito cerrado. Para que el mismo camión vuelva a descargar tiene que salir del chancador, viajar vacío, cargar y regresar. La duración de ese ciclo restringe los instantes en que puede volver a presentarse en la descarga.
+
+Hay otro detalle interesante en la aplicación de la fórmula de Erlang. Imaginemos que un camión llega al chancador y encuentra todas las posiciones ocupadas... ¿Qué hace el operador? En el modelo de la ecuación (9.21) el camión abandona el sistema. En la operación que estamos estudiando se incorpora a la cola y, una vez que descarga, vuelve al circuito. Podemos utilizar la fórmula para estudiar cuánto cambia la probabilidad de bloqueo al agregar una posición bajo el supuesto de llegadas de Poisson. Para estimar los minutos que ahorraríamos en cola tendríamos que representar también la espera y el retorno de los camiones, por ejemplo mediante una simulación del ciclo de transporte. ◼︎
+
+### La función beta
+
+La **función beta** y la **función beta incompleta regularizada** son
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+B(a,b) &= \int_{0}^{1}t^{a-1}(1-t)^{b-1}\,\mathrm{d}t = \frac{\Gamma(a)\,\Gamma(b)}{\Gamma(a+b)} \\
+I_{x}(a,b) &= \frac{1}{B(a,b)}\int_{0}^{x}t^{a-1}(1-t)^{b-1}\,\mathrm{d}t
+\end{aligned}
+\tag{9.22}
+$$
+:::
+
+La función `betainc()` evalúa $I_{x}(a,b)$, que corresponde a la función de distribución de una variable aleatoria beta de parámetros $a$ y $b$. Su inversa respecto de $x$, `betaincinv()`, nos permite calcular cuantiles de esta distribución.
+
+Volvamos a los pilares del nivel de producción. Supongamos que, dentro de un sector, cada pilar tiene una misma probabilidad $p$ de colapsar y que, dado $p$, los colapsos son independientes. Si observamos $k$ colapsos entre $m$ pilares, la verosimilitud de $p$ es proporcional a $p^{k}(1-p)^{m-k}$. Para representar nuestra incertidumbre inicial acerca de $p$ utilizaremos la distribución a priori de Jeffreys, $\mathrm{Beta}(1/2,1/2)$, cuya densidad es proporcional a $p^{-1/2}(1-p)^{-1/2}$.
+
+Al multiplicar ambas expresiones sumamos los exponentes de $p$ y de $1-p$. Reconocemos así la densidad de una distribución a posteriori $\mathrm{Beta}(k+1/2,m-k+1/2)$. De aquí provienen los dos $0.5$ que aparecerán en el código del ejemplo siguiente.
+
+**Ejemplo 9.17 – La fracción de pilares colapsados por sector:** Dividamos el nivel en tres sectores con igual número de pilares según su coordenada norte y calculemos un intervalo de credibilidad de 95% para cada proporción:
+
+```{python}
+# Dividimos el nivel en tres sectores según la coordenada norte.
+sectors = (
+    pillars
+    .assign(sector=pd.qcut(pillars["coord_y"], q=3, labels=["Sur", "Centro", "Norte"]))
+    .groupby("sector", observed=True)["collapse_flag"]
+    .agg(["sum", "count"])
+)
+
+# Calculamos los cuantiles de la distribución posterior de cada proporción.
+shape_a = sectors["sum"] + 0.5
+shape_b = sectors["count"] - sectors["sum"] + 0.5
+sectors["proportion"] = sectors["sum"] / sectors["count"]
+sectors["lower"] = special.betaincinv(shape_a, shape_b, 0.025)
+sectors["upper"] = special.betaincinv(shape_a, shape_b, 0.975)
+sectors.round(3)
+```
+
+La proporción observada de colapsos es considerablemente menor en el sector Sur. Los intervalos del Centro y del Norte apenas se superponen. Si nos interesara comparar estos dos sectores, podríamos obtener muestras de sus respectivas distribuciones a posteriori y calcular, para cada par de valores simulados, la diferencia entre ambas probabilidades. Así podríamos estimar, por ejemplo, la probabilidad de que la proporción del Centro exceda a la del Norte.
+
+Recordemos, eso sí, la concentración espacial del daño que observamos en el ejemplo (9.1). Si después de dividir el nivel en sectores persistiese una dependencia positiva entre pilares vecinos, observar diez pilares contiguos podría aportarnos bastante menos información que observar diez pilares alejados unos de otros. En esas condiciones los intervalos calculados bajo el supuesto de independencia podrían resultar demasiado estrechos. ◼︎
+
+## Polinomios ortogonales y cuadratura de Gauss
+
+Los **polinomios de Legendre** $P_{n}$ son ortogonales en $[-1,1]$, es decir, $\int_{-1}^{1}P_{m}(x)\,P_{n}(x)\,\mathrm{d}x=0$ si $m\neq n$. Su aplicación más importante es la **cuadratura de Gauss**: Si elegimos como nodos $x_{i}$ las $N$ raíces de $P_{N}$, existen pesos positivos $w_{i}$ tales que la aproximación
+
+::: {.eq-scroll}
+$$
+\int_{-1}^{1}f(x)\,\mathrm{d}x \approx \sum_{i=1}^{N}w_{i}\,f(x_{i})
+\tag{9.23}
+$$
+:::
+
+es **exacta** para todo polinomio de grado menor o igual que $2N-1$. La función `roots_legendre()` entrega los nodos y los pesos. Para un intervalo $[a,b]$ basta el cambio de variable $x\longmapsto \tfrac{a+b}{2}+\tfrac{b-a}{2}x$. Los programas de elementos finitos, incluido <strong><font color='darkmagenta'>scikit-fem</font></strong> en la clase anterior, integran así las formas bilineales sobre cada elemento.
+
+**Ejemplo 9.18 – Precisión de la cuadratura de Gauss–Legendre:** Estudiemos cómo varía el error al aumentar el número de nodos. Integraremos un polinomio de grado $5$ y la fracción de material retenido sobre una abertura de tamaño $d$, dada por $1-F(d)$ en el modelo de Rosin–Rammler del ejemplo (9.15). Para esta última integral consideraremos aberturas entre 0 y 80 cm. Definamos primero una función que efectúe el cambio de intervalo y calcule la suma ponderada:
+
+```{python}
+def gauss_integral(function, a, b, n_nodes):
+    """
+    Aproxima la integral de una función en [a, b] con la cuadratura de Gauss–Legendre.
+
+    Parámetros:
+    -----------
+    function : Función vectorizada de una variable.
+    a : Límite inferior.
+    b : Límite superior.
+    n_nodes : Número de nodos.
+
+    Retorna:
+    --------
+    Aproximación de la integral.
+    """
+    nodes, weights = special.roots_legendre(n_nodes)
+    half_width = (b - a) / 2
+    return half_width * np.sum(weights * function(half_width * nodes + (a + b) / 2))
+```
+
+El valor de referencia de la segunda integral sale de la función gamma incompleta, pues $\int_{0}^{L}[1-F(d)]\,\mathrm{d}d$ es igual a $d_{c}\,\Gamma(1+1/n)\,P\left(1/n,(L/d_{c})^{n}\right)$:
+
+```{python}
+# Definimos las dos funciones a integrar y sus valores exactos.
+polynomial = lambda x: 6 * x**5 - 2 * x**3 + 1
+retained = lambda d: np.exp(-((d / size_c) ** uniformity))
+exact_polynomial = 2**6 - 2**4 / 2 + 2
+exact_retained = mean_size * special.gammainc(1 / uniformity, (80.0 / size_c) ** uniformity)
+
+# Medimos el error de la cuadratura al aumentar el número de nodos.
+pd.DataFrame(
+    [
+        {
+            "Nodos": n_i,
+            "Error polinomio": abs(gauss_integral(polynomial, 0, 2, n_i) - exact_polynomial),
+            "Error Rosin–Rammler": abs(gauss_integral(retained, 0, 80, n_i) - exact_retained),
+        }
+        for n_i in [2, 3, 5, 10, 20]
+    ]
+)
+```
+
+Con tres nodos el polinomio de grado 5 queda integrado con la precisión de la máquina, como anunciaba la condición $2N-1=5$. La segunda función no es un polinomio y el error disminuye gradualmente al agregar nodos. ◼︎
+
+## La integral exponencial
+
+La **integral exponencial** $E_{1}$, que `scipy.special` llama `exp1()`, es
+
+::: {.eq-scroll}
+$$
+E_{1}(u) = \int_{u}^{\infty}\frac{e^{-t}}{t}\,\mathrm{d}t \quad ;\quad u>0
+\tag{9.24}
+$$
+:::
+
+En hidrogeología se conoce como la **función de pozo** $W(u)$. Theis (1935) demostró que el abatimiento $s$ a una distancia $r$ de un pozo que bombea un caudal constante $Q$, en un acuífero confinado, homogéneo e infinito, de transmisividad $T$ y coeficiente de almacenamiento $S$, es
+
+::: {.eq-scroll}
+$$
+s(r,t) = \frac{Q}{4\pi T}\,E_{1}(u) \quad ;\quad u = \frac{r^{2}S}{4Tt}
+\tag{9.25}
+$$
+:::
+
+Para $u$ pequeño, $E_{1}(u)\approx-\gamma-\ln u$, donde $\gamma\approx 0.5772$ es la constante de Euler–Mascheroni, disponible como `np.euler_gamma`. Es la aproximación de Cooper y Jacob.
+
+**Ejemplo 9.19 – El cono de abatimiento en el tiempo:** Volvamos al pozo del ejemplo (8.3): 30 cm de diámetro, 1100 m³/d, transmisividad de 50 m²/d y un borde de carga constante a 500 m. Allí resolvimos el régimen estacionario, cuya solución analítica es la de **Thiem**, $s=\frac{Q}{2\pi T}\ln(R/r)$. ¿Cuánto demora en formarse ese cono? Supondremos un coeficiente de almacenamiento ilustrativo de $S=2\times 10^{-4}$:
+
+```{python}
+# Definimos los parámetros del pozo.
+pumping_rate = 1100.0
+transmissivity = 50.0
+storativity = 2e-4
+well_radius, boundary_radius = 0.15, 500.0
+
+# Evaluamos la solución de Theis en varios instantes y la de Thiem estacionaria.
+radii = np.geomspace(well_radius, boundary_radius, 200)
+times_day = [0.001, 0.01, 0.1, 0.44]
+theis = {
+    time_i: pumping_rate / (4 * np.pi * transmissivity)
+    * special.exp1(radii**2 * storativity / (4 * transmissivity * time_i))
+    for time_i in times_day
+}
+thiem = pumping_rate / (2 * np.pi * transmissivity) * np.log(boundary_radius / radii)
+
+for time_i, drawdown_i in theis.items():
+    print(f"t = {time_i:>5} d: abatimiento en el pozo {drawdown_i[0]:.1f} m")
+print(f"Thiem: abatimiento en el pozo {thiem[0]:.1f} m")
+```
+
+Representemos el abatimiento en función de la distancia al pozo para los cuatro instantes que acabamos de considerar. En la @fig-especiales-theis incluiremos también el perfil estacionario de Thiem, con el borde de carga constante a 500 m del pozo:
+
+```{python}
+#| label: fig-especiales-theis
+#| fig-cap: "Abatimiento en función de la distancia al pozo según Theis, en cuatro instantes, y solución estacionaria de Thiem con borde de carga constante a 500 m. El eje horizontal es logarítmico y el vertical crece hacia abajo."
+fig, ax = plt.subplots(figsize=(9, 4.0), layout="constrained")
+for time_i, drawdown_i in theis.items():
+    ax.semilogx(radii, drawdown_i, label=f"Theis, t = {time_i} d")
+ax.semilogx(radii, thiem, "k--", label="Thiem")
+ax.invert_yaxis()
+ax.set_xlabel("Distancia al pozo [m]")
+ax.set_ylabel("Abatimiento [m]")
+ax.legend(loc="lower right")
+plt.show()
+```
+
+Cerca del pozo, las curvas de Theis a los 0.44 d y de Thiem prácticamente coinciden. Para entender de dónde viene este resultado, reemplacemos $E_{1}(u)$ en la ecuación (9.25) por la aproximación de Cooper y Jacob. Al reunir los términos dentro de un mismo logaritmo obtenemos $s(r,t)\approx Q\ln[R(t)/r]/(2\pi T)$, con un **radio de influencia** $R(t)=\sqrt{2.25\,T\,t/S}$. Ésta es precisamente la forma de la solución de Thiem y, para los parámetros del ejemplo, $R(0.44)\approx 500$ m.
+
+Al alejarnos del pozo, $u$ aumenta con el cuadrado de la distancia y la aproximación pierde precisión. Además, en el problema de Thiem fijamos la carga hidráulica en el borde, mientras que la solución de Theis supone que el acuífero se extiende indefinidamente. De ahí que las curvas se separen en las proximidades de los 500 m. ◼︎
+
+## Las funciones de Bessel
+
+Muchos problemas con simetría circular o cilíndrica conducen a la **ecuación de Bessel** de orden $\nu$:
+
+::: {.eq-scroll}
+$$
+x^{2}\,y'' + x\,y' + \left(x^{2}-\nu^{2}\right)y = 0
+\tag{9.26}
+$$
+:::
+
+Su solución acotada en el origen es la **función de Bessel de primera especie** $J_{\nu}$, disponible como `j0()`, `j1()` y `jv()`. Oscila como un coseno cuya amplitud decae, y sus ceros, que entrega `jn_zeros()`, cumplen en coordenadas polares el papel que en una barra cumplen los múltiplos de $\pi$. Si cambiamos el signo del término $x^{2}$ obtenemos la ecuación **modificada**, cuyas soluciones no oscilan: $I_{\nu}$ crece como una exponencial y $K_{\nu}$ decae, y es singular en el origen. Son `i0()` y `k0()`.
+
+**Ejemplo 9.20 – El enfriamiento de un testigo de sondaje:** Un testigo de diámetro HQ (63.5 mm) sale de un sector profundo a 40 °C y se deja en una bandeja en un ambiente a 15 °C. Supongamos que la superficie toma de inmediato la temperatura ambiente, que el testigo es largo, de modo que el calor sólo fluye en la dirección radial, y que la difusividad térmica de la roca es $\kappa=1.2\times10^{-6}$ m²/s. La solución de la ecuación del calor es una serie en las raíces $\alpha_{n}$ de $J_{0}$:
+
+::: {.eq-scroll}
+$$
+\frac{\vartheta(r,t)-\vartheta_{a}}{\vartheta_{0}-\vartheta_{a}} = \sum_{n=1}^{\infty}\frac{2}{\alpha_{n}\,J_{1}(\alpha_{n})}\,J_{0}\left(\alpha_{n}\,\frac{r}{a}\right)\exp\left(-\frac{\alpha_{n}^{2}\,\kappa\, t}{a^{2}}\right)
+\tag{9.27}
+$$
+:::
+
+donde $a$ es el radio, $\vartheta_{0}$ la temperatura inicial y $\vartheta_{a}$ la del ambiente. Sumamos los primeros 40 términos:
+
+```{python}
+def core_temperature(radius_ratio, time_s, radius_m, diffusivity, n_terms=40):
+    """
+    Calcula la temperatura adimensional de un cilindro largo cuya superficie se enfría de golpe.
+
+    Parámetros:
+    -----------
+    radius_ratio : Arreglo con los valores de r / a.
+    time_s : Tiempo transcurrido, en segundos.
+    radius_m : Radio del cilindro, en metros.
+    diffusivity : Difusividad térmica, en m²/s.
+    n_terms : Número de términos de la serie.
+
+    Retorna:
+    --------
+    Arreglo con el exceso de temperatura como fracción del exceso inicial.
+    """
+    zeros = special.jn_zeros(0, n_terms)
+    coefficients = 2 / (zeros * special.j1(zeros))
+    decay = np.exp(-(zeros**2) * diffusivity * time_s / radius_m**2)
+    modes = special.j0(np.outer(radius_ratio, zeros))
+    return modes @ (coefficients * decay)
+```
+
+Evaluamos el perfil radial en varios instantes:
+
+```{python}
+# Definimos el testigo y evaluamos el perfil de temperatura en varios instantes.
+core_radius, diffusivity = 0.0635 / 2, 1.2e-6
+radius_ratio = np.linspace(0, 1, 100)
+ambient, initial = 15.0, 40.0
+profiles = {
+    minutes_i: ambient + (initial - ambient)
+    * core_temperature(radius_ratio, 60 * minutes_i, core_radius, diffusivity)
+    for minutes_i in [0.5, 2, 5, 10]
+}
+
+print(f"Primeros ceros de J0: {np.round(special.jn_zeros(0, 3), 3)}")
+print({minutes_i: round(float(profile_i[0]), 1) for minutes_i, profile_i in profiles.items()})
+```
+
+En la @fig-especiales-bessel veremos, a la izquierda, los ceros de la función de Bessel que utilizamos en la serie y, a la derecha, cómo varía la temperatura desde el eje del testigo hasta su superficie a medida que transcurre el tiempo:
+
+```{python}
+#| label: fig-especiales-bessel
+#| fig-cap: "Funciones de Bessel y conducción radial de calor. (a) Las funciones de primera especie oscilan, y los puntos marcan los primeros ceros de la de orden cero. (b) Temperatura de un testigo HQ en función del radio, en distintos instantes."
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), layout="constrained")
+x_values = np.linspace(0, 15, 400)
+axes[0].plot(x_values, special.j0(x_values), label=r"$J_0$")
+axes[0].plot(x_values, special.j1(x_values), label=r"$J_1$")
+axes[0].plot(special.jn_zeros(0, 4), np.zeros(4), "ko", markersize=4)
+axes[0].axhline(0, color="0.7", linewidth=0.8)
+axes[0].set_xlabel(r"$x$")
+axes[0].set_title("(a) Primera especie", loc="left")
+axes[0].legend()
+for minutes_i, profile_i in profiles.items():
+    axes[1].plot(radius_ratio, profile_i, label=f"{minutes_i} min")
+axes[1].set_xlabel(r"$r/a$")
+axes[1].set_ylabel("Temperatura [°C]")
+axes[1].set_title("(b) Testigo de sondaje", loc="left")
+axes[1].legend()
+plt.show()
+```
+
+En pocos minutos el centro del testigo está casi a temperatura ambiente. Con la superficie enfriada sólo por el aire el proceso sería más lento, porque habría que imponer una condición de borde convectiva, que cambia las raíces $\alpha_{n}$. Si vamos a medir temperatura de roca en testigos, el cálculo dice que la medición pierde valor muy rápido. ◼︎
+
+**Ejemplo 9.21 – Un acuífero con filtración vertical:** El acuífero del ejemplo (9.19) estaba perfectamente confinado. Si la capa superior deja filtrar agua hacia él, parte del caudal bombeado se repone desde arriba. El régimen estacionario de un acuífero así, semiconfinado, está dado por la función de Bessel modificada $K_{0}$ (Hantush y Jacob, 1955):
+
+::: {.eq-scroll}
+$$
+s(r) = \frac{Q}{2\pi T}\,K_{0}\left(\frac{r}{L}\right)
+\tag{9.28}
+$$
+:::
+
+donde $L$ es el **factor de filtración**, en metros, que crece cuando la capa superior es menos permeable. La expresión vale cuando el radio del pozo es mucho menor que $L$. Comparemos tres valores ilustrativos:
+
+```{python}
+# Evaluamos el abatimiento estacionario para tres factores de filtración.
+leaky = {
+    factor_i: pumping_rate / (2 * np.pi * transmissivity) * special.k0(radii / factor_i)
+    for factor_i in [100.0, 300.0, 1000.0]
+}
+
+pd.DataFrame(
+    {
+        f"L = {factor_i:.0f} m": [drawdown_i[0], np.interp(100, radii, drawdown_i),
+                                np.interp(400, radii, drawdown_i)]
+        for factor_i, drawdown_i in leaky.items()
+    },
+    index=["En el pozo", "A 100 m", "A 400 m"],
+).round(2)
+```
+
+Para $r\ll L$ se cumple $K_{0}(r/L)\approx\ln(1.123\,L/r)$, así que cerca del pozo recuperamos otra vez la forma de Thiem, con un radio de influencia de $1.123\,L$. Lejos del pozo, $K_{0}$ decae exponencialmente y el abatimiento desaparece mucho antes. Al diseñar un sistema de drenaje, ignorar una filtración que existe lleva a sobrestimar el alcance de cada pozo. ◼︎
+
+## La función W de Lambert
+
+La **función W de Lambert** es la inversa de $w\longmapsto we^{w}$:
+
+::: {.eq-scroll}
+$$
+W(z)\,e^{W(z)} = z
+\tag{9.29}
+$$
+:::
+
+Permite despejar ecuaciones en que la incógnita aparece a la vez dentro y fuera de una exponencial o de un logaritmo (Corless y otros, 1996). Para $z\geq 0$ la solución real es única, y `lambertw()` la entrega como número complejo, con parte imaginaria nula. La función relacionada `wrightomega()` calcula $\omega(z)=W(e^{z})$, para $z$ real, sin formar la exponencial.
+
+**Ejemplo 9.22 – La fricción en una tubería de relaves:** La pérdida de carga en una tubería depende del **factor de fricción** $f$, que en régimen turbulento cumple la ecuación de **Colebrook** (1939):
+
+::: {.eq-scroll}
+$$
+\frac{1}{\sqrt{f}} = -2\log_{10}\left(\frac{\varepsilon}{3.7\,D}+\frac{2.51}{\mathrm{Re}\sqrt{f}}\right)
+\tag{9.30}
+$$
+:::
+
+donde $\varepsilon$ es la rugosidad, $D$ el diámetro y $\mathrm{Re}$ el número de Reynolds. La incógnita aparece en ambos lados y lo habitual es iterar. Escribamos $x=1/\sqrt{f}$, $\alpha=\varepsilon/(3.7D)$, $\beta=2.51/\mathrm{Re}$ y $c=2/\ln 10$, de modo que $x=-c\ln(\alpha+\beta x)$. Con el cambio de variable $\alpha+\beta x=\beta c\,w$ la ecuación queda $w+\ln w=\alpha/(\beta c)-\ln(\beta c)$, cuya solución es $w=\omega\left(\alpha/(\beta c)-\ln(\beta c)\right)$, y por lo tanto
+
+::: {.eq-scroll}
+$$
+\frac{1}{\sqrt{f}} = c\,\omega\left(\frac{\alpha}{\beta c}-\ln(\beta c)\right)-\frac{\alpha}{\beta}
+\tag{9.31}
+$$
+:::
+
+Definimos esta solución explícita:
+
+```{python}
+def colebrook_friction(reynolds, relative_roughness):
+    """
+    Resuelve la ecuación de Colebrook de forma explícita con la función omega de Wright.
+
+    Parámetros:
+    -----------
+    reynolds : Número de Reynolds, escalar o arreglo.
+    relative_roughness : Rugosidad relativa de la tubería, epsilon / D.
+
+    Retorna:
+    --------
+    Factor de fricción de Darcy.
+    """
+    alpha = relative_roughness / 3.7
+    beta = 2.51 / np.asarray(reynolds, dtype=float)
+    c = 2 / np.log(10)
+    omega = special.wrightomega(alpha / (beta * c) - np.log(beta * c))
+    return (c * omega - alpha / beta) ** -2
+```
+
+Consideremos una tubería de relaves de 0.6 m de diámetro y 0.15 mm de rugosidad, con una pulpa de densidad 1500 kg/m³ que escurre a 3 m/s. Supondremos que la pulpa se comporta como un fluido Newtoniano de viscosidad 0.01 Pa s. Son valores ilustrativos, y el supuesto es fuerte: Las pulpas espesadas suelen ser no Newtonianas y requieren otro modelo. Verificamos la solución contra `brentq()`:
+
+```{python}
+# Definimos la tubería y calculamos el número de Reynolds.
+diameter, roughness, velocity = 0.6, 0.15e-3, 3.0
+density, viscosity = 1500.0, 0.01
+reynolds = density * velocity * diameter / viscosity
+
+# Resolvemos de forma explícita y de forma iterativa.
+friction = colebrook_friction(reynolds, roughness / diameter)
+residual = lambda f: 1 / np.sqrt(f) + 2 * np.log10(
+    roughness / (3.7 * diameter) + 2.51 / (reynolds * np.sqrt(f))
+)
+friction_brent = optimize.brentq(residual, 0.008, 0.1, xtol=1e-14)
+
+# Calculamos la pérdida de carga por kilómetro con la ecuación de Darcy–Weisbach.
+head_loss_km = friction * (1000 / diameter) * velocity**2 / (2 * 9.81)
+
+print(f"Re = {reynolds:.0f}")
+print(f"f explícito = {friction:.6f}, f con brentq = {friction_brent:.6f}")
+print(f"Pérdida de carga: {head_loss_km:.1f} m de columna de pulpa por km")
+```
+
+Ambos métodos coinciden. La fórmula explícita tiene además la ventaja de evaluarse sobre arreglos completos, así que dibujar el diagrama de Moody de la @fig-especiales-moody toma una línea por curva:
+
+```{python}
+#| label: fig-especiales-moody
+#| fig-cap: "Factor de fricción en régimen turbulento según Colebrook, resuelto con la función omega de Wright, para cuatro rugosidades relativas. El punto marca la tubería de relaves del ejemplo."
+reynolds_grid = np.geomspace(4e3, 1e8, 300)
+fig, ax = plt.subplots(figsize=(9, 4.0), layout="constrained")
+for ratio_i in [1e-5, 2.5e-4, 2e-3, 1e-2]:
+    ax.loglog(reynolds_grid, colebrook_friction(reynolds_grid, ratio_i), label=f"{ratio_i:g}")
+ax.plot(reynolds, friction, "ko")
+ax.set_xlabel("Número de Reynolds")
+ax.set_ylabel("Factor de fricción")
+ax.set_yticks([0.01, 0.02, 0.05], labels=["0.01", "0.02", "0.05"])
+ax.yaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+ax.legend(title=r"$\varepsilon/D$", loc="lower left")
+plt.show()
+```
+
+El extremo derecho del diagrama muestra por qué usamos `wrightomega()`: Allí el argumento de la ecuación (9.31) es de varios miles, y calcular su exponencial para llamar a `lambertw()` produciría un desbordamiento. ◼︎
+
+## Comentarios finales
+
+Volvamos a los pilares con que iniciamos esta clase. Para estudiar la concentración espacial de los colapsos nos bastaron dos columnas de coordenadas y un indicador de daño. Al buscar pilares que trabajasen en condiciones similares, reemplazamos las coordenadas por tres características y utilizamos la matriz de covarianza para definir la distancia entre ellos. Finalmente, para estimar qué proporción de la carga le correspondía a cada pilar, volvimos al plano y construimos las regiones de Voronoi. En los tres casos hablamos de pilares vecinos, aunque difícilmente habríamos obtenido la misma lista de vecinos en los tres cálculos.
+
+Una vez delimitadas las áreas de trabajo de los camiones, pudimos construir una máquina de soporte vectorial utilizando sólo los vértices de dos polígonos. Los mismos reportes GPS que nos permitieron estudiar la proximidad entre equipos mediante árboles k-d nos sirvieron para formular un problema cuadrático de apenas un par de decenas de variables.
+
+Con las funciones especiales nos ocurrió algo parecido. La misma integral que utilizamos para calcular momentos de la distribución de tamaños de una pila tronada apareció al estudiar la precisión de una cuadratura numérica. En el camino calculamos también el tonelaje sobre una ley de corte, la probabilidad de bloqueo en una descarga, el abatimiento de un pozo y el factor de fricción en una tubería de relaves. Al interpretar esos resultados tuvimos que volver, en más de una ocasión, a la forma en que obtuvimos los datos. Basta recordar cuánto cobre de más estimamos por cada 1000 t de mineral, aun cuando la curva de tonelaje se ajustaba bastante bien.
+
+Con esta clase cerramos el bloque de computación científica en Python. Quienes quieran profundizar en la geometría pueden revisar la [proyección sobre variedades diferenciables](/clases/machine-learning/aprendizaje-no-supervisado/reduccion-de-dimensionalidad/proyeccion-sobre-variedades-diferenciables/), y quienes quieran ver estas herramientas trabajando juntas, el [artículo de rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/).

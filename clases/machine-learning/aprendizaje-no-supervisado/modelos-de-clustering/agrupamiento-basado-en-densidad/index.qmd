@@ -1,0 +1,3307 @@
+---
+title: "Clustering basado en densidad"
+subtitle: "Vecindades, alcanzabilidad y persistencia de los grupos"
+section_href: "/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/"
+toc: true
+toc-depth: 4
+page-layout: article
+jupyter: nerdyminer
+number-offset: 2
+---
+
+::: {.callout-important}
+## Idea central
+
+Supongamos que dos camiones salen del mismo frente de carga y descargan en el mismo chancador. Durante buena parte del recorrido sus posiciones, vistas en planta, son prácticamente indistinguibles. Al llegar a una bifurcación, uno de ellos sigue por la rampa y el otro toma un desvío. Si dispusiésemos de los reportes GPS de varios turnos... ¿Cómo podríamos determinar cuántos viajes se hicieron por cada ramal?
+
+En esta clase estudiaremos tres algoritmos de **clustering basado en densidad**, DBSCAN, OPTICS y HDBSCAN. A propósito del problema anterior, veremos que tan importante como escoger el radio de una vecindad es decidir qué vamos a entender por una observación. Podemos estudiar la proximidad entre dos posiciones de un camión o la similitud entre dos viajes completos. En ambos casos mediremos distancias en metros.
+:::
+
+## Introducción
+
+Al terminar la [entrada dedicada al algoritmo de $k$-medias y sus variantes](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/) nos quedó dando vueltas una pregunta... ¿Qué hacemos con una carga de mineral que se parece bastante poco a cualquiera de las cargas que usamos para ajustar el modelo? Si le pedimos al algoritmo de Lloyd que la clasifique, la respuesta es inmediata. De los cuatro centroides que obtuvimos en el ejemplo (1.9), alguno tiene que ser el más cercano. Incluso nos dimos el trabajo de establecer qué hacer en caso de empate.
+
+Podríamos fijar una distancia máxima admisible a cada centroide. Ahora bien, imaginemos que, durante el turno siguiente, llegan otras treinta cargas muy parecidas a la que acabamos de descartar. Si conservamos los centroides y los radios de aceptación, seguiremos rechazándolas una a una. Vistas en conjunto, las dichosas cargas constituyen precisamente uno de los perfiles que nos habría interesado detectar.
+
+Hagamos lo siguiente. En el plano, tracemos una circunferencia alrededor de **cada observación** y contemos cuántas instancias de la muestra quedan en el interior del disco o sobre su borde. Si las treinta cargas se parecen lo suficiente entre sí, cada una tendrá un buen número de vecinas, por lejos que se encuentren de los cuatro centroides originales. Ahora bien... ¿Bastará con que los discos de dos observaciones se traslapen para incluirlas en un mismo grupo? ¿Y si los discos de los extremos ni siquiera se tocan, pero podemos ir de uno a otro pasando por los discos de las observaciones intermedias?
+
+Conservaremos la notación de la clase anterior. Disponemos de una matriz de diseño $\mathbf{X}\in\mathbb{R}^{m\times n}$, cuya fila $i$ es $\mathbf{x}_{i}^{\top}$, y de una distancia $d$ en el espacio de características. Reservaremos $k$ para el número de grupos que **resulte** del ajuste. Si codificamos las asignaciones en la matriz de responsabilidades $\mathbf{R}\in\{0,1\}^{m\times k}$, admitiremos ahora la posibilidad de dejar filas completas en cero:
+
+::: {.eq-scroll}
+$$
+\sum_{j=1}^{k}r_{ij}\in\{0,1\}
+\quad ;\quad i=1,\ldots,m
+\tag{2.1}
+$$
+:::
+
+Para la fila $i$, el elemento $r_{ij}$ vale $1$ si asignamos la observación al grupo $j$ y $0$ en caso contrario. En la clase anterior, la suma de los elementos de cada fila era siempre igual a $1$. En la ecuación (2.1) admitimos también el valor $0$, que corresponde a una observación **sin asignar**. Notemos que dos filas nulas pueden corresponder a observaciones ubicadas en extremos opuestos del espacio de características. Volveremos sobre este detalle, aparentemente inofensivo, cuando evaluemos la calidad de las particiones.
+
+Para estudiar las propiedades estadísticas de **DBSCAN** nos apoyaremos en el trabajo de Wang, Lu y Rinaldo (2019). En el caso de **OPTICS**, seguiremos el artículo original de Ankerst, Breunig, Kriegel y Sander (1999) y, para **HDBSCAN**, el de McInnes y Healy (2017), quienes describen el algoritmo desde los puntos de vista estadístico, computacional y topológico, y estudian cómo acelerar su implementación. Antes de entrar en los detalles de cada algoritmo, detengámonos un momento en aquello que nos interesa estimar.
+
+## Densidad, conjuntos de nivel y árbol de grupos
+
+En el caso de $k$-medias pudimos formular el problema de optimización incluso antes de disponer de los datos. Fijado $k$, nos interesaba encontrar una partición de inercia mínima. Cuando decimos que un grupo corresponde a “una región densa separada de las demás por regiones menos densas”, estamos haciendo implícitamente una comparación... ¿Qué cantidad estamos comparando y respecto de qué valor?
+
+Supongamos, por el momento, que las filas de $\mathbf{X}$ son realizaciones independientes de una misma distribución de probabilidad en $\mathbb{R}^{n}$, con función de densidad continua $p$. Si conociésemos $p$, podríamos fijar un valor $\tau$ y reunir todos los puntos del espacio en que la densidad alcanza o supera ese valor.
+
+<strong><font color="blue">Definición 2.1 – Conjunto de nivel y grupo de densidad:</font></strong> Fijado un umbral $\tau\geq 0$, el **conjunto de nivel superior** de $p$ es
+
+::: {.eq-scroll}
+$$
+L(\tau)=\left\{\mathbf{x}\in\mathbb{R}^{n}:p(\mathbf{x})\geq\tau\right\}
+\tag{2.2}
+$$
+:::
+
+Llamaremos **grupo al nivel** $\tau$ a cada componente conexa de $L(\tau)$, es decir, a cada subconjunto conexo maximal de $L(\tau)$. La palabra “maximal” indica que, si le agregásemos cualquier otro punto o conjunto de puntos de $L(\tau)$ que hubiese quedado fuera de la componente, perderíamos la conexión.
+
+Esta formulación se debe a Hartigan (1981). Para hacernos una idea de lo que establece la definición (2.1), consideremos el caso de una sola característica. Tracemos una recta horizontal de altura $\tau$ sobre el gráfico de $p$. Si la curva queda sobre la recta en dos intervalos separados por un tramo en que $p$ es menor que $\tau$, tendremos dos grupos. Por ahora estamos suponiendo que conocemos la densidad de la población. Más adelante veremos cómo estimarla contando observaciones en una vecindad.
+
+¿Y qué ocurre al modificar $\tau$? Si bajamos el umbral, los conjuntos de nivel crecen. Los grupos pueden crecer, aparecer o fusionarse, pero hay algo que nunca puede pasar.
+
+::: {.callout-note}
+## Proposición 2.1 – Anidamiento de los grupos de densidad
+
+*Sean $\tau_{1}\geq\tau_{2}\geq 0$, $A$ un grupo al nivel $\tau_{1}$ y $B$ un grupo al nivel $\tau_{2}$. Entonces $A\subseteq B$ o bien $A\cap B=\varnothing$.*
+:::
+
+En efecto, como $\tau_{1}\geq\tau_{2}$, se tiene que $L(\tau_{1})\subseteq L(\tau_{2})$, y por lo tanto $A$ es un subconjunto conexo de $L(\tau_{2})$. Si $A$ comparte algún punto con la componente $B$, la unión $A\cup B$ es conexa, porque es la unión de dos conexos con un punto en común, y está contenida en $L(\tau_{2})$. Como $B$ es maximal, $A\cup B=B$, es decir, $A\subseteq B$. ◆
+
+<strong><font color="blue">Definición 2.2 – Árbol de grupos:</font></strong> Llamaremos **árbol de grupos** de $p$ (del inglés *cluster tree*) a la colección de todos los grupos de la definición (2.1) a todos los niveles:
+
+::: {.eq-scroll}
+$$
+\mathcal{T}_{p}=\left\{C : C\text{ es una componente conexa de }L(\tau)\text{ para algún }\tau\geq0\right\}
+\tag{2.3}
+$$
+:::
+
+La proposición (2.1) nos permite ordenar los elementos de $\mathcal{T}_{p}$ por inclusión. Si dos de ellos tienen algún punto en común, necesariamente uno contiene al otro. De ahí el nombre de **árbol de grupos**. Al aumentar $\tau$, el nivel en que una rama se divide en dos o más recibe el nombre de **nivel de separación**.
+
+Esta construcción nos servirá de referencia a lo largo de la clase. Con DBSCAN estudiaremos los grupos a una escala fija. Con OPTICS obtendremos un ordenamiento de las observaciones que nos permitirá examinar varias escalas sin repetir la búsqueda de vecinos para cada una de ellas. Finalmente, con HDBSCAN construiremos una jerarquía a partir de la muestra y estudiaremos bajo qué condiciones conviene conservar una rama o reemplazarla por sus descendientes.
+
+Importemos las herramientas que utilizaremos a lo largo de la clase. De <strong><font color="darkmagenta">Scikit-Learn</font></strong> necesitaremos, entre otras, la clase `NearestNeighbors` para consultar vecindades, la función `make_moons()` para generar muestras y las clases base de sus estimadores:
+
+```{python}
+#| label: densidad-importaciones
+
+# Importamos las herramientas numéricas y de visualización.
+import heapq
+import time
+from collections import deque
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+# Reunimos los estimadores y las métricas de comparación.
+from scipy import special, stats
+from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
+from sklearn.base import BaseEstimator, ClusterMixin
+from sklearn.cluster import DBSCAN, HDBSCAN, OPTICS, KMeans, cluster_optics_dbscan
+from sklearn.datasets import make_moons
+from sklearn.metrics import adjusted_rand_score, silhouette_score
+from sklearn.neighbors import NearestNeighbors
+```
+
+Fijemos el estilo de las figuras y reservemos el gris para las observaciones que queden sin asignar:
+
+```{python}
+#| label: densidad-estilo
+#| echo: false
+
+# Configuramos las figuras de la clase.
+plt.rcParams["figure.dpi"] = 90
+sns.set_theme()
+plt.style.use("bmh")
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "axes.titlesize": 13,
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
+        "legend.fontsize": 10,
+        "legend.title_fontsize": 10,
+    }
+)
+
+# Reservamos un color para cada grupo y otro para el ruido.
+colors = [
+    "#006BA6",
+    "#C44E10",
+    "#008166",
+    "#894586",
+    "#976500",
+    "#263859",
+    "#AD2864",
+    "#56852A",
+    "#7251B5",
+    "#007982",
+    "#A83B31",
+]
+noise_color = "#858991"
+```
+
+**Ejemplo 2.1 – El árbol de una densidad con dos modas:** Consideremos las leyes de cobre de las cargas que provienen de un frente en que se extraen dos tipos de mineral. Supongamos que cada uno de ellos aporta la mitad de las cargas y que, en una escala común, las leyes de ambas poblaciones se distribuyen normalmente, con medias $-1.5$ y $1.5$ y desviación estándar $0.7$. Estamos expresando las leyes como desviaciones respecto de una referencia, de modo que una ley por debajo de ella tendrá un valor negativo en esta escala.
+
+Como ambas poblaciones participan en la misma proporción, la densidad de la mezcla es el promedio de las dos densidades normales. Definamos una función para evaluarla y otra para identificar los intervalos de una grilla en los que la densidad alcanza el nivel que nos interesa:
+
+```{python}
+#| label: densidad-mezcla-definiciones
+
+def mixture_density(x, mean=1.5, std=0.7):
+    """
+    Evalúa la densidad de una mezcla en partes iguales de dos normales.
+
+    Parámetros:
+    -----------
+    x : Arreglo con los puntos en que evaluamos la densidad.
+    mean : Número positivo. Las medias de las componentes son -mean y mean.
+    std : Desviación estándar común de las dos componentes.
+
+    Retorna:
+    --------
+    density : Arreglo de la misma geometría que x con la densidad en cada punto.
+    """
+    density = 0.5 * stats.norm.pdf(x, -mean, std) + 0.5 * stats.norm.pdf(x, mean, std)
+    return density
+
+
+def level_intervals(grid, density, level):
+    """
+    Entrega los intervalos de la grilla en que la densidad alcanza un nivel.
+
+    Parámetros:
+    -----------
+    grid : Arreglo creciente con los puntos de la recta.
+    density : Arreglo con la densidad evaluada en la grilla.
+    level : Umbral del conjunto de nivel.
+
+    Retorna:
+    --------
+    intervals : Lista con los extremos de cada componente conexa.
+    """
+    # Buscamos los índices en que la indicatriz del conjunto cambia de valor.
+    inside = np.r_[False, density >= level, False].astype(int)
+    starts = np.flatnonzero(np.diff(inside) == 1)
+    ends = np.flatnonzero(np.diff(inside) == -1) - 1
+    intervals = [(grid[start_i], grid[end_i]) for start_i, end_i in zip(starts, ends)]
+    return intervals
+```
+
+El único nivel de separación de esta densidad es su valor en el valle central, $p(0)$. Contemos las componentes a uno y otro lado:
+
+```{python}
+#| label: densidad-mezcla-niveles
+
+# Evaluamos la densidad y localizamos el valle que separa las dos modas.
+mixture_grid = np.linspace(-4, 4, 4001)
+mixture_values = mixture_density(mixture_grid)
+split_level = mixture_density(0.0)
+
+# Contamos las componentes de tres conjuntos de nivel.
+for level_i in [0.5 * split_level, split_level + 0.02, 0.2]:
+    components_i = level_intervals(mixture_grid, mixture_values, level_i)
+    print(f"tau = {level_i:.4f}: {len(components_i)} componentes")
+print(f"Nivel de separación: {split_level:.4f}")
+```
+
+El valor de la densidad en el punto medio de la mezcla es $p(0)\simeq 0.0574$. Para $\tau=0.0287$ obtenemos un solo intervalo. Al subir el nivel a $0.0774$ aparecen dos intervalos y al subirlo nuevamente a $0.2$ seguimos teniendo dos. Representemos en la @fig-densidad-arbol la densidad y las componentes de sus conjuntos de nivel para una sucesión de valores de $\tau$:
+
+```{python}
+#| label: fig-densidad-arbol
+#| fig-cap: "Densidad de la mezcla y su árbol de grupos. Cada segmento horizontal es una componente de un conjunto de nivel. La línea discontinua marca el nivel de separación."
+#| echo: false
+
+# Dibujamos las componentes de los conjuntos de nivel debajo de la densidad.
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+ax.plot(mixture_grid, mixture_values, color=colors[5])
+for level_i in np.linspace(0.008, 0.27, 24):
+    for left_j, right_j in level_intervals(mixture_grid, mixture_values, level_i):
+        color_i = colors[0] if level_i <= split_level else colors[1 if left_j < 0 else 2]
+        ax.plot([left_j, right_j], [level_i, level_i], color=color_i, linewidth=1.4)
+ax.axhline(split_level, color="#434856", linestyle="--")
+ax.set(xlabel="Ley estandarizada", ylabel="Densidad")
+plt.show()
+```
+
+Fijémonos en lo que ocurre exactamente a la altura de la línea discontinua. Como en la ecuación (2.2) utilizamos la desigualdad $p(x)\geq\tau$, para $\tau=p(0)$ el origen todavía pertenece al conjunto de nivel y tenemos un solo intervalo. Basta aumentar un poco más $\tau$ para que se abra una brecha en torno al origen. Acabamos de pasar del tronco del árbol a dos ramas, una por cada moda. Si dentro de una de ellas hubiese otro valle, podríamos observar una nueva división al seguir aumentando el nivel.
+
+En este ejemplo pudimos calcular la altura del valle evaluando una función en $x=0$. Cuando recibamos una columna con las leyes de las cargas, tendremos que estimar esa altura a partir de la muestra. Retomaremos este mismo problema en el ejemplo (2.4). ◼︎
+
+## Algoritmo DBSCAN
+
+::: {.callout-note}
+## Fuente de esta sección
+
+Introduciremos el algoritmo con la construcción de [Ester, Kriegel, Sander y Xu (1996)](https://www.aaai.org/Papers/KDD/1996/KDD96-037.pdf), autores de **DBSCAN** (del inglés *Density-Based Spatial Clustering of Applications with Noise*). Nos convendrá describir la expansión de un grupo en términos de los índices de las filas de $\mathbf{X}$. Su análisis estadístico sigue a [Wang, Lu y Rinaldo (2019)](https://arxiv.org/abs/1706.03113).
+:::
+
+### Vecindades y densidad local
+
+<strong><font color="blue">Definición 2.3 – Vecindad de una observación:</font></strong> Fijado un radio $\varepsilon>0$, llamaremos **vecindad** de $\mathbf{x}_{i}$ al siguiente conjunto de índices:
+
+::: {.eq-scroll}
+$$
+\mathcal{N}_{\varepsilon}(i)=
+\left\{j\in\{1,\ldots,m\}:d(\mathbf{x}_{i},\mathbf{x}_{j})\leq\varepsilon\right\}
+\tag{2.4}
+$$
+:::
+
+Como $d(\mathbf{x}_{i},\mathbf{x}_{i})=0$, toda observación se cuenta a sí misma. Más aún, si dos camiones reportan exactamente las mismas coordenadas, tendremos dos índices distintos a distancia cero. De haber definido la vecindad como un conjunto de **posiciones**, habríamos perdido una pasada antes siquiera de comenzar.
+
+En el plano Euclidiano podemos dividir el número de observaciones por el área del disco y obtener, por ejemplo, reportes por metro cuadrado. Si además dividimos por $m$, obtendremos la fracción de la muestra por unidad de superficie. Generalicemos un poco el argumento. Sea $v_{n}$ el volumen de la bola Euclidiana de radio unitario en $\mathbb{R}^{n}$. Al multiplicar cada coordenada por $\varepsilon$, su volumen se multiplica por $\varepsilon^{n}$. Una estimación elemental de la densidad de probabilidad en $\mathbf{x}_{i}$ es, entonces,
+
+::: {.eq-scroll}
+$$
+\widehat{f}_{\varepsilon}(\mathbf{x}_{i})=
+\frac{1}{m v_{n}\varepsilon^{n}}\sum_{j=1}^{m}
+\mathbf{1}\left\{\Vert\mathbf{x}_{j}-\mathbf{x}_{i}\Vert_{2}\leq\varepsilon\right\}
+=\frac{|\mathcal{N}_{\varepsilon}(i)|}{m v_{n}\varepsilon^{n}}
+\tag{2.5}
+$$
+:::
+
+Volvamos al umbral $\tau$ de la definición (2.1). Si usamos la estimación de la ecuación (2.5) y mantenemos fijo el radio, basta exigir que la vecindad contenga al menos $q$ observaciones. En efecto, al dividir ambos miembros de $|\mathcal{N}_{\varepsilon}(i)|\geq q$ por $m v_{n}\varepsilon^{n}$, obtenemos un umbral de densidad estimada igual a $q/(m v_{n}\varepsilon^{n})$.
+
+Supongamos que, una vez escogidos $q$ y $\varepsilon$ para los reportes GPS de un turno, decidimos incorporar los del turno siguiente. Si la flota opera en régimen estacionario y duplicamos el tiempo de registro, esperamos aproximadamente el doble de reportes en el mismo disco. Al mantener $q$ acabamos de rebajar a la mitad el umbral sobre la densidad normalizada. Para conservar ese umbral tendríamos que duplicar también $q$.
+
+Ojo con la interpretación. Un camión circulando por el eje de una rampa recta barre aproximadamente $2\varepsilon$ metros de camino al cruzar un disco centrado en ese eje. Al duplicar el radio, el tramo se duplica y el área se cuadruplica. Si los reportes estuviesen confinados al eje, ni siquiera dispondríamos de una densidad ordinaria con respecto al área del plano. El conteo de la definición (2.3) sigue teniendo perfecto sentido.
+
+<strong><font color="blue">Definición 2.4 – Núcleo, borde y ruido:</font></strong> Fijemos un entero $q$ entre $2$ y $m$. Llamaremos **núcleo** a toda observación cuya vecindad contenga al menos $q$ instancias. Una observación que no sea núcleo será de **borde** si pertenece a la vecindad de algún núcleo. En cualquier otro caso la consideraremos **ruido**. Si $\mathcal{C}$ reúne los índices de los núcleos, podemos escribir los tres conjuntos como
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\mathcal{C}&=\{i:|\mathcal{N}_{\varepsilon}(i)|\geq q\}\\
+\mathcal{B}&=\left(\bigcup_{i\in\mathcal{C}}\mathcal{N}_{\varepsilon}(i)\right)
+\setminus\mathcal{C}\\
+\mathcal{O}&=\{1,\ldots,m\}\setminus(\mathcal{C}\cup\mathcal{B})
+\end{aligned}
+\tag{2.6}
+$$
+:::
+
+### Alcanzabilidad y conexión por densidad
+
+<strong><font color="blue">Definición 2.5 – Alcanzabilidad por densidad:</font></strong> Diremos que $\mathbf{x}_{j}$ es **directamente alcanzable por densidad** desde $\mathbf{x}_{i}$ si $i\in\mathcal{C}$ y $j\in\mathcal{N}_{\varepsilon}(i)$. Diremos que es **alcanzable por densidad** desde $\mathbf{x}_{i}$ si existe una sucesión de índices $i_{0}=i,\ldots,i_{s}=j$ tal que
+
+::: {.eq-scroll}
+$$
+i_{\ell}\in\mathcal{C}
+\quad\text{y}\quad
+i_{\ell+1}\in\mathcal{N}_{\varepsilon}(i_{\ell})
+\quad ;\quad \ell=0,\ldots,s-1
+\tag{2.7}
+$$
+:::
+
+Detengámonos un segundo en el $s-1$. El último punto de la cadena puede ser de borde. Para continuar desde él tendríamos que exigirle que fuese núcleo, lo que contradice la definición (2.4). Aun cuando la distancia es simétrica, la alcanzabilidad puede no serlo.
+
+<strong><font color="blue">Definición 2.6 – Conexión por densidad:</font></strong> Dos observaciones están **conectadas por densidad** si ambas son alcanzables por densidad desde un mismo núcleo. Podemos recorrer dos cadenas distintas a partir de ese núcleo y terminar en dos puntos de borde, ninguno de los cuales podría iniciar el recorrido de vuelta.
+
+En el lenguaje de la [teoría de grafos](/apuntes/grafos-e-informacion/teoria-de-grafos/), construyamos un grafo no dirigido cuyos vértices sean los núcleos. Unamos dos vértices distintos cuando la distancia entre ellos sea a lo más $\varepsilon$. Una **componente conexa** es un conjunto maximal de vértices entre los cuales podemos desplazarnos siguiendo aristas. Aquí “maximal” quiere decir que no podemos agregarle otro vértice sin perder la propiedad.
+
+::: {.callout-note}
+## Proposición 2.2 – Componentes de núcleos
+
+*Dos núcleos están conectados por densidad si y sólo si pertenecen a la misma componente conexa del grafo de núcleos. Por tanto, a igualdad de datos, distancia y parámetros, el número de grupos de DBSCAN es independiente del orden en que se examinen las filas.*
+:::
+
+En efecto, si ambos son alcanzables desde un núcleo común, todos los puntos de las dos cadenas, incluidos sus extremos, son núcleos. Podemos invertir la primera cadena y concatenarla con la segunda. Acabamos de construir un camino en el grafo. Recíprocamente, fijemos como origen uno de los núcleos de un camino. El propio origen es alcanzable mediante una cadena de longitud cero y el otro extremo lo es siguiendo el camino. Al expandir desde el primer núcleo que visitemos en cada componente, agotaremos esa componente sin alcanzar un núcleo de otra. ◆
+
+¿Qué ocurre si uno de los puntos es de borde? Ubiquemos una observación en el origen de la recta real y otras cuatro a cada lado, a distancias de $0.9$, $1.6$, $1.7$ y $1.8$ del origen. Si hacemos $\varepsilon=1$ y $q=4$, la vecindad del origen contiene sólo tres observaciones, la del propio origen y las ubicadas en $-0.9$ y $0.9$. Cada una de estas dos últimas tiene cinco observaciones en su vecindad y, por lo tanto, es núcleo.
+
+Para ir de $-0.9$ a $0.9$ en un solo paso necesitaríamos un radio de al menos $1.8$. Podríamos pensar en hacer una escala en el origen, pero una vez allí nos quedaríamos sin poder continuar, pues el origen es de borde. Así, el origen está conectado por densidad con ambos núcleos, aun cuando éstos pertenecen a componentes distintas. La conexión por densidad **no es transitiva sobre el conjunto de núcleos y bordes**.
+
+El [algoritmo (2.1)](#alg-densidad-dbscan) asigna ese borde al primer grupo que lo encuentre. Usaremos una cola, es decir, una lista de la que extraemos primero el elemento que lleva más tiempo esperando. Conocemos de antemano $\mathcal{C}$ y usaremos $-1$ para las observaciones aún sin asignar.
+
+::::::: {#alg-densidad-dbscan}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [DBSCAN]{.algo-name} $(\mathbf{X},d,\varepsilon,q)$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Calcular las vecindades, identificar $\mathcal{C}$, fijar $k=0$ y asignar $-1$ a cada fila.
+:::
+
+::: algo-line
+[for]{.algo-key} cada núcleo $i$ en orden de fila:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+Si $i$ ya tiene grupo, pasar al siguiente núcleo. En otro caso, asignar $i$ al grupo $k$ e iniciar la cola con $i$.
+:::
+
+::: algo-line
+[while]{.algo-key} queden núcleos en la cola, extraer el primero, digamos $u$.
+:::
+
+::: algo-line
+Asignar al grupo $k$ cada vecina de $u$ que aún no tenga grupo. De las recién asignadas, agregar a la cola sólo los núcleos.
+:::
+
+::: algo-line
+Una vez vacía la cola, incrementar $k$ en una unidad.
+:::
+::::
+
+::: algo-line
+[return]{.algo-key} las asignaciones y $k$.
+:::
+:::::
+::::::
+
+Expansión por densidad desde los núcleos de cada componente
+:::::::
+
+### Implementación en Python
+
+La parte computacionalmente costosa del algoritmo (2.1) suele estar en la primera línea. Si comparamos todos los pares, haremos $m(m-1)/2$ cálculos de distancia, cada uno de costo $O(n)$ para la distancia Euclidiana. En pocas dimensiones podemos organizar las observaciones en un árbol que permita descartar de una vez regiones completas que no intersectan la bola de consulta. Aun así, si todas las instancias son vecinas entre sí, tendremos que guardar $m^{2}$ índices al materializar las listas. Éste es un buen motivo para mirar el radio antes de pasarle varios millones de reportes al estimador.
+
+**Ejemplo 2.2 – Separación de dos medialunas:** Comencemos con un viejo conocido de los cursos de aprendizaje no supervisado. El conjunto de datos <strong><font color="forestgreen">MOONS</font></strong> se construye a partir de dos semicircunferencias de radio unitario, una de ellas invertida y desplazada con respecto a la otra. Agregaremos ruido Gaussiano a ambas coordenadas. Dispondremos, por una vez, de las etiquetas originales y podremos guardarlas para después del ajuste.
+
+Generemos 800 observaciones y calculemos, para cada una, el menor radio que permite reunir ocho instancias. Para ello ordenamos implícitamente las distancias de cada fila y retenemos la octava. Al pasarle explícitamente `X` a `kneighbors()`, la consulta incluye a la propia observación:
+
+```{python}
+#| label: densidad-medialunas
+
+# Generamos la muestra y separamos las etiquetas del generador.
+X, y = make_moons(
+    n_samples=800,
+    noise=0.065,
+    random_state=42,
+)
+
+# Obtenemos la distancia a la octava observación de cada vecindad.
+q = 8
+neighbors = NearestNeighbors(n_neighbors=q).fit(X)
+distances, indices = neighbors.kneighbors(X)
+radii = np.sort(distances[:, -1])
+print(np.quantile(radii, [0.5, 0.9, 0.95, 1]).round(3))
+```
+
+La mitad de los discos necesita un radio de a lo más 0.064. Para abarcar a la octava observación desde la fila más aislada necesitamos 0.186. Comparemos la geometría de la muestra con la distribución ordenada de esos radios:
+
+```{python}
+#| label: fig-densidad-radios
+#| fig-cap: "Medialunas sin etiquetar y radios necesarios para reunir ocho observaciones. Las líneas horizontales indican tres cortes que ensayaremos sobre la misma muestra."
+#| echo: false
+
+# Conservamos la misma escala en las dos coordenadas del plano.
+fig, axes = plt.subplots(
+    1,
+    2,
+    figsize=(9, 3.3),
+    layout="constrained",
+)
+axes[0].scatter(
+    X[:, 0],
+    X[:, 1],
+    s=8,
+    color=colors[0],
+)
+axes[0].set_aspect("equal", adjustable="datalim")
+axes[0].set(xlabel="Primera coordenada", ylabel="Segunda coordenada")
+axes[0].set_title(
+    "Muestra",
+    loc="left",
+    weight="bold",
+)
+
+# Marcamos los radios que compararemos en la expansión.
+axes[1].plot(radii, color=colors[0])
+for i, radius_i in enumerate([0.07, 0.13, 0.30]):
+    axes[1].axhline(
+        radius_i,
+        color=colors[i + 1],
+        linestyle="--",
+        label=f"{radius_i:.2f}",
+    )
+axes[1].set(xlabel="Posición ordenada", ylabel="Radio")
+axes[1].set_title(
+    "Octava distancia",
+    loc="left",
+    weight="bold",
+)
+axes[1].legend(loc="upper left", bbox_to_anchor=(0, 0.95))
+plt.show()
+```
+
+Al ordenar las distancias para construir el panel derecho de la @fig-densidad-radios, conservamos el radio necesario para que cada observación sea núcleo, pero perdimos la información de **quién es vecino de quién**. Imaginemos que separamos un poco más las dos medialunas sin deformarlas. Mientras las ocho observaciones más cercanas a cada punto sigan perteneciendo a su propio arco, la curva de radios permanecerá intacta. En cambio, el radio necesario para unir ambos arcos puede cambiar considerablemente. Tengamos esto presente si decidimos escoger el radio buscando un “codo” en la curva.
+
+Ensayemos un valor en la parte central de la distribución, otro en la cola y uno que exceda incluso el mayor de los radios calculados.
+
+Implementemos la expansión. `radius_neighbors()` entrega un arreglo de índices por observación. `deque` nos permite agregar núcleos por un extremo de la cola y extraerlos por el otro sin desplazar todos los elementos almacenados:
+
+```{python}
+#| label: densidad-expansion
+
+def expand_clusters(X, eps, min_samples):
+    """
+    Agrupa las filas de una matriz de diseño por expansión de sus vecindades.
+
+    Parámetros:
+    -----------
+    X : Arreglo de geometría (m, n) que contiene las coordenadas de las m
+        observaciones en un espacio Euclidiano de n dimensiones.
+    eps : Número real positivo que describe el radio de búsqueda en las
+        mismas unidades en que se expresan las coordenadas.
+    min_samples : Número entero que indica cuántas observaciones debe reunir
+        una vecindad para poder expandirse, incluida la que se consulta.
+
+    Retorna:
+    --------
+    labels : Arreglo de geometría (m,) que indica el grupo al que pertenece
+        cada fila, desde cero. El valor -1 identifica el ruido.
+    core : Arreglo Booleano de geometría (m,) que indica qué observaciones
+        pueden continuar la expansión de un grupo.
+    """
+    # Identificamos todos los núcleos antes de visitar la primera componente.
+    search = NearestNeighbors(radius=eps).fit(X)
+    neighborhoods = search.radius_neighbors(X, return_distance=False)
+    core = np.array([len(region_i) >= min_samples for region_i in neighborhoods])
+    labels = np.full(len(X), -1)
+    group = 0
+
+    # Iniciamos cada recorrido en el primer núcleo aún sin asignar.
+    for i in np.flatnonzero(core):
+        if labels[i] >= 0:
+            continue
+        labels[i] = group
+        queue = deque([i])
+
+        # Expandimos sólo desde núcleos y asignamos cada borde una sola vez.
+        while queue:
+            current = queue.popleft()
+            for j in neighborhoods[current]:
+                if labels[j] == -1:
+                    labels[j] = group
+                    if core[j]:
+                        queue.append(j)
+        group += 1
+
+    return labels, core
+```
+
+La clase `DBSCAN` de <strong><font color="darkmagenta">Scikit-Learn</font></strong> utiliza `eps` y `min_samples` para especificar $\varepsilon$ y $q$. El parámetro `metric` permite cambiar la distancia, Euclidiana por defecto. Si fijamos `metric="precomputed"`, debemos entregarle una matriz cuadrada de distancias en lugar de las coordenadas. Después de llamar a `fit()`, `labels_` contiene las asignaciones y `core_sample_indices_` las posiciones de los núcleos. `components_`, pese al nombre, almacena las **filas** correspondientes a esos núcleos.
+
+Hay además una manera de contar pasadas sin replicar filas. Al pasarle a `fit()` el argumento `sample_weight` con pesos no negativos, lo que se compara con `min_samples` es la suma de los pesos de la vecindad. Si comprimimos diez posiciones idénticas en una sola fila con peso 10, recuperamos el conteo original, incluso cuando la fila se consulta a sí misma. Si en cambio reemplazamos diez posiciones *cercanas* por su media, podemos desplazar alguna de ellas al otro lado del límite de una vecindad. En el artículo sobre [voxeles y pasadas](/articulos/clustering-para-inferir-rutas-de-acarreo/#voxeles-y-pasadas) usamos precisamente una aproximación de este tipo para representar el tránsito de los camiones.
+
+Comparemos nuestra expansión con la de la librería y ajustemos, además, el algoritmo de Lloyd con la ventaja bastante poco decorosa de conocer de antemano el número de medialunas:
+
+```{python}
+#| label: densidad-comparacion
+
+# Ajustamos Lloyd con diez partidas y conservamos su mejor solución.
+lloyd = KMeans(
+    n_clusters=2,
+    n_init=10,
+    algorithm="lloyd",
+    random_state=42,
+).fit(X)
+
+# Comparamos núcleos y asignaciones en los tres radios.
+fits = {}
+for eps_i in [0.07, 0.13, 0.30]:
+    labels_i, core_i = expand_clusters(
+        X,
+        eps_i,
+        q,
+    )
+    model_i = DBSCAN(eps=eps_i, min_samples=q).fit(X)
+    np.testing.assert_array_equal(np.flatnonzero(core_i), model_i.core_sample_indices_)
+    np.testing.assert_array_equal(labels_i, model_i.labels_)
+    fits[eps_i] = model_i
+    print(
+        eps_i,
+        core_i.sum(),
+        len(set(labels_i) - {-1}),
+        (labels_i == -1).sum(),
+    )
+```
+
+Los números impresos después de cada radio indican cuántos núcleos, grupos y observaciones sin asignar obtuvimos, respectivamente. Para distinguir núcleos de bordes en la figura usaremos círculos llenos y huecos. Preparemos una función que también nos servirá para visualizar las asignaciones de los demás estimadores:
+
+```{python}
+#| label: densidad-funcion-plano
+#| echo: false
+
+def draw_groups(ax, X, labels, title, core=None):
+    """
+    Dibuja las dos coordenadas de cada observación según su grupo.
+
+    Parámetros:
+    -----------
+    ax : Objeto que representa el panel donde dibujaremos las observaciones.
+    X : Arreglo de geometría (m, 2) con las coordenadas de los puntos del plano.
+    labels : Arreglo de geometría (m,) que contiene las asignaciones por fila.
+    title : String que describe el ajuste que se representa en el panel.
+    core : Arreglo de índices de las observaciones núcleo. Si se omite,
+        dibujamos todos los puntos asignados con círculos llenos.
+    """
+    # Diferenciamos las observaciones de borde por el relleno.
+    filled = np.ones(len(X), dtype=bool) if core is None else np.isin(np.arange(len(X)), core)
+    for i in np.unique(labels):
+        color_i = noise_color if i == -1 else colors[i % len(colors)]
+        for j in [True, False]:
+            mask_ij = (labels == i) & (filled == j)
+            ax.scatter(
+                X[mask_ij, 0],
+                X[mask_ij, 1],
+                s=13,
+                marker="x" if i == -1 else "o",
+                color=color_i if j or i == -1 else "none",
+                edgecolors=None if i == -1 else color_i,
+                linewidths=0.8,
+            )
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_title(
+        title,
+        loc="left",
+        weight="bold",
+    )
+```
+
+Dibujemos ahora las cuatro particiones. Cada panel usa su propia numeración de grupos:
+
+```{python}
+#| label: fig-densidad-expansion
+#| fig-cap: "Lloyd y tres expansiones de DBSCAN. Las cruces grises indican ruido. En DBSCAN los círculos huecos corresponden a bordes."
+#| echo: false
+
+# Comparamos las asignaciones en el plano de las características originales.
+fig, axes = plt.subplots(
+    2,
+    2,
+    figsize=(9, 6),
+    layout="constrained",
+)
+draw_groups(
+    axes[0, 0],
+    X,
+    lloyd.labels_,
+    "Lloyd",
+)
+for i, (eps_i, fit_i) in enumerate(fits.items(), start=1):
+    draw_groups(
+        axes.flat[i],
+        X,
+        fit_i.labels_,
+        f"DBSCAN con radio {eps_i:.2f}",
+        fit_i.core_sample_indices_,
+    )
+fig.supxlabel("Primera coordenada")
+fig.supylabel("Segunda coordenada")
+plt.show()
+```
+
+En la @fig-densidad-expansion la mediatriz del segmento que une los centroides corta ambas medialunas. Con un radio de 0.07 obtenemos once grupos y 85 observaciones sin asignar. Con 0.13 recuperamos los dos arcos completos. Con 0.30 terminamos con un solo grupo, pese a que los extremos más alejados de la muestra distan bastante más de 0.30 entre sí. En ninguna parte de la ecuación (2.7) restringimos el diámetro de un clúster.
+
+Volvamos al [coeficiente de silueta](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/#métricas-de-evaluación-para-clustering). Para cada observación comparamos la distancia media a los demás miembros de su grupo con la menor distancia media a otro grupo. Si la silueta reconoce las dos medialunas, debiera preferir el segundo ajuste de DBSCAN... ¿O no?
+
+Para contrastar ese juicio con las etiquetas que guardamos, retomemos el índice de Rand de la definición (1.2) de la clase anterior. Contábamos los pares de observaciones que ambas particiones juntaban y los que ambas separaban. Usemos ahora la corrección de [Hubert y Arabie (1985)](https://doi.org/10.1007/BF01908075). Si $n_{ij}$ cuenta las instancias comunes al grupo $i$ de la primera partición y al grupo $j$ de la segunda, llamemos $a_{i}$ y $b_{j}$ a los totales de las filas y columnas de esa tabla de contingencia. El número de pares reunidos por ambas particiones, los reunidos por cada una y el total de pares posibles son, respectivamente,
+
+::: {.eq-scroll}
+$$
+T=\sum_{i,j}\binom{n_{ij}}{2}
+\quad ;\quad A=\sum_{i}\binom{a_{i}}{2}
+\quad ;\quad B=\sum_{j}\binom{b_{j}}{2}
+\quad ;\quad P=\binom{m}{2}
+\tag{2.8}
+$$
+:::
+
+Si permutamos al azar las etiquetas de la segunda partición, sin alterar los tamaños de sus grupos, cada uno de los $A$ pares tiene probabilidad $B/P$ de quedar junto en ella. Por linealidad de la esperanza, $\mathrm{E}[T]=AB/P$. Por otra parte, el número de pares separados por ambas particiones es $P-A-B+T$. Al restarle al índice de Rand su esperanza y dividir por lo que le falta a esa esperanza para llegar a uno, obtenemos el **índice de Rand ajustado** (ARI, del inglés *adjusted Rand index*):
+
+::: {.eq-scroll}
+$$
+\mathrm{ARI}=
+\frac{T-AB/P}{(A+B)/2-AB/P}
+\tag{2.9}
+$$
+:::
+
+En los casos no degenerados, el acuerdo perfecto vale uno, el acuerdo esperado bajo esa permutación vale cero y podemos obtener valores negativos. Si ambas particiones son idénticas y cada una reúne a todos los puntos o deja a cada uno por separado, el cociente queda indeterminado y la implementación les asigna un uno. Comparemos los dos ajustes que entregaron dos grupos sin dejar observaciones fuera:
+
+```{python}
+#| label: densidad-silueta
+
+# Evaluamos ambos agrupamientos sobre las mismas 800 filas.
+for name_i, labels_i in [("Lloyd", lloyd.labels_), ("DBSCAN", fits[0.13].labels_)]:
+    silhouette_i = silhouette_score(X, labels_i)
+    ari_i = adjusted_rand_score(y, labels_i)
+    print(f"{name_i}: Silueta = {silhouette_i:.3f}, ARI = {ari_i:.3f}")
+```
+
+La silueta prefiere a Lloyd (0.485 contra 0.332) y el ARI a DBSCAN (1 contra 0.254 para Lloyd). Situémonos en la punta de una medialuna. Para calcular la distancia media al propio grupo tenemos que incluir el otro extremo del arco, por lejos que quede. En cambio, para expandir la vecindad nos basta con ir dando pasitos cortos a lo largo de la curva. Bastante injusto habría sido exigirle a la silueta que midiera esto último. ◼︎
+
+::: {.callout-warning}
+## El grupo que nunca formamos
+
+En Scikit-Learn, las observaciones que quedaron sin asignar reciben la etiqueta $-1$. Recordemos las filas nulas de la ecuación (2.1). Si pasamos directamente las etiquetas a `silhouette_score()` o a `adjusted_rand_score()`, ambas funciones interpretarán que todas esas filas pertenecen a un mismo grupo. Por ejemplo, dos cargas que descartamos por razones completamente distintas contarán como un par que el algoritmo decidió reunir.
+
+Podríamos retirar esas filas antes de evaluar la partición. Ahora bien... ¿Qué ocurriría si uno de los algoritmos dejase fuera precisamente las observaciones más difíciles de clasificar? Junto con el puntaje informaremos la **cobertura**, es decir, la proporción de filas asignadas, y revisaremos cuáles quedaron fuera. En el ejemplo (2.10) veremos que podemos obtener un índice de Rand ajustado igual a $1$ y dejar sin asignar una medialuna completa.
+:::
+
+### Costo computacional y estructura de unión y búsqueda
+
+¿Cuánto cuesta el algoritmo (2.1)? Usemos la [notación de Landau](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/#un-paréntesis-sobre-complejidad-computacional) que ya presentamos. Calcular la vecindad de cada fila comparándola con todas las demás requiere $O(m^{2}n)$ operaciones. La expansión posterior recorre cada lista de vecinas a lo más una vez, de modo que su costo es proporcional a la suma de los largos de las listas, $E=\sum_{i}|\mathcal{N}_{\varepsilon}(i)|$. En el peor caso, con un radio que abarque toda la muestra, $E=m^{2}$. Un índice espacial como el árbol k-d reduce el costo de las consultas cuando la dimensión es baja y las vecindades son pequeñas, pero **no** puede reducir el tamaño de la salida: Si las listas tienen $m^{2}$ elementos, hay que escribirlos. Ninguna implementación de DBSCAN que materialice las vecindades puede escapar de esa cota.
+
+El recorrido en anchura no es la única forma de obtener las componentes de la proposición (2.2). Wang, Lu y Rinaldo (2019) sugieren una **estructura de unión y búsqueda** (del inglés *union-find*): Representamos cada grupo como un árbol de punteros, de manera que cada fila apunta a otra de su mismo grupo y una sola, la raíz, apunta a sí misma. Con ella resolvemos dos operaciones:
+
+- **Buscar:** Seguir los punteros desde una fila hasta la raíz de su árbol. Aprovechamos el viaje para acortar el camino, haciendo que las filas visitadas apunten más arriba.
+- **Unir:** Colgar la raíz del árbol más pequeño de la raíz del más grande, con lo que las alturas se mantienen bajas.
+
+Con ambas reglas, una sucesión de $E$ operaciones sobre $m$ elementos cuesta $O(E\,\alpha(m))$, donde $\alpha$ es la inversa de la función de Ackermann (Tarjan, 1975). Es una función que crece de manera tan lenta que, para cualquier tamaño de muestra concebible, no pasa de 4. El [algoritmo (2.2)](#alg-densidad-union) reorganiza DBSCAN en torno a esta estructura.
+
+::::::: {#alg-densidad-union}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [DBSCAN con unión y búsqueda]{.algo-name} $(\mathbf{X},d,\varepsilon,q)$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Calcular las vecindades, identificar $\mathcal{C}$ y crear un árbol de un solo elemento por fila.
+:::
+
+::: algo-line
+[for]{.algo-key} cada núcleo $i$ y cada vecina $j$ de $i$ que también sea núcleo:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+Unir los árboles de $i$ y de $j$.
+:::
+::::
+
+::: algo-line
+Numerar las raíces de los núcleos según el primer núcleo en orden de fila y etiquetar cada núcleo con el número de su raíz.
+:::
+
+::: algo-line
+Asignar a cada fila que no sea núcleo la menor etiqueta entre sus vecinas núcleo. Si no tiene ninguna, dejarla en $-1$.
+:::
+
+::: algo-line
+[return]{.algo-key} las etiquetas.
+:::
+:::::
+::::::
+
+Componentes de núcleos mediante unión y búsqueda
+:::::::
+
+La etiqueta del penúltimo paso reproduce la regla del algoritmo (2.1), que asigna cada borde al primer grupo que lo alcance, pues los grupos se numeran según su primer núcleo.
+
+::: {.callout-note}
+## Proposición 2.3 – Equivalencia de ambas expansiones
+
+*Los algoritmos (2.1) y (2.2) producen las mismas etiquetas.*
+:::
+
+Después de recorrer todas las parejas de núcleos vecinos, dos núcleos comparten raíz si y sólo si existe una cadena de uniones que los conecte, es decir, un camino en el grafo de núcleos. Por la proposición (2.2), las clases coinciden con los grupos del algoritmo (2.1). Ambos numeran los grupos según su menor índice de núcleo. Un borde queda, en el primer algoritmo, en el primer grupo que lo visita, que es el de menor número entre los que tienen un núcleo vecino suyo, porque cada grupo se expande por completo antes de iniciar el siguiente. Ésa es la regla del segundo. ◆
+
+#### Implementación desde cero
+
+Construyamos un estimador con la API de <strong><font color='darkmagenta'>Scikit-Learn</font></strong>, con el mismo patrón de los que escribimos en la clase anterior. Primero la estructura de unión y búsqueda:
+
+```{python}
+#| label: densidad-union-busqueda
+
+class UnionFind:
+    """
+    Mantiene una partición de los índices 0, ..., m - 1 que sólo puede fusionar grupos.
+
+    Parámetros:
+    -----------
+    n_elements : Número entero de elementos. Cada uno parte en su propio grupo.
+    """
+
+    def __init__(self, n_elements):
+        self.parent = np.arange(n_elements)
+        self.size = np.ones(n_elements, dtype=int)
+
+    def find(self, element):
+        """
+        Entrega la raíz del grupo que contiene a un elemento y acorta el camino hasta ella.
+        """
+        while self.parent[element] != element:
+            self.parent[element] = self.parent[self.parent[element]]
+            element = self.parent[element]
+        return element
+
+    def union(self, first, second):
+        """
+        Fusiona los grupos de dos elementos. Retorna False si ya eran el mismo.
+        """
+        root_first, root_second = self.find(first), self.find(second)
+        if root_first == root_second:
+            return False
+
+        # Colgamos el árbol más pequeño del más grande.
+        if self.size[root_first] < self.size[root_second]:
+            root_first, root_second = root_second, root_first
+        self.parent[root_second] = root_first
+        self.size[root_first] += self.size[root_second]
+        return True
+```
+
+La misma estructura nos servirá más adelante para construir la jerarquía de HDBSCAN. Ahora el estimador. Usaremos `cKDTree` de <strong><font color='darkmagenta'>Scipy</font></strong> para consultar las vecindades:
+
+```{python}
+#| label: densidad-estimador-dbscan
+
+class UnionFindDBSCAN(ClusterMixin, BaseEstimator):
+    """
+    DBSCAN con distancia Euclidiana, implementado con una estructura de unión y búsqueda.
+
+    Parámetros:
+    -----------
+    eps : Número positivo que describe el radio de la vecindad.
+    min_samples : Número entero de observaciones que debe reunir la vecindad de un
+        núcleo, incluida la propia observación.
+
+    Atributos:
+    ----------
+    labels_ : Arreglo de geometría (n_samples,) con el grupo de cada fila. El
+        valor -1 identifica el ruido.
+    core_sample_indices_ : Arreglo con las posiciones de los núcleos.
+    """
+
+    def __init__(self, eps=0.5, min_samples=5):
+        self.eps = eps
+        self.min_samples = min_samples
+
+    def fit(self, X, y=None):
+        """
+        Ajusta el modelo a una matriz de diseño de geometría (n_samples, n_features).
+        """
+        # Calculamos las vecindades e identificamos los núcleos.
+        neighborhoods = cKDTree(X).query_ball_point(X, self.eps)
+        core = np.array([len(region_i) >= self.min_samples for region_i in neighborhoods])
+
+        # Unimos cada núcleo con sus vecinas núcleo.
+        groups = UnionFind(len(X))
+        for i in np.flatnonzero(core):
+            for neighbor_j in neighborhoods[i]:
+                if core[neighbor_j]:
+                    groups.union(i, neighbor_j)
+
+        # Numeramos las raíces en el orden de sus primeros núcleos.
+        labels = np.full(len(X), -1)
+        numbers = {}
+        for i in np.flatnonzero(core):
+            labels[i] = numbers.setdefault(groups.find(i), len(numbers))
+
+        # Asignamos los bordes al menor grupo con un núcleo vecino.
+        for i in np.flatnonzero(~core):
+            options_i = [labels[j] for j in neighborhoods[i] if core[j]]
+            if options_i:
+                labels[i] = min(options_i)
+
+        self.labels_ = labels
+        self.core_sample_indices_ = np.flatnonzero(core)
+        return self
+```
+
+Contrastemos el resultado con los tres radios del ejemplo (2.2):
+
+```{python}
+#| label: densidad-verificacion-dbscan
+
+# Exigimos las mismas etiquetas que entrega Scikit-Learn en los tres radios.
+for eps_i, reference_i in fits.items():
+    own_i = UnionFindDBSCAN(eps=eps_i, min_samples=q).fit(X)
+    np.testing.assert_array_equal(own_i.labels_, reference_i.labels_)
+    np.testing.assert_array_equal(
+        own_i.core_sample_indices_,
+        reference_i.core_sample_indices_,
+    )
+    print(f"Radio {eps_i:.2f}: etiquetas y núcleos idénticos")
+```
+
+Obtenemos exactamente las mismas etiquetas. La diferencia estará en el tiempo, que mediremos al final de la clase. Nuestra versión recorre los vecinos con un ciclo de Python, mientras que la de la librería lo hace en código compilado.
+
+**Ejemplo 2.3 – El frente de daño entre los pilares colapsados:** Volvamos al nivel de producción de <strong><font color="forestgreen">`pillars_data.csv`</font></strong>, que conocemos de la [clase de máquinas de soporte vectorial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/). Tomemos sólo los 344 pilares colapsados... ¿Forman un frente continuo de daño o varios focos separados? En un trazado casi regular, con unos 17 m entre los centros de pilares contiguos, unos pocos metros de diferencia en el radio de búsqueda pueden cambiar la respuesta. Comparemos cuatro radios manteniendo fijo el mínimo de tres pilares por vecindad:
+
+::: {.dataset-download}
+[Descargar pillars_data.csv](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/datasets/pillars_data.csv){.dataset-download-btn download="pillars_data.csv"}
+:::
+
+```{python}
+#| label: densidad-pilares-lectura
+
+# Leemos el nivel de producción y conservamos los pilares colapsados.
+pillars = pd.read_csv(
+    "../../../../machine-learning/aprendizaje-supervisado/modelos-lineales/"
+    "maquinas-de-soporte-vectorial/datasets/pillars_data.csv"
+)
+damaged_xy = pillars.loc[pillars["collapse_flag"] == 1, ["coord_x", "coord_y"]].to_numpy()
+
+# Recorremos cuatro radios exigiendo tres pilares por vecindad.
+pillar_fits = {
+    eps_i: UnionFindDBSCAN(eps=eps_i, min_samples=3).fit(damaged_xy)
+    for eps_i in [18, 22, 30, 45]
+}
+rows_pillars = []
+for eps_i, fit_i in pillar_fits.items():
+    sizes_i = pd.Series(fit_i.labels_[fit_i.labels_ >= 0]).value_counts()
+    rows_pillars.append(
+        {
+            "Radio [m]": eps_i,
+            "Focos": len(sizes_i),
+            "Mayor foco": sizes_i.max(),
+            "Sin asignar": int((fit_i.labels_ == -1).sum()),
+        }
+    )
+pd.DataFrame(rows_pillars)
+```
+
+Con un radio de 22 m obtenemos 38 focos, el mayor de los cuales reúne 29 pilares. Al pasar a 30 m, el número de focos se reduce a 19 y el mayor de ellos contiene 181 pilares. En el primer ajuste quedaron sin asignar 27 pilares y en el segundo, 12. Por lo tanto, el crecimiento del grupo más grande difícilmente podría explicarse sólo por la incorporación de pilares que antes estaban aislados. Comparemos los dos radios extremos del ejercicio en la @fig-densidad-pilares:
+
+```{python}
+#| label: fig-densidad-pilares
+#| fig-cap: "Focos de pilares colapsados con dos radios. Los pilares sin daño aparecen en gris claro."
+#| echo: false
+
+# Comparamos la conectividad del daño a dos escalas.
+intact_xy = pillars.loc[pillars["collapse_flag"] == 0, ["coord_x", "coord_y"]].to_numpy()
+fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")
+for ax_i, eps_i in zip(axes, [22, 45]):
+    labels_i = pillar_fits[eps_i].labels_
+    ax_i.scatter(*intact_xy.T, s=3, color="#d5d7db")
+    for group_j in np.unique(labels_i):
+        mask_j = labels_i == group_j
+        color_j = noise_color if group_j == -1 else colors[group_j % len(colors)]
+        ax_i.scatter(*damaged_xy[mask_j].T, s=6, color=color_j)
+    ax_i.set_aspect("equal", adjustable="datalim")
+    ax_i.set_title(f"Radio de {eps_i} m", loc="left", weight="bold")
+    ax_i.set_xlabel("Este (m)")
+axes[0].set_ylabel("Norte (m)")
+plt.show()
+```
+
+Con 18 m obtuvimos 45 focos y con 45 m, sólo dos. De los 344 pilares colapsados, 294 quedaron en uno de estos dos últimos grupos. ¿Cómo se incorporaron tantos pilares a una misma componente? En un trazado casi regular, al aumentar el radio apenas lo suficiente para alcanzar la siguiente hilera, aparecen simultáneamente muchas aristas. Unas pocas de ellas pueden conectar focos que hasta ese momento estaban separados. A la aparición de una componente que se extiende a través de buena parte del nivel se la suele asociar con el fenómeno de **percolación**.
+
+Para interpretar esos dos grupos como dos frentes de daño tendríamos que justificar la escala de interacción entre los pilares. Por ejemplo, podríamos estudiar cómo varían los esfuerzos en los pilares vecinos al perder capacidad de soporte uno de ellos y contrastar la secuencia de colapsos con la extensión de los focos. Por ahora sólo hemos utilizado las coordenadas de los pilares que colapsaron. ◼︎
+
+### Consistencia estadística de DBSCAN {#consistencia-estadística-qué-puede-prometer-dbscan}
+
+En el ejemplo (2.1) conocíamos la densidad de la mezcla y calculamos el nivel al que se separaban las dos poblaciones. Supongamos ahora que sólo disponemos de las leyes de $m$ cargas extraídas de ese frente... ¿Qué tan cerca del nivel de separación verdadero quedará el que estimemos con la muestra? ¿Cómo debiéramos modificar el radio de búsqueda a medida que incorporamos nuevas cargas?
+
+::: {.callout-note}
+## Fuente de esta subsección
+
+Seguiremos a Wang, Lu y Rinaldo (2019), *DBSCAN: Optimal rates for density-based cluster estimation*. Los autores usan una variante simplificada que conviene declarar desde ya: Llaman **núcleo** a una observación cuya bola de radio $h$ reúne al menos $k$ puntos, unen dos núcleos cuando distan a lo más $2h$ y no asignan bordes. En nuestra notación, $k$ es $q$ y el radio de conteo es $h$, pero el radio de unión es $2h$ en lugar de $h$.
+:::
+
+La razón de ese factor 2 se entiende al mirar las bolas en el espacio y no sólo sus centros. Definamos la estimación de la densidad por **núcleo esférico**, que es la ecuación (2.5) evaluada en cualquier punto:
+
+::: {.eq-scroll}
+$$
+\widehat{p}_{h}(\mathbf{x})=\frac{1}{mv_{n}h^{n}}\sum_{i=1}^{m}\mathbf{1}\left\{\Vert\mathbf{x}-\mathbf{x}_{i}\Vert_{2}\leq h\right\}
+\tag{2.10}
+$$
+:::
+
+y los núcleos al nivel $\tau$ como las observaciones con $\widehat{p}_{h}(\mathbf{x}_{i})\geq\tau$. En la notación del artículo, elegir $k=\lceil mv_{n}h^{n}\tau\rceil$ en la definición de núcleo equivale a ese corte. Consideremos el estimador del conjunto de nivel formado por la unión de las bolas de los núcleos, el **estimador de Devroye y Wise**:
+
+::: {.eq-scroll}
+$$
+\widehat{L}(\tau)=\bigcup_{i\,:\,\widehat{p}_{h}(\mathbf{x}_{i})\geq\tau}B(\mathbf{x}_{i},h)
+\tag{2.11}
+$$
+:::
+
+::: {.callout-tip}
+## Lema 2.1 – Bolas y grafo
+
+*Dos núcleos $\mathbf{x}_{i}$ y $\mathbf{x}_{j}$ pertenecen a la misma componente conexa de $\widehat{L}(\tau)$ si y sólo si están en la misma componente del grafo que une los núcleos a distancia menor o igual que $2h$.*
+:::
+
+En efecto, dos bolas cerradas de radio $h$ se intersectan si y sólo si sus centros distan a lo más $2h$. Si hay un camino en el grafo, las bolas sucesivas se intersectan y su unión es conexa. Recíprocamente, supongamos que no hay camino. Sean $G$ la componente de $\mathbf{x}_{i}$ en el grafo y $U$ la unión de sus bolas. Las bolas de $G$ no tocan las bolas de los núcleos fuera de $G$, así que $\widehat{L}(\tau)$ es la unión de dos cerrados disjuntos no vacíos, $U$ y el resto. Ningún conexo puede tener puntos en ambos, y en particular $\mathbf{x}_{i}$ y $\mathbf{x}_{j}$ no están en la misma componente. ◆
+
+El lema nos dice que, si unimos a $2h$, **el grafo sobre los datos calcula exactamente las componentes de un estimador del conjunto de nivel**, sin tener que construir ni una sola bola en el espacio. Para demostrar que ese estimador se parece a $L(\tau)$ necesitamos controlar dos errores. La suavidad de $p$ la describiremos así:
+
+<strong><font color="blue">Definición 2.7 – Densidad Hölder continua:</font></strong> Para $0<\alpha\leq 1$ y $C_{H}>0$, decimos que $p$ es **Hölder continua** de orden $\alpha$ si para todo par de puntos
+
+::: {.eq-scroll}
+$$
+\left|p(\mathbf{x})-p(\mathbf{y})\right|\leq C_{H}\Vert\mathbf{x}-\mathbf{y}\Vert_{2}^{\alpha}
+\tag{2.12}
+$$
+:::
+
+Con $\alpha=1$ es la condición de Lipschitz: La densidad no puede cambiar más rápido que una recta de pendiente $C_{H}$. El error de $\widehat{p}_{h}$ se separa en un **sesgo**, porque promediamos $p$ sobre una bola, y una **fluctuación**, porque contamos un número finito de puntos. Por la ecuación (2.12), el sesgo es a lo más $C_{H}h^{\alpha}$. Para la fluctuación existe una cota uniforme en probabilidad (Sriperumbudur y Steinwart, 2012): Con probabilidad al menos $1-1/m$, y para todo $\mathbf{x}$,
+
+::: {.eq-scroll}
+$$
+\left|\widehat{p}_{h}(\mathbf{x})-p(\mathbf{x})\right|\leq
+\underbrace{C_{1}\sqrt{\frac{\log m}{mh^{n}}}}_{\text{fluctuación}}+\underbrace{C_{H}h^{\alpha}}_{\text{sesgo}}
+\tag{2.13}
+$$
+:::
+
+donde $C_{1}$ depende del máximo de $p$ y de la dimensión. Fijado el tamaño de la muestra, al aumentar $h$ disminuye la fluctuación del conteo, a costa de promediar la densidad sobre una región más extensa. Si reducimos $h$, ocurre lo contrario. Para escoger un radio que disminuya a medida que aumenta $m$, igualemos los órdenes de ambos términos. Al elevar al cuadrado y reunir las potencias de $h$ obtenemos $h^{2\alpha+n}\asymp(\log m)/m$. Despejando $h$ y reemplazando en el término de orden $h^{\alpha}$, resulta
+
+::: {.eq-scroll}
+$$
+h_{m}\asymp\left(\frac{\log m}{m}\right)^{1/(2\alpha+n)}
+\quad ;\quad
+a_{m}\asymp\left(\frac{\log m}{m}\right)^{\alpha/(2\alpha+n)}
+\tag{2.14}
+$$
+:::
+
+donde $a_{m}$ es el error resultante y $\asymp$ significa que ambos lados difieren a lo más en constantes.
+
+::: {.callout-tip}
+## Teorema 2.1 – El estimador queda entre dos conjuntos de nivel
+
+*Sea $p$ Hölder continua de orden $\alpha\in(0,1]$ y supongamos que $\sup_{i}|\widehat{p}_{h}(\mathbf{x}_{i})-p(\mathbf{x}_{i})|\leq a_{m}$. Entonces, para todo $\tau$,*
+
+::: {.eq-scroll}
+$$
+L\left(\tau+a_{m}+C_{H}h^{\alpha}\right)\cap\left\{\text{puntos a distancia}\leq h\text{ de la muestra}\right\}
+\subseteq\widehat{L}(\tau)\subseteq
+L\left(\tau-a_{m}-C_{H}h^{\alpha}\right)
+\tag{2.15}
+$$
+:::
+:::
+
+Para la inclusión de la derecha, sea $\mathbf{y}\in\widehat{L}(\tau)$. Existe un núcleo $\mathbf{x}_{i}$ con $\Vert\mathbf{y}-\mathbf{x}_{i}\Vert_{2}\leq h$. Como $p(\mathbf{x}_{i})\geq\widehat{p}_{h}(\mathbf{x}_{i})-a_{m}\geq\tau-a_{m}$, la ecuación (2.12) entrega $p(\mathbf{y})\geq\tau-a_{m}-C_{H}h^{\alpha}$. Para la de la izquierda, sea $\mathbf{y}$ con $p(\mathbf{y})\geq\tau+a_{m}+C_{H}h^{\alpha}$ y $\mathbf{x}_{i}$ una observación a distancia a lo más $h$. Entonces $p(\mathbf{x}_{i})\geq\tau+a_{m}$ y, por lo tanto, $\widehat{p}_{h}(\mathbf{x}_{i})\geq\tau$: La observación es núcleo y su bola contiene a $\mathbf{y}$. ◆
+
+Notemos que las dos inclusiones tienen alcances ligeramente distintos. La de la derecha impide que la estimación se extienda a puntos cuya densidad esté más de $a_{m}+C_{H}h^{\alpha}$ por debajo de $\tau$. Para la inclusión de la izquierda necesitamos, además, que haya una observación a distancia a lo más $h$ del punto en cuestión. Por elevada que sea la densidad en un sector, si no cayó allí ninguna observación ni hay una a menos de $h$, la unión de bolas no puede cubrirlo.
+
+Volvamos a los dos intervalos del ejemplo (2.1). Para impedir que la estimación los una a través del valle nos interesa, en particular, la inclusión de la derecha. Precisemos cuánto tendría que descender la densidad entre ambos grupos.
+
+<strong><font color="blue">Definición 2.8 – Separación $\delta$:</font></strong> Sean $A$ y $A'$ dos subconjuntos del soporte y $\tau=\inf_{\mathbf{x}\in A\cup A'}p(\mathbf{x})$. Diremos que están **$\delta$-separados**, con $0<\delta<\tau$, si pertenecen a componentes conexas distintas de $\{p>\tau-\delta\}$.
+
+Es decir, para viajar de $A$ a $A'$ hay que bajar la densidad en al menos $\delta$. Un árbol estimado se llama **$\delta$-consistente** con tasa $\delta_{m}$ si, con probabilidad que tiende a 1, separa todo par de conjuntos $\delta_{m}$-separados.
+
+::: {.callout-note}
+## Corolario 2.1 – Consistencia de DBSCAN
+
+*Si $p$ es Hölder continua de orden $\alpha\in(0,1]$ y el radio se elige según la ecuación (2.14), la familia de grafos de DBSCAN obtenida al recorrer todos los valores de $k$ es $\delta$-consistente con tasa $\delta_{m}\geq C(\log m/m)^{\alpha/(2\alpha+n)}$ para una constante $C$ que depende de $\sup p$, $C_{H}$ y $n$.*
+:::
+
+Para verlo, llamemos $b_{m}=a_{m}+C_{H}h^{\alpha}$ al ancho de la franja a cada lado del nivel. Si $\delta_{m}>2b_{m}$, podemos escoger un nivel $u$ tal que $\tau-\delta_{m}+b_{m}<u<\tau-b_{m}$. Por la inclusión de la izquierda del teorema (2.1), las observaciones de $A$ y $A'$ pertenecen a $\widehat{L}(u)$, pues cada una se encuentra a distancia cero de la muestra. Por la inclusión de la derecha, $\widehat{L}(u)\subseteq\{p>\tau-\delta_{m}\}$. En consecuencia, una componente de $\widehat{L}(u)$ no puede contener observaciones de ambos conjuntos. El lema (2.1) nos permite trasladar esta separación al grafo de núcleos. Como la cota del error es uniforme, podemos utilizar el mismo argumento para todos los pares de conjuntos que satisfagan la condición de separación. ◆
+
+Lo sorprendente es que no se puede hacer mucho mejor. Wang, Lu y Rinaldo (2019) construyen una familia de densidades Hölder para las cuales **cualquier** estimador de árbol que sea $\delta_{m}$-consistente necesita
+
+::: {.eq-scroll}
+$$
+m\gtrsim\delta_{m}^{-\left(2+n/\alpha\right)}
+\tag{2.16}
+$$
+:::
+
+observaciones, que es la tasa del corolario (2.1) salvo por el factor logarítmico. DBSCAN, con un radio bien elegido, es **óptimo en el sentido minimax**: Ningún procedimiento mejora su peor caso. La tasa es además la misma con que se puede estimar la densidad en norma del supremo. Agrupar por densidad no es más fácil que estimar la densidad.
+
+**Ejemplo 2.4 – El nivel de separación a partir de muestras:** Volvamos a la mezcla del ejemplo (2.1), donde conocemos el nivel de separación, $p(0)\simeq 0.0574$. La densidad es Lipschitz, así que $\alpha=1$ y $n=1$, y la ecuación (2.14) sugiere $h_{m}=(\log m/m)^{1/3}$. Para cada muestra estimaremos el nivel más bajo en que los núcleos cercanos a ambas modas dejan de estar conectados. En la recta las componentes del grafo son grupos de puntos ordenados separados por huecos mayores que $2h$, así que basta con ordenar:
+
+```{python}
+#| label: densidad-consistencia-funciones
+
+def estimate_split_level(sample, h):
+    """
+    Estima el nivel de separación de una mezcla de dos modas con DBSCAN unidimensional.
+
+    Parámetros:
+    -----------
+    sample : Arreglo de geometría (m,) con las observaciones.
+    h : Radio de conteo. Dos núcleos se unen si distan a lo más 2h.
+
+    Retorna:
+    --------
+    level : Menor nivel de densidad estimada en que los núcleos cercanos a las modas
+        quedan en componentes distintas.
+    """
+    # Evaluamos la densidad de núcleo esférico en cada observación ordenada.
+    points = np.sort(sample)
+    counts = (
+        np.searchsorted(points, points + h, side="right")
+        - np.searchsorted(points, points - h, side="left")
+    )
+    density = counts / (2 * h * len(points))
+
+    # Subimos el nivel hasta que las dos modas queden desconectadas.
+    for level_i in np.unique(density):
+        cores_i = points[density >= level_i]
+        breaks_i = np.flatnonzero(np.diff(cores_i) > 2 * h) + 1
+        parts_i = np.split(cores_i, breaks_i)
+        left_i = any(part_j.max() < 0 and np.any(np.abs(part_j + 1.5) < 0.5) for part_j in parts_i)
+        right_i = any(part_j.min() > 0 and np.any(np.abs(part_j - 1.5) < 0.5) for part_j in parts_i)
+        if left_i and right_i:
+            return level_i
+    return np.nan
+```
+
+Repetimos la estimación con 30 muestras independientes de cada tamaño:
+
+```{python}
+#| label: densidad-consistencia-simulacion
+
+# Simulamos la mezcla para varios tamaños de muestra y medimos el error.
+sample_sizes = [200, 1000, 5000, 25000, 125000]
+consistency_rows = []
+for size_i in sample_sizes:
+    h_i = (np.log(size_i) / size_i) ** (1 / 3)
+    estimates_i = []
+    for seed_j in range(30):
+        generator_j = np.random.default_rng(seed_j)
+        sample_j = generator_j.normal(generator_j.choice([-1.5, 1.5], size_i), 0.7)
+        estimates_i.append(estimate_split_level(sample_j, h_i))
+    consistency_rows.append(
+        {
+            "m": size_i,
+            "h": h_i,
+            "Nivel estimado": np.mean(estimates_i),
+            "Error absoluto medio": np.mean(np.abs(np.array(estimates_i) - split_level)),
+        }
+    )
+consistency = pd.DataFrame(consistency_rows)
+consistency.round(4)
+```
+
+El error cae de 0.030 con 200 observaciones a 0.002 con 125000. La @fig-densidad-consistencia lo compara con la forma de la tasa teórica.
+
+```{python}
+#| label: fig-densidad-consistencia
+#| fig-cap: "Error absoluto medio del nivel de separación estimado, en escala logarítmica. La línea discontinua sigue la tasa de orden (log m / m) elevado a un tercio, ajustada al primer punto."
+#| echo: false
+
+# Comparamos el error observado con la pendiente que predice la teoría.
+rate = (np.log(consistency["m"]) / consistency["m"]) ** (1 / 3)
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.loglog(consistency["m"], consistency["Error absoluto medio"], "o-", label="Observado")
+ax.loglog(
+    consistency["m"],
+    rate * consistency["Error absoluto medio"].iloc[0] / rate.iloc[0],
+    "--",
+    color=colors[1],
+    label="Tasa teórica",
+)
+ax.set(xlabel="Observaciones m", ylabel="Error del nivel")
+ax.legend()
+plt.show()
+```
+
+Al pasar de 200 a 1000 cargas, el error absoluto medio en la estimación del nivel de separación disminuyó de $0.0300$ a $0.0130$. Con 5000 cargas obtuvimos $0.0072$. Recordemos que la altura del valle que estamos tratando de estimar es de apenas $0.0574$. En esta simulación el error disminuye algo más rápido que la tasa de la ecuación (2.14). Esa tasa corresponde al peor caso dentro de la clase de densidades Lipschitz y la densidad de nuestra mezcla de normales es bastante más suave. ◼︎
+
+#### Densidades suaves y la variante modificada
+
+Si $p$ tiene derivadas, por ejemplo $\alpha=2$, podríamos esperar tasas mejores. Con la bola esférica no ocurre así. En un punto con gradiente no nulo, la densidad cambia de manera lineal dentro de la bola de radio $h$, de modo que la unión de bolas se equivoca en una altura de orden $h$ aunque la estimación de $\widehat{p}_{h}$ sea perfecta. Wang, Lu y Rinaldo (2019) proponen una **variante modificada**: Estimar $\widehat{p}_{h}(\mathbf{x}_{i})$ con un núcleo suave que anule los primeros momentos, mantener como vértices a las observaciones con $\widehat{p}_{h}(\mathbf{x}_{i})\geq\tau$ y unirlas a distancia $2h$. Bajo dos condiciones geométricas sobre la densidad en torno a los niveles de separación (que los conjuntos de nivel no tengan cúspides y que las componentes se alejen suficientemente rápido al subir el nivel), se recupera la tasa de la ecuación (2.14). Las **funciones de Morse**, aquellas cuyos puntos críticos tienen Hessiano no degenerado, cumplen ambas con $\alpha=2$. El algoritmo sigue siendo tan barato como DBSCAN: Sólo cambia la forma de decidir quién es núcleo.
+
+#### Densidades con un salto
+
+Hay una situación en que el DBSCAN original, sin modificaciones, es óptimo: Cuando la densidad tiene un **salto** de tamaño $\epsilon_{p}$, es decir, ningún punto tiene densidad entre $\tau^{\ast}-\epsilon_{p}$ y $\tau^{\ast}$. Es el dibujo idealizado de regiones densas y uniformes sobre un fondo ralo. Sea $\sigma_{s}$ la menor distancia entre dos componentes de la región densa. La proposición 4 de Wang, Lu y Rinaldo (2019) asegura que, con probabilidad al menos $1-1/m$, DBSCAN separa correctamente las componentes si
+
+::: {.eq-scroll}
+$$
+C\left(\frac{\log m}{m\,\epsilon_{p}^{2}}\right)^{1/n}\leq h\leq\frac{\sigma_{s}}{4}
+\quad ;\quad
+k=\left\lceil mh^{n}v_{n}\tau\right\rceil
+\tag{2.17}
+$$
+:::
+
+con $\tau$ escogido dentro del salto. La lectura es muy concreta. El radio debe ser **suficientemente grande** para contar puntos y distinguir la región densa del fondo, y **suficientemente pequeño** para no saltar de una región a otra. Si el salto es pequeño o las regiones están muy cerca, ambas condiciones se vuelven incompatibles salvo que $m$ sea enorme: Se necesitan del orden de $m\gtrsim 1/(\epsilon_{p}^{2}\sigma_{s}^{n})$ observaciones, y ningún algoritmo puede hacerlo con menos.
+
+#### La maldición de la dimensión
+
+El exponente de la ecuación (2.14) empeora con $n$. ¿Cuántas observaciones necesitaríamos para que el error $a_{m}$ se reduzca a la mitad? Sin el logaritmo, hay que multiplicar $m$ por $2^{(2\alpha+n)/\alpha}$:
+
+```{python}
+#| label: densidad-dimension
+
+# Calculamos el factor de muestra que reduce a la mitad el error con alpha = 1.
+pd.DataFrame(
+    {
+        "Dimensión n": [1, 2, 3, 8, 96],
+        "Factor de muestra": [2.0 ** (2 + n_i) for n_i in [1, 2, 3, 8, 96]],
+    }
+)
+```
+
+Para $\alpha=1$ y $n=2$, el factor que acabamos de calcular es $2^{4}=16$. Si en lugar de las dos coordenadas de una posición en planta utilizamos las 96 coordenadas con que más adelante representaremos un viaje, obtenemos $2^{98}\simeq 3.17\times 10^{29}$. Ojo con lo que estamos calculando. Éste es el factor por el que habría que multiplicar el tamaño de la muestra para reducir a la mitad el término dominante de la cota, omitiendo el factor logarítmico.
+
+Pensemos en la posición de un camión en la mitad de una rampa. Conocido ese punto, ya tenemos bastante información acerca de dónde podría encontrarse el camión unos metros más adelante. Las 96 coordenadas de un viaje están sujetas a las restricciones que impone el trazado de los caminos. Por ello, la dimensión del espacio en que escribimos las trayectorias puede ser considerablemente mayor que la dimensión intrínseca del conjunto que ocupan. En el ejemplo (2.12) podremos contrastar los grupos obtenidos con los recorridos que efectivamente siguieron los camiones.
+
+## Algoritmo OPTICS
+
+::: {.callout-note}
+## Fuente de esta sección
+
+La idea de guardar un orden de recorrido de la muestra se debe a [Ankerst, Breunig, Kriegel y Sander (1999)](https://doi.org/10.1145/304182.304187). De ahí el nombre **OPTICS** (del inglés *Ordering Points To Identify the Clustering Structure*). Las definiciones, el algoritmo de extracción y los intervalos de pendiente siguen ese artículo.
+:::
+
+En el ejemplo (2.2) consultamos tres veces la misma nube de puntos. Si ya sabemos cuánto debe crecer el disco centrado en cada observación para convertirla en núcleo, pareciera que tenemos buena parte del trabajo hecho. Nos faltaría saber cuánto más debemos agrandarlo para alcanzar, desde allí, a una observación determinada.
+
+### Distancias de núcleo y de alcanzabilidad
+
+<strong><font color="blue">Definición 2.9 – Distancia de núcleo:</font></strong> Ordenemos de menor a mayor las distancias desde $\mathbf{x}_{i}$ a las $m$ observaciones, incluida ella misma, y denotemos por $d_{i,(q)}$ la que ocupa la posición $q$. Fijemos un radio máximo de exploración $\varepsilon_{\max}$, que admitiremos infinito. Definimos la **distancia de núcleo** como
+
+::: {.eq-scroll}
+$$
+c_{q}(i)=
+\begin{cases}
+d_{i,(q)} & \text{si }d_{i,(q)}\leq\varepsilon_{\max}\\
++\infty & \text{en otro caso}
+\end{cases}
+\tag{2.18}
+$$
+:::
+
+Para cualquier radio finito $\varepsilon\leq\varepsilon_{\max}$, la condición $c_{q}(i)\leq\varepsilon$ equivale a que $i$ sea núcleo. Los radios que ordenamos en la @fig-densidad-radios son precisamente los valores de la ecuación (2.18) sin limitar la búsqueda.
+
+<strong><font color="blue">Definición 2.10 – Distancia de alcanzabilidad:</font></strong> Para alcanzar directamente a $\mathbf{x}_{j}$ desde $\mathbf{x}_{i}$ debemos satisfacer dos desigualdades. El radio debe ser al menos $c_{q}(i)$ y también al menos $d(\mathbf{x}_{i},\mathbf{x}_{j})$. El menor radio que satisface ambas es
+
+::: {.eq-scroll}
+$$
+\rho_{q}(j\mid i)=\max\{c_{q}(i),d(\mathbf{x}_{i},\mathbf{x}_{j})\}
+\tag{2.19}
+$$
+:::
+
+Sólo consideraremos candidatos dentro del radio máximo de exploración. Si dos reportes distan 6 m y sus distancias de núcleo son 4 m y 17 m, respectivamente, podemos alcanzar al segundo desde el primero con 6 m. Para volver necesitamos 17 m. A pesar del nombre, la distancia de alcanzabilidad de la definición (2.10) no es una métrica.
+
+### Ordenamiento de las observaciones
+
+Imaginemos que ya hemos procesado $t$ observaciones y que una fila $j$ sigue pendiente. Cada núcleo que hemos visitado y que tiene a $j$ dentro de su radio de exploración nos permite llegar a ella con un radio dado por la ecuación (2.19). Llamaremos **oferta** a cada uno de esos valores. Por ejemplo, si podemos alcanzar a $j$ desde dos núcleos con radios de 12 y 8 m, respectivamente, nos interesa conservar el segundo valor y recordar desde qué núcleo llegamos.
+
+Designemos por $\mathcal{P}_{t}$ al conjunto de índices procesados hasta el paso $t$. La mejor oferta que ha recibido $j$ hasta ese instante es
+
+::: {.eq-scroll}
+$$
+a_{t}(j)=
+\min_{\substack{i\in\mathcal{P}_{t}\\d(\mathbf{x}_{i},\mathbf{x}_{j})\leq\varepsilon_{\max}}}
+\rho_{q}(j\mid i)
+\quad ;\quad j\notin\mathcal{P}_{t}
+\tag{2.20}
+$$
+:::
+
+Tomaremos el mínimo de un conjunto vacío igual a $+\infty$. Al procesar una nueva fila $i$, las ofertas de las demás sólo pueden mejorar o mantenerse. Para cada vecina pendiente $j$ basta con comparar $a_{t}(j)$ con $\rho_{q}(j\mid i)$. Si la segunda es menor, anotamos además quién hizo la oferta. A ese índice lo llamaremos **predecesor** de $j$.
+
+El [algoritmo (2.3)](#alg-densidad-optics) guarda el índice elegido en la posición $t$ de una permutación $\boldsymbol{\pi}$ y congela la oferta de esa fila al extraerla. La distinción entre posición en el recorrido e índice en la matriz de diseño nos ahorrará un buen dolor de cabeza al graficar.
+
+::::::: {#alg-densidad-optics}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [OPTICS]{.algo-name} $(\mathbf{X},d,q,\varepsilon_{\max})$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Calcular $c_{q}$, inicializar las ofertas en $+\infty$ y dejar los predecesores sin definir.
+:::
+
+::: algo-line
+[for]{.algo-key} $t=1,\ldots,m$:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+Elegir la fila pendiente $i$ de menor oferta, desempatando por menor índice.
+:::
+
+::: algo-line
+Fijar $\pi_{t}=i$, guardar la oferta de $i$ y marcarla como procesada.
+:::
+
+::: algo-line
+Si $c_{q}(i)$ es finita, actualizar las ofertas y los predecesores de sus vecinas pendientes según las ecuaciones (2.19) y (2.20).
+:::
+::::
+
+::: algo-line
+[return]{.algo-key} el orden, las ofertas guardadas, las distancias de núcleo y los predecesores.
+:::
+:::::
+::::::
+
+Ordenamiento por alcanzabilidad
+:::::::
+
+La primera fila se incorpora con oferta infinita. Si limitamos el radio de búsqueda, esto puede volver a ocurrir cuando se acaben las ofertas finitas. Que una fila inicie un nuevo recorrido no implica que sea ruido. Perfectamente podría tratarse del primer núcleo de una componente enorme.
+
+::: {.callout-note}
+## Proposición 2.4 – Agotamiento de una componente
+
+*Fijado $\varepsilon\leq\varepsilon_{\max}$ finito, después de procesar el primer núcleo de una componente del grafo de la proposición (2.2), OPTICS no extraerá una fila con oferta mayor que $\varepsilon$ mientras quede en esa componente algún núcleo pendiente.*
+:::
+
+Tomemos un camino de núcleos desde el primero que procesamos hasta cualquiera que esté pendiente. En algún lugar del camino hay una primera arista que sale del conjunto procesado. Su extremo de origen es núcleo a ese radio y la arista mide a lo más $\varepsilon$. Por la ecuación (2.19), el extremo pendiente ya recibió una oferta a lo más igual a $\varepsilon$. El mínimo de las ofertas pendientes no puede superarla. ◆
+
+Esta propiedad explica los **valles** que aparecen al graficar la alcanzabilidad en el orden de extracción. También explica por qué ordenar los valores de alcanzabilidad de menor a mayor, tal como hicimos con las distancias de núcleo, sería una pésima idea. Destruiríamos precisamente la sucesión que nos costó tanto construir.
+
+### Implementación en <strong><font color="darkmagenta">Scikit-Learn</font></strong>
+
+En la clase `OPTICS`, `min_samples` y `max_eps` representan $q$ y $\varepsilon_{\max}$. Por defecto se explora sin cota superior. La implementación busca el mínimo entre las ofertas pendientes en cada paso, de modo que esta parte del procedimiento requiere un número de comparaciones de orden $O(m^{2})$. Una vez hecho el recorrido podemos extraer agrupamientos de dos maneras:
+
+- **Corte a radio fijo:** Con `cluster_method="dbscan"` y `eps` fijamos el corte durante el ajuste. Con `cluster_optics_dbscan()` podemos repetir la extracción en tiempo lineal sin repetir el recorrido.
+- **Cambios relativos de pendiente:** Con `cluster_method="xi"` buscamos descensos y ascensos pronunciados en el perfil. El parámetro `xi` controla la pendiente relativa exigida y `min_cluster_size` el tamaño mínimo de un intervalo candidato. Con `predecessor_correction=True` se revisan los extremos de los intervalos usando los predecesores.
+
+Para entender la segunda regla, llamemos $a$ y $b$ a dos alturas consecutivas, positivas y finitas. Para un descenso pronunciado pedimos $b\leq(1-\xi)a$ y para un ascenso, $a\leq(1-\xi)b$. Con $\xi=0.05$, pasar de 20 a 19 constituye un descenso de 5%. Para subir de 19 a 20 el incremento relativo a 19 es algo mayor. El denominador en la comparación es siempre la mayor de las dos alturas.
+
+Un descenso aislado tampoco define un clúster. El procedimiento reúne tramos de pendiente pronunciada, tolera interrupciones cortas en función de `min_samples` y busca un ascenso posterior. Si entre ambos el perfil subió por encima del nivel admisible para el descenso, éste deja de ser candidato. Así aparecen intervalos anidados. `cluster_hierarchy_` conserva sus extremos inclusivos en el orden del recorrido, mientras que `labels_` entrega una sola asignación por fila y privilegia los intervalos interiores.
+
+**Ejemplo 2.5 – La observación que llegó antes que sus vecinas:** Retomemos las medialunas del ejemplo (2.2). Conservemos las ocho observaciones por vecindad y pidamos que los intervalos de la extracción por pendiente reúnan al menos una décima parte de la muestra. El arreglo `ordering_` contiene los índices originales en el orden de visita. Tanto `reachability_` como `core_distances_` están en el orden **original** de las filas:
+
+```{python}
+#| label: densidad-orden
+
+# Construimos el orden y recuperamos el perfil de alcanzabilidad.
+optics = OPTICS(
+    min_samples=q,
+    min_cluster_size=80,
+    xi=0.05,
+).fit(X)
+order = optics.ordering_
+profile = optics.reachability_[order]
+print(optics.cluster_hierarchy_)
+```
+
+Los dos primeros intervalos van de las posiciones 0 a 399 y de 400 a 799. Un tercer intervalo contiene a ambos. Hagamos ahora dos cortes horizontales, uno con el radio que recuperó las medialunas y otro apenas mayor:
+
+```{python}
+#| label: densidad-cortes
+
+# Reutilizamos las distancias y el orden en ambos cortes.
+cuts = {}
+for eps_i in [0.13, 0.15]:
+    cuts[eps_i] = cluster_optics_dbscan(
+        reachability=optics.reachability_,
+        core_distances=optics.core_distances_,
+        ordering=order,
+        eps=eps_i,
+    )
+    print(eps_i, np.flatnonzero(cuts[eps_i] == -1))
+
+# Localizamos la primera observación del segundo intervalo.
+row = order[400]
+print(
+    row,
+    optics.core_distances_[row],
+    profile[400],
+)
+```
+
+La fila 759, contando desde cero, quedó fuera en el primer corte. Para averiguar cómo llegó ahí, dibujemos las dos distancias en el mismo orden. Omitiremos sólo la altura infinita de la primera oferta:
+
+```{python}
+#| label: fig-densidad-alcanzabilidad
+#| fig-cap: "Perfil de OPTICS en las dos medialunas. La entrada al segundo arco requiere un salto de 0.258, aunque la distancia de núcleo de la fila de entrada es de apenas 0.144."
+#| echo: false
+
+# Mostramos la franja en que el cambio de corte modifica la asignación.
+fig, ax = plt.subplots(figsize=(9, 3.8), layout="constrained")
+ax.plot(
+    optics.core_distances_[order],
+    color=colors[1],
+    linewidth=1,
+    label="Distancia de núcleo",
+)
+ax.plot(
+    np.arange(1, len(X)),
+    profile[1:],
+    color=colors[0],
+    label="Alcanzabilidad",
+)
+ax.axhspan(
+    0.13,
+    0.15,
+    alpha=0.17,
+    color=colors[2],
+    label="Entre los dos cortes",
+)
+ax.annotate(
+    "Fila 759",
+    xy=(400, profile[400]),
+    xytext=(475, 0.225),
+    arrowprops={"arrowstyle": "->", "color": "#272E38"},
+)
+ax.set(xlabel="Posición en el recorrido", ylabel="Distancia")
+ax.legend(loc="upper left")
+plt.show()
+```
+
+Sigamos en la @fig-densidad-alcanzabilidad a la observación que ocupa la fila 759 del arreglo original. Su distancia de alcanzabilidad es aproximadamente $0.258$, de modo que queda por encima de los dos cortes que ensayamos. Para decidir qué hacer con ella, el algoritmo de extracción consulta su distancia de núcleo, que es $0.144$.
+
+Con $\varepsilon=0.13$ la observación todavía no es núcleo y queda sin asignar. Un poco más adelante en el recorrido aparece un núcleo que habría podido incorporarla como borde. DBSCAN, en efecto, la incorpora al expandir la vecindad de ese núcleo. El extractor de OPTICS ya pasó por la fila 759 y no vuelve a examinarla. Con $\varepsilon=0.15$, en cambio, la propia observación puede iniciar el segundo grupo. La altura del salto entre las medialunas no cambió ni un ápice. ◼︎
+
+### Anidamiento y extracción de particiones
+
+¿Por qué un solo recorrido puede servir para muchos radios? Ankerst, Breunig, Kriegel y Sander (1999) parten de una observación que ya probamos para la densidad verdadera en la proposición (2.1), ahora a nivel de muestra.
+
+::: {.callout-note}
+## Proposición 2.5 – Anidamiento en el radio
+
+*Fijados $q$ y la distancia, sea $\varepsilon_{2}<\varepsilon_{1}$. Cada componente del grafo de núcleos a radio $\varepsilon_{2}$ está contenida en una componente del grafo de núcleos a radio $\varepsilon_{1}$.*
+:::
+
+Todo núcleo a radio $\varepsilon_{2}$ lo es a radio $\varepsilon_{1}$, porque su vecindad sólo puede crecer. Y toda arista de largo a lo más $\varepsilon_{2}$ tiene largo a lo más $\varepsilon_{1}$. El grafo pequeño es un subgrafo del grande y sus componentes, conexas en éste, caen dentro de una sola de sus componentes. ◆
+
+Los grupos más densos están entonces **dentro** de los menos densos. Para construirlos todos a la vez basta con procesar siempre el candidato alcanzable al menor radio, de modo que los grupos densos se completen antes de salir de ellos. Ésa es exactamente la regla del algoritmo (2.3).
+
+Recuperar la partición a un radio $\varepsilon'\leq\varepsilon_{\max}$ requiere una sola pasada sobre el orden. El [algoritmo (2.4)](#alg-densidad-extraccion) reproduce el procedimiento *ExtractDBSCAN* del artículo.
+
+::::::: {#alg-densidad-extraccion}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [ExtractDBSCAN]{.algo-name} $(\boldsymbol{\pi},a,c_{q},\varepsilon')$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Fijar el grupo vigente en $-1$ y asignar $-1$ a cada fila.
+:::
+
+::: algo-line
+[for]{.algo-key} cada fila $i$ en el orden $\boldsymbol{\pi}$:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+[if]{.algo-key} $a(i)>\varepsilon'$: Si $c_{q}(i)\leq\varepsilon'$, abrir un grupo nuevo y asignar $i$ a él. En otro caso, dejar $i$ en $-1$.
+:::
+
+::: algo-line
+[else]{.algo-key}: Asignar $i$ al grupo vigente.
+:::
+::::
+
+::: algo-line
+[return]{.algo-key} las asignaciones.
+:::
+:::::
+::::::
+
+Partición a radio fijo a partir del orden de OPTICS
+:::::::
+
+::: {.callout-note}
+## Proposición 2.6 – Qué recupera la extracción
+
+*Para $\varepsilon'\leq\varepsilon_{\max}$, los núcleos a radio $\varepsilon'$ quedan agrupados por el algoritmo (2.4) igual que por DBSCAN. Sólo pueden diferir en bordes, que la extracción puede dejar sin asignar.*
+:::
+
+Consideremos el primer núcleo de una componente que aparece en el ordenamiento. Su oferta tiene que ser mayor que $\varepsilon'$. En efecto, si fuese menor o igual que $\varepsilon'$, algún núcleo ya procesado lo habría alcanzado a ese radio. Ambos serían entonces núcleos vecinos de la misma componente, en contradicción con la elección del primero.
+
+Este núcleo inicia un grupo. Mientras quede algún núcleo de la componente por procesar, podemos seguir un camino desde el primero hasta uno de los pendientes. La primera arista del camino que une un núcleo procesado con uno pendiente asegura que **al menos una** de las ofertas pendientes es menor o igual que $\varepsilon'$. Por la proposición (2.4), el recorrido no puede abrir un nuevo grupo antes de agotar la componente. De esta manera, cada componente inicia exactamente un grupo y todos sus núcleos quedan en él.
+
+El argumento requiere que ambos extremos de la arista sean núcleos. Una observación de borde visitada antes que todos sus núcleos vecinos puede llegar con una oferta mayor que $\varepsilon'$ y quedar sin asignar. Es lo que le ocurrió a la fila 759 del ejemplo (2.5). ◆
+
+### Intervalos de pendiente pronunciada
+
+Cortar el perfil con una recta horizontal supone que un solo nivel de densidad es adecuado para todos los grupos. La segunda contribución del artículo es reconocer grupos por los **bordes** de sus valles, sin fijar una altura. Denotemos por $r(t)$ la alcanzabilidad de la observación en la posición $t$ del recorrido y por $\xi\in(0,1)$ una pendiente relativa.
+
+<strong><font color="blue">Definición 2.11 – Puntos y áreas de pendiente pronunciada:</font></strong> La posición $t$ es un **punto de descenso pronunciado** si $r(t+1)\leq(1-\xi)\,r(t)$ y un **punto de ascenso pronunciado** si $r(t)\leq(1-\xi)\,r(t+1)$. Un **área de descenso** es un intervalo maximal que comienza y termina en puntos de descenso pronunciado, a lo largo del cual la altura nunca sube y que no contiene más de $q-1$ posiciones consecutivas sin descenso pronunciado. Las **áreas de ascenso** se definen de manera análoga.
+
+La restricción de menos de $q$ posiciones sin pendiente tiene una explicación: $q$ observaciones a la misma altura ya podrían ser un grupo por sí mismas y no parte de la pared de otro.
+
+<strong><font color="blue">Definición 2.12 – $\xi$-grupo:</font></strong> Un intervalo $[s,e]$ del recorrido es un $\xi$-grupo si existen un área de descenso $D$ que contiene a $s$ y un área de ascenso $U$ que contiene a $e$ tales que:
+
+- **(C1):** El intervalo tiene al menos $q$ posiciones.
+- **(C2):** Todas las alturas interiores, entre el inicio de $D$ y el final de $U$, son menores o iguales que $(1-\xi)\min\{r(s_{D}),r(e_{U}+1)\}$, donde $s_{D}$ es el primer punto de $D$ y $e_{U}$ el último de $U$.
+
+Los extremos se recortan para que ambas paredes tengan alturas comparables:
+
+::: {.eq-scroll}
+$$
+(s,e)=
+\begin{cases}
+\left(\max\{x\in D: r(x)>r(e_{U}+1)\},\,e_{U}\right) & \text{si }(1-\xi)\,r(s_{D})\geq r(e_{U}+1)\\
+\left(s_{D},\,\min\{x\in U: r(x)<r(s_{D})\}\right) & \text{si }(1-\xi)\,r(e_{U}+1)\geq r(s_{D})\\
+\left(s_{D},\,e_{U}\right) & \text{en otro caso}
+\end{cases}
+\tag{2.21}
+$$
+:::
+
+En el primer caso la pared de entrada es bastante más alta que la de salida y movemos $s$ hacia abajo. En el segundo ocurre lo contrario y movemos $e$. Para evaluar la condición (C2) sin recorrer cada intervalo, el artículo mantiene para cada área de descenso el máximo de las alturas vistas desde que terminó, el llamado **valor intermedio máximo** (*maximum-in-between*, o *mib*), lo que permite extraer todos los $\xi$-grupos en una sola pasada.
+
+::: {.callout-warning}
+## Extracción de intervalos en Scikit-Learn {#la-implementación-no-es-una-transcripción-literal}
+
+Al comparar los intervalos que obtengamos a mano con los que entrega `cluster_optics_xi()`, conviene tener presentes dos detalles de la implementación. Además de las condiciones de las definiciones (2.11) y (2.12), la función permite exigir un tamaño mínimo de grupo distinto de $q$ y aplica una corrección basada en los predecesores (Schubert y Gertz, 2018). Dos intervalos que satisfacen las condiciones de pendiente del artículo original pueden, por lo tanto, recibir un tratamiento distinto al efectuar la extracción.
+:::
+
+#### Implementación desde cero
+
+Para el ordenamiento usaremos una **cola de prioridad** con el módulo `heapq` de la biblioteca estándar, que permite extraer el menor elemento en tiempo logarítmico. Cada vez que mejora una oferta agregamos una entrada nueva y, al extraer, descartamos las entradas obsoletas. Las alturas se redondean a 15 decimales, como hace la librería, para que los empates se resuelvan de la misma manera:
+
+```{python}
+#| label: densidad-estimador-optics
+
+def optics_ordering(X, min_samples, max_eps=np.inf):
+    """
+    Calcula el orden de OPTICS con una cola de prioridad.
+
+    Parámetros:
+    -----------
+    X : Arreglo de geometría (n_samples, n_features) con una fila por observación.
+    min_samples : Número entero de observaciones que define la distancia de núcleo.
+    max_eps : Radio máximo de exploración.
+
+    Retorna:
+    --------
+    ordering : Arreglo con los índices en el orden de visita.
+    reachability : Arreglo con la alcanzabilidad de cada fila, en su orden original.
+    core_distance : Arreglo con la distancia de núcleo de cada fila.
+    predecessor : Arreglo con la fila que hizo la mejor oferta a cada una.
+    """
+    tree = cKDTree(X)
+    core_distance = np.around(tree.query(X, min_samples)[0][:, -1], 15)
+    core_distance[core_distance > max_eps] = np.inf
+
+    # Inicializamos las ofertas, los predecesores y la cola de candidatos.
+    n_samples = len(X)
+    reachability = np.full(n_samples, np.inf)
+    predecessor = np.full(n_samples, -1)
+    processed = np.zeros(n_samples, dtype=bool)
+    ordering, queue, next_row = [], [], 0
+
+    while len(ordering) < n_samples:
+        # Buscamos la menor oferta vigente, descartando las obsoletas.
+        current = None
+        while queue:
+            offer, row_j = heapq.heappop(queue)
+            if not processed[row_j] and offer == reachability[row_j]:
+                current = row_j
+                break
+
+        # Si no quedan ofertas, iniciamos un recorrido en la primera fila pendiente.
+        if current is None:
+            while processed[next_row]:
+                next_row += 1
+            current = next_row
+        processed[current] = True
+        ordering.append(current)
+
+        # Sólo un núcleo puede hacer ofertas a sus vecinas pendientes.
+        if np.isinf(core_distance[current]):
+            continue
+        if np.isinf(max_eps):
+            candidates = np.arange(n_samples)
+        else:
+            candidates = np.array(tree.query_ball_point(X[current], max_eps))
+        candidates = candidates[~processed[candidates]]
+        offers = np.maximum(
+            np.linalg.norm(X[candidates] - X[current], axis=1),
+            core_distance[current],
+        )
+        offers = np.around(offers, 15)
+        improved = offers < reachability[candidates]
+        for row_j, offer_j in zip(candidates[improved], offers[improved]):
+            reachability[row_j] = offer_j
+            predecessor[row_j] = current
+            heapq.heappush(queue, (offer_j, row_j))
+
+    return np.array(ordering), reachability, core_distance, predecessor
+```
+
+Transcribamos también el algoritmo (2.4) y la detección de puntos pronunciados de la definición (2.11):
+
+```{python}
+#| label: densidad-funciones-extraccion
+
+def extract_dbscan(ordering, reachability, core_distance, eps):
+    """
+    Extrae la partición a un radio fijo a partir del orden de OPTICS.
+
+    Parámetros:
+    -----------
+    ordering : Arreglo con los índices en el orden de visita.
+    reachability : Arreglo con la alcanzabilidad de cada fila.
+    core_distance : Arreglo con la distancia de núcleo de cada fila.
+    eps : Radio del corte.
+
+    Retorna:
+    --------
+    labels : Arreglo con el grupo de cada fila, o -1 si quedó como ruido.
+    """
+    labels = np.full(len(ordering), -1)
+    group = -1
+    for row_i in ordering:
+        if reachability[row_i] > eps:
+            if core_distance[row_i] <= eps:
+                group += 1
+                labels[row_i] = group
+        else:
+            labels[row_i] = group
+    return labels
+
+
+def steep_points(profile, xi):
+    """
+    Marca las posiciones de descenso y de ascenso pronunciado de un perfil.
+
+    Parámetros:
+    -----------
+    profile : Arreglo con las alcanzabilidades en el orden de visita.
+    xi : Pendiente relativa mínima, entre 0 y 1.
+
+    Retorna:
+    --------
+    down : Arreglo Booleano con las posiciones de descenso pronunciado.
+    up : Arreglo Booleano con las posiciones de ascenso pronunciado.
+    """
+    current, following = profile[:-1], profile[1:]
+    down = following <= (1 - xi) * current
+    up = current <= (1 - xi) * following
+    return down, up
+```
+
+Verifiquemos ambas funciones contra la librería sobre las medialunas:
+
+```{python}
+#| label: densidad-verificacion-optics
+
+# Calculamos nuestro orden y lo comparamos con el de Scikit-Learn.
+own_order, own_reach, own_core, own_pred = optics_ordering(X, q)
+np.testing.assert_array_equal(own_order, order)
+np.testing.assert_array_equal(own_pred, optics.predecessor_)
+np.testing.assert_allclose(own_core, optics.core_distances_)
+
+# Comparamos la extracción en los dos cortes del ejemplo (2.5).
+for eps_i, reference_i in cuts.items():
+    own_labels_i = extract_dbscan(own_order, own_reach, own_core, eps_i)
+    np.testing.assert_array_equal(own_labels_i, reference_i)
+print("Orden, predecesores y cortes idénticos")
+```
+
+Contemos ahora cuántas posiciones tienen pendiente pronunciada con $\xi=0.05$, omitiendo la altura infinita inicial:
+
+```{python}
+#| label: densidad-pendientes
+
+# Identificamos las paredes de los valles del perfil.
+finite_profile = own_reach[own_order][1:]
+down_mask, up_mask = steep_points(finite_profile, 0.05)
+print(f"Descensos: {down_mask.sum()}, ascensos: {up_mask.sum()}")
+
+# Destacamos los dos ascensos de mayor altura.
+jumps = np.where(up_mask, finite_profile[1:] - finite_profile[:-1], 0)
+print(np.argsort(jumps)[-2:] + 2, np.sort(jumps)[-2:].round(3))
+```
+
+Hay decenas de descensos y de ascensos pronunciados, porque el perfil de una muestra ruidosa sube y baja constantemente, y sólo el salto de la posición 400 es una pared entre las medialunas: El siguiente ascenso en altura es diez veces menor. Las condiciones de la definición (2.12) existen precisamente para descartar los demás, pues una pendiente pronunciada aislada no forma un valle.
+
+**Ejemplo 2.6 – Siete áreas de trabajo en un solo perfil:** El [artículo de rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/) delimita los frentes, destinos y talleres agrupando los reportes GPS de camiones detenidos con un radio fijo. Con OPTICS podemos preguntar cuánto depende esa lista del radio. Tomemos una muestra de 8000 reportes detenidos de <strong><font color="forestgreen">`gps_posiciones_camiones.csv`</font></strong>:
+
+```{python}
+#| label: densidad-gps-detenidos
+
+# Leemos los reportes detenidos dentro de la grilla y tomamos una muestra.
+stopped = (
+    pd.read_csv("../../../../../articulos/datasets/gps_posiciones_camiones.csv")
+    .dropna(subset=["x_m", "y_m", "z_m"])
+    .query("100 <= x_m <= 4000 and 100 <= y_m <= 3000 and speed <= 0.5")
+)
+stop_xy = stopped[["x_m", "y_m"]].sample(8000, random_state=42).to_numpy()
+
+# Calculamos un único orden, con vecindades de 20 reportes y radio máximo de 150 m.
+stop_order, stop_reach, stop_core, _ = optics_ordering(stop_xy, 20, max_eps=150)
+```
+
+Del mismo recorrido extraemos las particiones a distintos radios:
+
+```{python}
+#| label: densidad-gps-cortes
+
+# Extraemos seis particiones sin volver a calcular distancias.
+cut_rows = []
+for eps_i in [5, 10, 20, 40, 80, 150]:
+    labels_i = extract_dbscan(stop_order, stop_reach, stop_core, eps_i)
+    sizes_i = pd.Series(labels_i[labels_i >= 0]).value_counts()
+    cut_rows.append(
+        {
+            "Radio [m]": eps_i,
+            "Grupos": len(sizes_i),
+            "Grupos de 50 o más": int((sizes_i >= 50).sum()),
+            "Ruido [%]": 100 * np.mean(labels_i == -1),
+        }
+    )
+pd.DataFrame(cut_rows).round(1)
+```
+
+```{python}
+#| label: fig-densidad-gps-perfil
+#| fig-cap: "Alcanzabilidad de los reportes detenidos, en escala logarítmica. Cada valle es un área de trabajo y las líneas horizontales marcan dos cortes muy distintos."
+#| echo: false
+
+# Dibujamos el perfil, limitando las ofertas infinitas al radio máximo.
+stop_profile = np.minimum(stop_reach[stop_order], 150)
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.semilogy(stop_profile, color=colors[0], linewidth=0.8)
+for i, eps_i in enumerate([10, 80], start=1):
+    ax.axhline(eps_i, color=colors[i], linestyle="--", label=f"Corte a {eps_i} m")
+ax.set(xlabel="Posición en el recorrido", ylabel="Alcanzabilidad (m)")
+ax.legend(loc="upper left")
+plt.show()
+```
+
+Contemos los valles de la @fig-densidad-gps-perfil. Distinguimos siete, separados por saltos que alcanzan el límite de exploración de 150 m. Si mirásemos sólo la columna “Grupos” de la tabla anterior, podríamos concluir que da lo mismo escoger un radio de 10, 20, 40, 80 o 150 m. En los cinco casos obtuvimos siete grupos y todos reunieron al menos 50 reportes.
+
+Miremos ahora la última columna. Con 10 m quedó sin asignar el 1.3% de los reportes y con 150 m, el 0.2%. Aunque contemos las mismas siete áreas de trabajo, al dibujar sus contornos podemos incluir posiciones distintas. Al reducir el radio a 5 m, una distancia comparable con el error de posición del GPS, obtenemos 13 grupos y dejamos fuera el 13.3% de los reportes. A partir de un mismo recorrido de OPTICS pudimos estudiar por separado la sensibilidad del número de áreas y la de la cobertura. ◼︎
+
+#### Complejidad y radio de exploración
+
+Con la cola de prioridad el recorrido requiere $O(E\log m)$ operaciones para procesar las ofertas, además del costo de las consultas, donde $E$ es el número de ofertas evaluadas. Si todas las filas son núcleos y no acotamos el radio, $E=m(m-1)/2$. En los experimentos del artículo, OPTICS tardó aproximadamente 1.6 veces lo que tardó DBSCAN, porque ambos están dominados por las consultas de vecindad. Para acotar el costo conviene fijar $\varepsilon_{\max}$, y los autores proponen una regla: Si las $m$ observaciones estuviesen repartidas **al azar** en un volumen $V_{D}$, el radio de una bola que contiene en promedio $q$ de ellas sería
+
+::: {.eq-scroll}
+$$
+\varepsilon_{\mathrm{azar}}=\left(\frac{V_{D}\,q\,\Gamma\left(\frac{n}{2}+1\right)}{m\,\pi^{n/2}}\right)^{1/n}
+\tag{2.22}
+$$
+:::
+
+donde $\Gamma$ es la función gamma y $\pi^{n/2}/\Gamma(n/2+1)$ es el volumen de la bola unitaria. Apliquémoslo al rectángulo que contiene las medialunas:
+
+```{python}
+#| label: densidad-radio-azar
+
+# Calculamos el radio que reuniría q puntos si estuviesen repartidos al azar.
+area = np.prod(np.ptp(X, axis=0))
+eps_random = (area * q * special.gamma(2) / (len(X) * np.pi)) ** 0.5
+print(f"Radio bajo azar: {eps_random:.3f}")
+print(f"Mediana de la distancia de núcleo: {np.median(own_core):.3f}")
+```
+
+Si repartiésemos uniformemente los puntos en el rectángulo, obtendríamos un radio de referencia de $0.137$. En las medialunas, a la mitad de las observaciones les basta un radio de a lo más $0.064$ para ser núcleos. Es bastante razonable que así sea, pues buena parte del rectángulo que utilizamos para calcular el área está vacía.
+
+Ahora bien, recordemos que en el ejemplo (2.2) la observación más aislada necesitaba un radio de $0.186$. Si hubiésemos fijado $\varepsilon_{\max}=0.137$, jamás la habríamos visto convertirse en núcleo. El cálculo de la ecuación (2.22) nos da una referencia para escoger el radio de exploración. Al aumentarlo tendremos que revisar más vecinos y, al disminuirlo, podemos perder grupos en las regiones de menor densidad.
+
+## Algoritmo HDBSCAN
+
+::: {.callout-note}
+## Fuentes de esta sección
+
+Seguiremos la construcción jerárquica de [Campello, Moulavi y Sander (2013)](https://doi.org/10.1007/978-3-642-37456-2_14) y el desarrollo de [Campello, Moulavi, Zimek y Sander (2015)](https://doi.org/10.1145/2733381) para estudiar la estabilidad de las ramas, y la presentación unificada y la aceleración de [McInnes y Healy (2017)](https://arxiv.org/abs/1705.07321). La letra inicial de **HDBSCAN** proviene de *hierarchical*.
+:::
+
+En la @fig-densidad-alcanzabilidad identificamos dos valles particularmente bien portados. Ambos ocupan el mismo ancho y sus fondos están prácticamente a la misma altura. Bastaría con registrar una de las medialunas con menor frecuencia para que los radios necesarios para recorrerla aumentasen. Si quisiéramos conservar grupos que se distinguen a escalas diferentes... ¿Qué podríamos aprovechar de todo lo que ya calculamos?
+
+### Tres lecturas de un mismo algoritmo
+
+Hasta aquí hemos podido seguir el nacimiento y la fusión de los grupos al variar el radio. Nos queda por resolver una cuestión bastante interesante... ¿Qué hacemos si el radio al que recién comienza a distinguirse un grupo es suficiente para unir otros dos que nos habría interesado conservar separados? McInnes y Healy (2017) presentan tres maneras complementarias de estudiar el problema que resuelve **HDBSCAN\***.
+
+**La lectura estadística.** Partimos de la densidad desconocida de la definición (2.1) y queremos estimar su árbol de grupos. El *enlace simple* (del inglés *single linkage*), que une en cada paso los dos grupos más cercanos, estima ese árbol de manera consistente sólo en una dimensión, y sufre del **encadenamiento**: Unos pocos puntos en el valle fusionan dos grupos antes de tiempo. Chaudhuri y Dasgupta (2010) proponen el **enlace simple robusto**: Sea $r_{k}(\mathbf{x}_{i})$ el radio de la bola más pequeña centrada en $\mathbf{x}_{i}$ que contiene $k$ observaciones. Para cada $\varepsilon$ se construye el grafo cuyos vértices son las observaciones con $r_{k}(\mathbf{x}_{i})\leq\varepsilon$ y cuyas aristas unen pares con
+
+::: {.eq-scroll}
+$$
+d(\mathbf{x}_{i},\mathbf{x}_{j})\leq\kappa\,\varepsilon
+\tag{2.23}
+$$
+:::
+
+Para $\kappa\in[\sqrt{2},2]$ y $k$ del orden de $n\log m$, las componentes convergen al árbol de grupos en $\mathbb{R}^{n}$. Notemos que la variante de Wang, Lu y Rinaldo que estudiamos para DBSCAN es precisamente este grafo con $\kappa=2$.
+
+**La lectura computacional.** Se obtiene de DBSCAN al eliminar los bordes, lo que ya vimos con **DBSCAN\***, y al recorrer todos los radios a la vez. Es la que desarrollaremos a continuación, y corresponde a tomar $\kappa=1$ en la ecuación (2.23).
+
+**La lectura topológica.** El análisis topológico de datos estudia cómo nacen y mueren las componentes, los ciclos y las cavidades de un conjunto al crecer una escala. Si sólo miramos las componentes conexas, lo que se llama **homología persistente de grado cero**, tenemos otra vez el enlace simple. Para incorporar la densidad, McInnes y Healy conservan sólo los vértices de grado al menos $k$ del grafo de vecindad (el *complejo de Lesnick*) y siguen la vida de cada componente. La importancia de una componente $s$ es su **persistencia**
+
+::: {.eq-scroll}
+$$
+\sigma(s)=\int_{0}^{\infty}\frac{\hat{s}(t)}{t^{2}}\,\mathrm{d}t
+\tag{2.24}
+$$
+:::
+
+donde $\hat{s}(t)$ es el número de observaciones de la componente a la escala de distancia $t$, y cero si la componente no existe a esa escala. El factor $1/t^{2}$ se ve curioso, pero en breve veremos de dónde sale.
+
+### Alcanzabilidad mutua y árbol de expansión mínima
+
+Partamos por deshacernos, momentáneamente, de los bordes. La variante **DBSCAN\*** conserva sólo las componentes de núcleos y trata a las demás observaciones como ruido. Sin los bordes ambiguos, al aumentar el radio sólo pueden aparecer nuevos núcleos y nuevas aristas. Dos componentes que se unieron no pueden separarse al seguir aumentando el radio.
+
+<strong><font color="blue">Definición 2.13 – Distancia de alcanzabilidad mutua:</font></strong> Con $\varepsilon_{\max}=+\infty$, definimos el peso de la arista entre dos índices distintos como el menor radio que permite recorrerla **en ambos sentidos**:
+
+::: {.eq-scroll}
+$$
+w_{ij}=\max\{\rho_{q}(j\mid i),\rho_{q}(i\mid j)\}
+=\max\{c_{q}(i),c_{q}(j),d(\mathbf{x}_{i},\mathbf{x}_{j})\}
+\tag{2.25}
+$$
+:::
+
+Para los reportes separados por 6 m que usamos al presentar la definición (2.10), la arista pesa 17 m. Si cortamos a 10 m, el reporte menos acompañado podría ser borde en DBSCAN, pero todavía no participa del grafo de núcleos.
+
+::: {.callout-note}
+## Proposición 2.7 – La alcanzabilidad mutua es una métrica
+
+*Supongamos que las $m$ observaciones son distintas dos a dos, que $1\leq q\leq m$ y que $d$ es una métrica. Definamos $d_{\mathrm{am}}(i,i)=0$ y $d_{\mathrm{am}}(i,j)=w_{ij}$ para $i\neq j$. Entonces $d_{\mathrm{am}}$ es una métrica sobre los índices.*
+:::
+
+Es no negativa y simétrica por la ecuación (2.25), y se anula sólo en la diagonal si no hay observaciones duplicadas. Nos falta la desigualdad triangular para tres índices distintos $i$, $j$, $k$. Por una parte, $c_{q}(i)\leq w_{ik}$ y $c_{q}(j)\leq w_{kj}$. Por otra, la desigualdad triangular de $d$ entrega
+
+::: {.eq-scroll}
+$$
+d(\mathbf{x}_{i},\mathbf{x}_{j})\leq d(\mathbf{x}_{i},\mathbf{x}_{k})+d(\mathbf{x}_{k},\mathbf{x}_{j})\leq w_{ik}+w_{kj}
+\tag{2.26}
+$$
+:::
+
+Los tres términos del máximo que define $w_{ij}$ están acotados por $w_{ik}+w_{kj}$, y por lo tanto también lo está el máximo. Los casos en que dos índices coinciden son inmediatos. ◆
+
+Recordemos los dos camiones que reportaban exactamente las mismas coordenadas. Si coinciden al menos $q$ reportes, sus distancias de núcleo son nulas y el peso entre dos de ellos también es cero. En tal caso la desigualdad triangular se mantiene, pero podemos tener índices distintos a distancia cero. La hipótesis de la proposición (2.7) nos permite excluir este caso.
+
+Esto explica el resumen que hacen McInnes y Healy: HDBSCAN\* es el enlace simple aplicado al espacio métrico $(\{1,\ldots,m\},d_{\mathrm{am}})$. La métrica **deforma** el espacio alejando los puntos de las regiones ralas, justamente los que producían el encadenamiento.
+
+Construyamos el grafo completo con esos pesos. Para retener a los núcleos aislados en un corte debemos consultar también $c_{q}(i)$, pues una fila sin aristas podría ser núcleo o ruido. Guardar todos los pesos nos costaría $m(m-1)/2$ números. Afortunadamente, para reconstruir las componentes a cualquier escala nos bastan $m-1$ aristas y las distancias de núcleo.
+
+Recordemos que un **árbol de expansión** conecta todos los vértices sin formar ciclos. Entre todos los árboles de expansión, uno de peso mínimo minimiza la suma de los pesos de sus aristas. Podemos construirlo con el algoritmo de Kruskal, recorriendo las aristas de menor a mayor peso y aceptando sólo aquellas que conectan componentes hasta entonces separadas.
+
+::: {.callout-tip}
+## Teorema 2.2 – Conservación de las componentes por corte
+
+*Sea $\mathcal{T}$ un árbol de expansión mínima del grafo completo ponderado por la ecuación (2.25). Para cualquier $\varepsilon$, al eliminar las aristas de peso mayor que $\varepsilon$ en ambos grafos se obtienen las mismas componentes conexas.*
+:::
+
+Todo camino que sobreviva en el árbol sobrevive también en el grafo original. Para demostrar la otra inclusión, tomemos dos vértices conectados en el grafo después del corte. Si el único camino entre ellos en $\mathcal{T}$ contuviera una arista $e$ de peso mayor que $\varepsilon$, al quitarla separaríamos el árbol en dos partes. El camino que sobrevivió en el grafo tiene que cruzar de una parte a la otra al menos una vez. Sea $f$ una arista de ese cruce. Al agregarla al árbol mutilado recuperamos un árbol de expansión, ahora de peso
+
+::: {.eq-scroll}
+$$
+W(\mathcal{T})-w_{e}+w_{f}<W(\mathcal{T})
+\tag{2.27}
+$$
+:::
+
+La desigualdad se sigue de $w_{f}\leq\varepsilon<w_{e}$ y contradice la minimalidad de $\mathcal{T}$. La demostración tampoco exigió que el árbol fuese único. ◆
+
+Al retirar de ambos grafos los vértices con $c_{q}(i)>\varepsilon$ sólo eliminamos vértices aislados. Recuperamos así las componentes de DBSCAN\*. Esta economía es de almacenamiento **del resultado**. Si para construir el árbol calculamos primero la matriz completa de distancias, ya pagamos el costo cuadrático en memoria.
+
+### Condensación de la jerarquía
+
+Recorramos el árbol al revés, retirando primero las aristas más pesadas. Resulta cómodo describir el avance mediante $\lambda=1/\varepsilon$. Si las distancias están en metros, $\lambda$ está en metros inversos. Por mucho que hablemos de densidad, esta magnitud no tiene las unidades de la ecuación (2.5). Su gracia es que crece a medida que exigimos mayor proximidad.
+
+Fijemos un tamaño mínimo de grupo $s\geq 2$. En una separación en dos partes pueden ocurrir tres cosas:
+
+1. **Ambas reúnen al menos $s$ observaciones:** La rama madre termina y nacen dos ramas hijas.
+2. **Sólo una reúne al menos $s$ observaciones:** La rama conserva su identidad y pierde las observaciones de la parte pequeña.
+3. **Ninguna reúne $s$ observaciones:** La rama termina y todas sus observaciones salen de ella.
+
+Esta simplificación se conoce como **condensación**. Una rama puede perder muchas filas de a una antes de dividirse. Si guardáramos sólo el instante en que nació y aquél en que se dividió, atribuiríamos a todas sus filas una permanencia que algunas de ellas nunca tuvieron.
+
+<strong><font color="blue">Definición 2.14 – Estabilidad de una rama:</font></strong> Sea $\lambda_{0}(C)$ el nivel al que nace una rama $C$ y sea $\lambda_{i}(C)$ el nivel al que la observación $i$ la abandona, ya sea porque se desprende o porque pasa a una rama hija. Si $C$ denota el conjunto de índices al nacer, definimos su **estabilidad** como
+
+::: {.eq-scroll}
+$$
+S(C)=\sum_{i\in C}\left[\lambda_{i}(C)-\lambda_{0}(C)\right]
+=\int_{\lambda_{0}(C)}^{\infty}|C(\lambda)|\,\mathrm{d}\lambda
+\tag{2.28}
+$$
+:::
+
+En la integral, $C(\lambda)$ reúne las observaciones que siguen en la rama a ese nivel y es vacío después de su término. Para verificar la igualdad, escribamos el cardinal como suma de indicatrices de los intervalos de permanencia e integremos término a término. Cada indicatriz aporta el largo de su intervalo. Si hay suficientes observaciones coincidentes para que alguna distancia de núcleo sea cero, el nivel correspondiente puede ser infinito. Para el cálculo a mano supondremos distancias estrictamente positivas entre filas distintas.
+
+### Selección de los grupos
+
+Si sumáramos despreocupadamente las estabilidades de todas las ramas, terminaríamos premiando varias veces a las mismas observaciones a lo largo de su descendencia. Queremos seleccionar ramas de manera que ninguna sea antecesora de otra seleccionada. Llamemos $\mathcal{H}(C)$ al conjunto de hijas inmediatas de $C$ y $F(C)$ al mayor valor que podemos obtener en el subárbol que comienza en $C$. La regla del **exceso de masa** (EOM, del inglés *excess of mass*) se reduce a comparar dos cantidades:
+
+::: {.eq-scroll}
+$$
+F(C)=\max\left\{S(C),\sum_{H\in\mathcal{H}(C)}F(H)\right\}
+\tag{2.29}
+$$
+:::
+
+En efecto, si conservamos $C$ no podemos conservar a ninguna de sus descendientes. Si la descartamos, podemos resolver por separado el problema de cada hija, pues sus conjuntos de observaciones son disjuntos. Comenzamos en las hojas, para las cuales la suma vacía vale cero, y subimos hasta la raíz. Si excluimos la raíz de las candidatas, allí sólo nos queda la segunda opción.
+
+**Ejemplo 2.7 – Cuánto aporta una observación que se desprende:** Supongamos que una rama distinta de la raíz nace en $\lambda=2$ con doce observaciones. Al llegar a 3 pierde dos, al llegar a 4 pierde otras dos y en 5 se divide en dos grupos de cuatro. Fijemos $s=3$. Las dos primeras pérdidas, de tamaño dos cada una, no generan ramas nuevas. Las últimas ocho observaciones pasan a las hijas. La estabilidad de la madre es
+
+::: {.eq-scroll}
+$$
+S(C)=2(3-2)+2(4-2)+8(5-2)=30
+\tag{2.30}
+$$
+:::
+
+Si las dos hijas conservan sus cuatro integrantes hasta los niveles 7 y 9, respectivamente, y allí se disuelven, aportan $4(7-5)+4(9-5)=24$. La ecuación (2.29) favorece a la madre. Dibujemos las áreas que acabamos de sumar:
+
+```{python}
+#| label: fig-densidad-estabilidad
+#| fig-cap: "Cada rectángulo aporta el número de observaciones multiplicado por su permanencia. En el panel derecho las dos hijas se dibujan una sobre otra para sumar sus áreas."
+#| echo: false
+
+# Comparamos la permanencia de las mismas observaciones en dos generaciones.
+fig, axes = plt.subplots(
+    1,
+    2,
+    sharey=True,
+    figsize=(9, 3.2),
+    layout="constrained",
+)
+axes[0].stairs(
+    [12, 10, 8],
+    [2, 3, 4, 5],
+    fill=True,
+    color=colors[0],
+)
+axes[1].barh(
+    [2, 6],
+    [2, 4],
+    height=4,
+    left=5,
+    color=colors[1:3],
+)
+for i, title_i in enumerate(["Rama madre", "Ramas hijas"]):
+    axes[i].set_title(
+        title_i,
+        loc="left",
+        weight="bold",
+    )
+    axes[i].set_xlim(1.5, 9.5)
+    axes[i].set_yticks([0, 4, 8, 10, 12])
+axes[0].set_ylabel("Observaciones")
+fig.supxlabel(r"Nivel $\lambda$")
+plt.show()
+```
+
+En la @fig-densidad-estabilidad basta con prolongar el rectángulo superior hasta 11 para que la suma de las hijas suba de 24 a 32 y se invierta la elección. Las observaciones que se desprendieron antes de 5 ya no estarán en ninguna de las dos ramas elegidas. ◼︎
+
+### Exceso de masa y persistencia
+
+¿De dónde sale el nombre de la regla? Volvamos a la densidad de la definición (2.1). Para una componente $C$ que aparece al nivel $\lambda_{\min}(C)$, el **exceso de masa** (Hartigan, 1987) es el volumen que queda entre la densidad y ese nivel:
+
+::: {.eq-scroll}
+$$
+E(C)=\int_{C}\left(p(\mathbf{x})-\lambda_{\min}(C)\right)\,\mathrm{d}\mathbf{x}
+\tag{2.31}
+$$
+:::
+
+Si sumáramos $E(C)$ de una rama y de sus hijas, contaríamos dos veces la masa que está por encima de la división. Sea $\lambda_{\max}(C)$ el nivel en que $C$ deja de existir como grupo distinto. El **exceso de masa relativo** trunca la densidad en ese nivel:
+
+::: {.eq-scroll}
+$$
+E_{R}(C)=\int_{C}\left(\min\left\{p(\mathbf{x}),\lambda_{\max}(C)\right\}-\lambda_{\min}(C)\right)\,\mathrm{d}\mathbf{x}
+\tag{2.32}
+$$
+:::
+
+Para establecer la relación con la definición (2.14), imaginemos que cortamos horizontalmente la región cuya masa estamos calculando. A cada altura nos interesa saber cuánto ocupa la parte de la rama que aún permanece por encima del corte. En la muestra podemos hacer algo análogo contando las observaciones que siguen en la rama a cada nivel. Al integrar ese conteo respecto de $\lambda$, cada observación aporta el intervalo que va desde el nacimiento de la rama hasta su salida. Obtenemos así la estabilidad $S(C)$.
+
+Conviene distinguir las escalas que estamos utilizando. En la ecuación (2.32) integramos una diferencia de densidades sobre el espacio de características. En HDBSCAN medimos la permanencia de las observaciones en la escala $\lambda=1/\varepsilon$. Si medimos las distancias en metros, una estabilidad es una suma de diferencias de inversos de metros. Para construirla no necesitamos conocer $p$.
+
+**Ejemplo 2.8 – El exceso de masa de las dos modas:** Volvamos a la mezcla del ejemplo (2.1). El árbol tiene un tronco, que va de $\lambda=0$ al nivel de separación $p(0)$, y dos ramas simétricas que van desde allí hasta la altura de cada moda. Calculemos los excesos de masa relativos con la regla del trapecio sobre la grilla:
+
+```{python}
+#| label: densidad-mezcla-exceso
+
+# Integramos la densidad entre los niveles en que cada rama está viva.
+whole = np.trapezoid(np.minimum(mixture_values, split_level), mixture_grid)
+branch_mask = mixture_grid > 0
+branch = np.trapezoid(
+    np.maximum(mixture_values[branch_mask] - split_level, 0),
+    mixture_grid[branch_mask],
+)
+print(f"Tronco: {whole:.4f}")
+print(f"Cada rama: {branch:.4f}, ambas: {2 * branch:.4f}")
+```
+
+Al tronco le corresponde un exceso de masa relativo de $0.3524$ y a cada una de las ramas, $0.3237$. Si comparásemos el tronco con cada hija por separado, en ambos casos escogeríamos el tronco. Sin embargo, podemos conservar **ambas hijas simultáneamente** y reunir $0.6474$, casi el doble de lo que obtendríamos al conservar el tronco. Identifiquemos las tres áreas en la @fig-densidad-exceso:
+
+```{python}
+#| label: fig-densidad-exceso
+#| fig-cap: "Exceso de masa relativo en la mezcla de dos modas: El área del tronco queda bajo el nivel de separación y las de las ramas, sobre él."
+#| echo: false
+
+# Sombreamos las áreas del tronco y de cada una de las ramas.
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.plot(mixture_grid, mixture_values, color=colors[5])
+ax.fill_between(
+    mixture_grid,
+    np.minimum(mixture_values, split_level),
+    color=colors[0],
+    alpha=0.3,
+    label="Tronco",
+)
+for side_i, mask_i in enumerate([mixture_grid < 0, mixture_grid > 0], start=1):
+    ax.fill_between(
+        mixture_grid[mask_i],
+        split_level,
+        np.maximum(mixture_values[mask_i], split_level),
+        color=colors[side_i],
+        alpha=0.45,
+        label=f"Rama {side_i}",
+    )
+ax.set(xlabel="Ley estandarizada", ylabel="Densidad")
+ax.legend()
+plt.show()
+```
+
+Imaginemos ahora que acercamos las medias de las dos normales sin modificar sus desviaciones estándar. La altura del valle aumenta y una parte del área que antes correspondía a las hijas pasa al tronco. Si admitimos el tronco entre las alternativas de selección, llegará un momento en que nos convendrá conservarlo. En el ejemplo pudimos hacer la comparación integrando la densidad conocida de la mezcla. Con una muestra utilizaremos las permanencias de la definición (2.14). ◼︎
+
+::: {.callout-note}
+## Proposición 2.8 – Persistencia y estabilidad coinciden
+
+*Con $\lambda=1/t$, la persistencia de la ecuación (2.24) es igual a la estabilidad de la ecuación (2.28).*
+:::
+
+El cambio de variable $\lambda=1/t$ cumple $\mathrm{d}\lambda=-\mathrm{d}t/t^{2}$ e invierte el sentido de integración. Si llamamos $|C(\lambda)|=\hat{s}(1/\lambda)$, obtenemos
+
+::: {.eq-scroll}
+$$
+\int_{0}^{\infty}\frac{\hat{s}(t)}{t^{2}}\,\mathrm{d}t=\int_{0}^{\infty}|C(\lambda)|\,\mathrm{d}\lambda
+\tag{2.33}
+$$
+:::
+
+Como la rama sólo existe desde $\lambda_{0}(C)$, el integrando se anula antes de ese nivel y la expresión es la integral de la ecuación (2.28). El misterioso $1/t^{2}$ es el valor absoluto de la derivada de $1/t$ con respecto a $t$. ◆
+
+### La selección como problema de optimización
+
+Planteemos ahora lo que hace la ecuación (2.29). Sea $\mathcal{B}$ el conjunto de ramas del árbol condensado, distintas de la raíz, y $z_{C}\in\{0,1\}$ la decisión de conservar la rama $C$. Para cada camino desde una hoja hasta la raíz, $P\in\mathcal{P}_{\mathrm{hojas}}$, queremos a lo más una rama elegida:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\max_{\mathbf{z}}\quad & \sum_{C\in\mathcal{B}}S(C)\,z_{C} \\
+\text{s.a.:}\quad & \sum_{C\in P}z_{C}\leq 1 && P\in\mathcal{P}_{\mathrm{hojas}} \\
+& z_{C}\in\{0,1\} && C\in\mathcal{B}
+\end{aligned}
+\tag{2.34}
+$$
+:::
+
+A primera vista es un problema entero, con $2^{|\mathcal{B}|}$ candidatos. La estructura de árbol lo vuelve trivial.
+
+::: {.callout-tip}
+## Teorema 2.3 – Optimalidad de la recursión
+
+*La recursión de la ecuación (2.29), recorrida desde las hojas, entrega el valor óptimo de la ecuación (2.34).*
+:::
+
+Demostremos por inducción sobre la altura del subárbol que $F(C)$ es el óptimo restringido a $C$ y sus descendientes. En una hoja hay dos opciones, elegirla o no, y como $S(C)\geq 0$ el óptimo es $S(C)=F(C)$. Para una rama con hijas, cualquier solución factible del subárbol cumple una de dos cosas. Si $z_{C}=1$, todos los caminos que pasan por $C$ ya tienen su rama elegida y ningún descendiente puede estarlo: El valor es $S(C)$. Si $z_{C}=0$, las restricciones de los subárboles de las hijas son independientes entre sí, porque no comparten ramas, y por hipótesis de inducción su óptimo conjunto es $\sum_{H}F(H)$. El máximo de ambos casos es la ecuación (2.29). En la raíz, excluida de las candidatas, sólo queda sumar los óptimos de sus hijas. ◆
+
+El recorrido visita cada rama una vez, así que resolvemos en tiempo lineal un problema que parecía exponencial.
+
+Reunamos la construcción en el [algoritmo (2.5)](#alg-densidad-hdbscan). Para simplificar, tomaremos la selección por exceso de masa, sin umbral adicional de fusión y sin admitir a la raíz como grupo único.
+
+::::::: {#alg-densidad-hdbscan}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [HDBSCAN]{.algo-name} $(\mathbf{X},d,q,s)$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Calcular las distancias de núcleo y construir un árbol de expansión mínima con los pesos de la ecuación (2.25).
+:::
+
+::: algo-line
+Recorrer los cortes por peso decreciente, tratando conjuntamente las aristas empatadas, y condensar la jerarquía con tamaño mínimo $s$.
+:::
+
+::: algo-line
+[for]{.algo-key} cada rama distinta de la raíz, desde las hojas hacia arriba:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+Calcular su estabilidad según la ecuación (2.28).
+:::
+
+::: algo-line
+Si su estabilidad iguala o supera el aporte óptimo de sus hijas, seleccionar la rama y desmarcar a sus descendientes. En otro caso, conservar la selección de sus hijas.
+:::
+::::
+
+::: algo-line
+Asignar cada observación al grupo seleccionado que la contenía al nacer. Dejar las restantes como ruido.
+:::
+
+::: algo-line
+[return]{.algo-key} las asignaciones.
+:::
+:::::
+::::::
+
+Selección por estabilidad en la jerarquía condensada
+:::::::
+
+### El árbol de expansión mínima a gran escala
+
+La recursión del teorema (2.3) visita una sola vez cada rama del árbol condensado. Ahora bien... ¿Cuánto nos costó construir el árbol sobre el cual efectuamos esa recursión? Para las 800 observaciones del ejemplo (2.2) el grafo completo tiene $800(800-1)/2=319600$ aristas. Si aplicásemos directamente el algoritmo de Kruskal, tendríamos que ordenarlas por peso. Con $m$ observaciones esto supone un costo de $O(m^{2}\log m)$ en tiempo y de $O(m^{2})$ en memoria.
+
+El algoritmo de **Prim** hace crecer un árbol a partir de un vértice. Para cada vértice que aún no incorporamos basta recordar la arista de menor peso que lo conecta con alguno de los que ya están en el árbol. Al agregar un nuevo vértice revisamos si podemos mejorar esas conexiones. Para una dimensión fija, cada incorporación cuesta $O(m)$ y en total empleamos $O(m^{2})$ operaciones y $O(m)$ de memoria auxiliar, siempre que calculemos las distancias a medida que las necesitemos.
+
+McInnes y Healy proponen usar en su lugar el algoritmo de **Borůvka** (1926), que hace crecer muchos árboles a la vez, como muestra el [algoritmo (2.6)](#alg-densidad-boruvka).
+
+::::::: {#alg-densidad-boruvka}
+:::::: algo-box
+::: algo-line
+[def]{.algo-key} [Borůvka]{.algo-name} $(\{1,\ldots,m\},w)$
+:::
+
+::::: {.algo-indent .algo-indent-1}
+::: algo-line
+Comenzar con un bosque de $m$ componentes de un vértice y sin aristas.
+:::
+
+::: algo-line
+[while]{.algo-key} quede más de una componente:
+:::
+
+:::: {.algo-indent .algo-indent-2}
+::: algo-line
+Para cada componente, encontrar la arista de menor peso que la une con otra componente, desempatando por los índices.
+:::
+
+::: algo-line
+Agregar esas aristas al bosque y fusionar las componentes que unen.
+:::
+::::
+
+::: algo-line
+[return]{.algo-key} las aristas del bosque.
+:::
+:::::
+::::::
+
+Árbol de expansión mínima por rondas de fusión
+:::::::
+
+::: {.callout-note}
+## Proposición 2.9 – Número de rondas
+
+*El algoritmo (2.6) termina en a lo más $\lceil\log_{2}m\rceil$ rondas y entrega un árbol de expansión mínima.*
+:::
+
+En cada ronda, toda componente elige una arista hacia otra, así que cada componente nueva contiene al menos dos de las anteriores. El número de componentes se reduce al menos a la mitad y en a lo más $\lceil\log_{2}m\rceil$ rondas queda una sola. Cada arista elegida es la de menor peso que cruza el corte que separa su componente del resto, y con un desempate consistente por índices todos los pesos se comportan como si fueran distintos, de modo que la arista pertenece al árbol mínimo. Como se agregan exactamente $m-1$ aristas sin formar ciclos, el resultado es ese árbol. ◆
+
+Buscar la arista más barata que sale de cada componente es una **consulta de vecino más cercano** restringida a otras componentes. Cuando las observaciones son puntos de un espacio métrico, un árbol espacial permite descartar de una vez regiones enteras, ya sea porque están demasiado lejos o porque todos sus puntos pertenecen a la misma componente. McInnes y Healy recorren simultáneamente dos árboles (uno de consultas y otro de referencia) y adaptan la distancia a la alcanzabilidad mutua, con lo que el costo empírico se acerca a $O(m\log m)$ en muchos conjuntos de datos. No hay una cota general mejor que cuadrática: El ahorro depende de la geometría de los datos.
+
+#### Implementación desde cero
+
+Construyamos HDBSCAN con cuatro piezas: El árbol de expansión mínima, la jerarquía de fusiones, la condensación y la selección por exceso de masa. Implementemos primero el árbol de dos maneras. Para Prim basta con un arreglo de la mejor oferta por vértice:
+
+```{python}
+#| label: densidad-mst
+
+def prim_mst(X, core_distance):
+    """
+    Construye el árbol de expansión mínima de la alcanzabilidad mutua con Prim.
+
+    Parámetros:
+    -----------
+    X : Arreglo de geometría (m, n) con las observaciones.
+    core_distance : Arreglo de geometría (m,) con las distancias de núcleo.
+
+    Retorna:
+    --------
+    edges : Arreglo de geometría (m - 1, 3) con los extremos y el peso de cada arista.
+    """
+    m = len(X)
+    inside = np.zeros(m, dtype=bool)
+    best = np.full(m, np.inf)
+    parent = np.zeros(m, dtype=int)
+    edges, current = [], 0
+
+    for _ in range(m - 1):
+        inside[current] = True
+
+        # Actualizamos la mejor arista de cada vértice que aún está afuera.
+        weights = np.maximum(np.linalg.norm(X - X[current], axis=1), core_distance)
+        weights = np.maximum(weights, core_distance[current])
+        better = ~inside & (weights < best)
+        best[better] = weights[better]
+        parent[better] = current
+
+        # Incorporamos el vértice más barato de conectar.
+        current = np.argmin(np.where(inside, np.inf, best))
+        edges.append((parent[current], current, best[current]))
+    return np.array(edges)
+
+
+def boruvka_mst(X, core_distance):
+    """
+    Construye el mismo árbol con Borůvka y registra cuántas componentes quedan por ronda.
+
+    Parámetros:
+    -----------
+    X : Arreglo de geometría (m, n) con las observaciones.
+    core_distance : Arreglo de geometría (m,) con las distancias de núcleo.
+
+    Retorna:
+    --------
+    edges : Arreglo de geometría (m - 1, 3) con los extremos y el peso de cada arista.
+    history : Lista con el número de componentes antes de cada ronda y al terminar.
+    """
+    m = len(X)
+    weights = np.maximum(cdist(X, X), core_distance[:, None])
+    weights = np.maximum(weights, core_distance[None, :])
+    forest, edges, history = UnionFind(m), [], [m]
+    rows = np.arange(m)
+
+    while len(edges) < m - 1:
+        # Anulamos las aristas internas y buscamos la salida más barata de cada vértice.
+        component = np.array([forest.find(i) for i in rows])
+        outgoing = np.where(component[:, None] == component[None, :], np.inf, weights)
+        nearest = outgoing.argmin(axis=1)
+        values = outgoing[rows, nearest]
+
+        # Conservamos la mejor de cada componente, desempatando por los índices.
+        cheapest = {}
+        for i in rows:
+            first_i, second_i = sorted((i, int(nearest[i])))
+            key_i = (values[i], first_i, second_i)
+            if component[i] not in cheapest or key_i < cheapest[component[i]]:
+                cheapest[component[i]] = key_i
+
+        # Agregamos las aristas elegidas que todavía unen componentes distintas.
+        for weight_i, first_i, second_i in sorted(set(cheapest.values())):
+            if forest.union(first_i, second_i):
+                edges.append((first_i, second_i, weight_i))
+        history.append(m - len(edges))
+
+    return np.array(edges), history
+```
+
+Comparemos ambos árboles sobre las medialunas:
+
+```{python}
+#| label: densidad-mst-comparacion
+
+# Calculamos las distancias de núcleo y los dos árboles de expansión mínima.
+moon_core = cKDTree(X).query(X, q)[0][:, -1]
+prim_edges = prim_mst(X, moon_core)
+boruvka_edges, rounds = boruvka_mst(X, moon_core)
+
+np.testing.assert_allclose(prim_edges[:, 2].sum(), boruvka_edges[:, 2].sum())
+print(f"Peso total: {prim_edges[:, 2].sum():.4f}")
+print(f"Componentes por ronda: {rounds}")
+```
+
+Los dos árboles tienen el mismo peso total. Borůvka pasó de 800 componentes a una sola en 5 rondas, cuando la proposición (2.9) sólo garantizaba no más de 10. La primera ronda fusiona la mayoría de los pares vecinos y las siguientes unen fragmentos cada vez más grandes.
+
+Ahora la jerarquía. Recorremos las aristas de menor a mayor peso y, con la estructura de unión y búsqueda, creamos un nodo interno por cada fusión. Después la recorremos desde la raíz hacia abajo para condensarla según las tres reglas que enunciamos:
+
+```{python}
+#| label: densidad-jerarquia
+
+def single_linkage(edges, m):
+    """
+    Convierte las aristas de un árbol de expansión mínima en una jerarquía binaria.
+
+    Parámetros:
+    -----------
+    edges : Arreglo de geometría (m - 1, 3) con los extremos y el peso de cada arista.
+    m : Número de observaciones.
+
+    Retorna:
+    --------
+    children : Lista con los dos hijos de cada nodo interno, numerado desde m.
+    height : Arreglo con el peso al que se forma cada nodo interno.
+    size : Lista con el número de observaciones de cada nodo.
+    """
+    forest, node = UnionFind(m), np.arange(m)
+    children, height, size = [], [], [1] * m
+    for first_i, second_i, weight_i in edges[np.argsort(edges[:, 2], kind="stable")]:
+        root_first = forest.find(int(first_i))
+        root_second = forest.find(int(second_i))
+        children.append((node[root_first], node[root_second]))
+        height.append(weight_i)
+        size.append(size[node[root_first]] + size[node[root_second]])
+        forest.union(root_first, root_second)
+        node[forest.find(root_first)] = m + len(children) - 1
+    return children, np.array(height), size
+
+
+def node_leaves(node, children, m):
+    """
+    Entrega las observaciones que cuelgan de un nodo de la jerarquía.
+    """
+    stack, rows = [node], []
+    while stack:
+        current = stack.pop()
+        if current < m:
+            rows.append(current)
+        else:
+            stack.extend(children[current - m])
+    return rows
+
+
+def condense_tree(children, height, size, min_cluster_size):
+    """
+    Condensa la jerarquía y registra el nivel en que cada observación deja cada rama.
+
+    Parámetros:
+    -----------
+    children : Lista con los hijos de cada nodo interno.
+    height : Arreglo con el peso de cada nodo interno.
+    size : Lista con el tamaño de cada nodo.
+    min_cluster_size : Tamaño mínimo para que un hijo forme una rama.
+
+    Retorna:
+    --------
+    branches : Lista de diccionarios con el nivel de nacimiento, las hijas y las
+        salidas (fila, nivel) de cada rama. La posición 0 es la raíz.
+    """
+    m = len(children) + 1
+    branches = [{"birth": 0.0, "kids": [], "exits": []}]
+    stack = [(2 * m - 2, 0)]
+    while stack:
+        node, branch = stack.pop()
+        if node < m:
+            continue
+        level = 1 / height[node - m] if height[node - m] > 0 else np.inf
+        first, second = children[node - m]
+        large = [child_i for child_i in (first, second) if size[child_i] >= min_cluster_size]
+
+        if len(large) == 2:
+            # La rama se divide: Todas sus filas salen y nacen dos ramas.
+            for child_i in large:
+                branches.append({"birth": level, "kids": [], "exits": []})
+                branches[branch]["kids"].append(len(branches) - 1)
+                branches[branch]["exits"] += [
+                    (row_j, level) for row_j in node_leaves(child_i, children, m)
+                ]
+                stack.append((child_i, len(branches) - 1))
+        else:
+            # La rama conserva su identidad y pierde las partes pequeñas.
+            for child_i in (first, second):
+                if child_i in large:
+                    stack.append((child_i, branch))
+                else:
+                    branches[branch]["exits"] += [
+                        (row_j, level) for row_j in node_leaves(child_i, children, m)
+                    ]
+    return branches
+```
+
+La selección recorre las ramas desde las últimas creadas, que siempre son descendientes de las primeras, y aplica la ecuación (2.29):
+
+```{python}
+#| label: densidad-estimador-hdbscan
+
+class ScratchHDBSCAN(ClusterMixin, BaseEstimator):
+    """
+    HDBSCAN con distancia Euclidiana y selección por exceso de masa, sin raíz.
+
+    Parámetros:
+    -----------
+    min_cluster_size : Tamaño mínimo de una rama en la condensación.
+    min_samples : Número de observaciones que define la distancia de núcleo,
+        incluida la propia observación.
+
+    Atributos:
+    ----------
+    labels_ : Arreglo de geometría (n_samples,) con el grupo de cada fila, o -1.
+    stability_ : Arreglo con la estabilidad de cada rama del árbol condensado.
+    """
+
+    def __init__(self, min_cluster_size=5, min_samples=5):
+        self.min_cluster_size = min_cluster_size
+        self.min_samples = min_samples
+
+    def fit(self, X, y=None):
+        """
+        Ajusta el modelo a una matriz de diseño de geometría (n_samples, n_features).
+        """
+        # Construimos el árbol mínimo, la jerarquía y el árbol condensado.
+        core_distance = cKDTree(X).query(X, self.min_samples)[0][:, -1]
+        edges = prim_mst(X, core_distance)
+        children, height, size = single_linkage(edges, len(X))
+        branches = condense_tree(children, height, size, self.min_cluster_size)
+
+        # Calculamos la estabilidad de cada rama.
+        stability = np.array(
+            [sum(level_i - branch_j["birth"] for _, level_i in branch_j["exits"])
+             for branch_j in branches]
+        )
+
+        # Seleccionamos ramas de abajo hacia arriba, excluyendo la raíz.
+        best = np.zeros(len(branches))
+        selected = np.zeros(len(branches), dtype=bool)
+        for i in range(len(branches) - 1, -1, -1):
+            kids_total = sum(best[kid_j] for kid_j in branches[i]["kids"])
+            if i > 0 and stability[i] >= kids_total:
+                selected[i], best[i] = True, stability[i]
+                pending = list(branches[i]["kids"])
+                while pending:
+                    kid_j = pending.pop()
+                    selected[kid_j] = False
+                    pending += branches[kid_j]["kids"]
+            else:
+                best[i] = kids_total
+
+        # Asignamos las filas de cada rama seleccionada.
+        labels = np.full(len(X), -1)
+        for group_j, branch_j in enumerate(np.flatnonzero(selected)):
+            for row_k, _ in branches[branch_j]["exits"]:
+                labels[row_k] = group_j
+
+        self.labels_ = labels
+        self.stability_ = stability
+        return self
+```
+
+Para contrastar con la librería usaremos el índice de Rand ajustado, que no depende de los nombres que reciba cada grupo. Lo calculamos sobre las medialunas y sobre una segunda muestra en la que conservaremos las 400 observaciones del primer arco y sólo 50 del segundo. Estudiaremos esta última configuración en el ejemplo (2.10):
+
+```{python}
+#| label: densidad-verificacion-hdbscan
+
+# Comparamos nuestras particiones con las de la librería en varias configuraciones.
+keep_rows = np.r_[np.flatnonzero(y == 0), np.flatnonzero(y == 1)[:50]]
+for name_i, data_i in [("Medialunas", X), ("Desbalanceadas", X[keep_rows])]:
+    for samples_j, size_j in [(8, 35), (5, 12), (8, 80)]:
+        own_ij = ScratchHDBSCAN(min_cluster_size=size_j, min_samples=samples_j).fit(data_i)
+        library_ij = HDBSCAN(
+            min_cluster_size=size_j,
+            min_samples=samples_j,
+            copy=True,
+        ).fit(data_i)
+        score_ij = adjusted_rand_score(own_ij.labels_, library_ij.labels_)
+        print(f"{name_i}, q={samples_j}, s={size_j}: ARI = {score_ij:.3f}")
+```
+
+En las seis comparaciones obtuvimos un índice de Rand ajustado igual a $1$. Por lo tanto, en estas muestras y para las combinaciones de parámetros que ensayamos, ambas implementaciones reunieron los mismos pares de observaciones, considerando también a las de etiqueta $-1$ como un grupo. Esto no exige que hayan construido exactamente el mismo árbol. Recordemos que, en presencia de empates, podemos tener más de un árbol de expansión mínima y que la condensación puede eliminar diferencias entre ramas pequeñas. McInnes y Healy estudian también la posibilidad de acelerar la construcción mediante un árbol aproximado.
+
+**Ejemplo 2.9 – Sismicidad de densidad variable:** El archivo <strong><font color="forestgreen">`seismic_data.csv`</font></strong>, que usamos en la [clase de análisis estadístico](/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/), reúne 45108 eventos microsísmicos con sus coordenadas en metros. Consideremos una esfera centrada en el hipocentro de cada evento... ¿Cuánto tenemos que aumentar su radio para incluir otros nueve eventos? Para responder esta pregunta construiremos un árbol k-d con las tres coordenadas de cada hipocentro y le pediremos las diez distancias más pequeñas, incluida la del propio evento. La mayor de ellas es la distancia de núcleo para $q=10$:
+
+::: {.dataset-download}
+[Descargar seismic_data.csv](/clases/data-analytics/computacion-cientifica-en-python/analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/seismic_data.csv){.dataset-download-btn download="seismic_data.csv"}
+:::
+
+```{python}
+#| label: densidad-sismicidad-lectura
+
+# Leemos las coordenadas de los eventos y medimos su densidad local.
+events = pd.read_csv(
+    "../../../../data-analytics/computacion-cientifica-en-python/"
+    "analisis-estadistico-y-herramientas-cientificas-con-scipy/datasets/seismic_data.csv",
+    sep=";",
+)
+hypocenters = events[["X", "Y", "Z"]].to_numpy()
+tenth_distance = cKDTree(hypocenters).query(hypocenters, 10)[0][:, -1]
+print(np.percentile(tenth_distance, [10, 50, 90, 99]).round(1))
+```
+
+Entre el percentil 10 y el 99 la distancia pasa de 4.5 m a 65.9 m, una variación de más de un orden de magnitud. Ajustemos DBSCAN con cuatro radios y contemos cuántos grupos reúnen al menos 500 eventos:
+
+```{python}
+#| label: densidad-sismicidad-dbscan
+
+# Recorremos cuatro radios y resumimos los grupos grandes y el ruido.
+radius_rows = []
+for eps_i in [8, 12, 20, 35]:
+    labels_i = DBSCAN(eps=eps_i, min_samples=10).fit_predict(hypocenters)
+    sizes_i = pd.Series(labels_i[labels_i >= 0]).value_counts()
+    radius_rows.append(
+        {
+            "Radio [m]": eps_i,
+            "Grupos": len(sizes_i),
+            "Grupos de 500 o más": int((sizes_i >= 500).sum()),
+            "Mayor grupo": sizes_i.max(),
+            "Ruido [%]": 100 * np.mean(labels_i == -1),
+        }
+    )
+pd.DataFrame(radius_rows).round(1)
+```
+
+Con 8 m obtuvimos 80 grupos. Sólo dos de ellos contienen al menos 500 eventos y el 50.4% del catálogo quedó sin asignar. Al aumentar el radio a 12 m, el grupo más grande reúne por sí solo 31480 eventos, cerca del 70% del catálogo. Con 35 m la cobertura llega a 97.2%, pero 43213 de los 45108 eventos pertenecen a un mismo grupo.
+
+En ninguno de los cuatro ajustes obtuvimos más de dos grupos de al menos 500 eventos. Veamos qué ocurre si mantenemos el requisito de diez observaciones por vecindad y exigimos a cada rama de HDBSCAN un mínimo de 500 eventos:
+
+```{python}
+#| label: densidad-sismicidad-hdbscan
+
+# Ajustamos la jerarquía y resumimos la densidad típica de cada grupo seleccionado.
+seismic_model = HDBSCAN(min_samples=10, min_cluster_size=500, copy=True)
+seismic_labels = seismic_model.fit_predict(hypocenters)
+
+(
+    events
+    .assign(group=seismic_labels, tenth_m=tenth_distance)
+    .groupby("group")
+    .agg(
+        events=("X", "size"),
+        x_m=("X", "median"),
+        y_m=("Y", "median"),
+        z_m=("Z", "median"),
+        tenth_m=("tenth_m", "median"),
+    )
+    .round(1)
+)
+```
+
+Obtuvimos cuatro grupos. Para cada uno de ellos calculamos la mediana del radio requerido para reunir diez eventos, contando el que se encuentra en el centro de la esfera. Estas medianas varían entre 5.3 y 9.4 m. Para hacernos una idea de la diferencia, una esfera de radio 9.4 m tiene unas $(9.4/5.3)^{3}\simeq 5.6$ veces el volumen de una de radio 5.3 m. Ubiquemos los cuatro grupos en planta y en sección (@fig-densidad-sismicidad):
+
+```{python}
+#| label: fig-densidad-sismicidad
+#| fig-cap: "Grupos de HDBSCAN en el catálogo microsísmico. En gris, los eventos sin asignar. (a) Planta. (b) Sección este-cota."
+#| echo: false
+
+# Proyectamos los grupos en planta y en sección, con el ruido en gris.
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.6), layout="constrained")
+point_colors = np.where(
+    seismic_labels < 0,
+    noise_color,
+    np.array(colors)[seismic_labels % len(colors)],
+)
+order_events = np.argsort(seismic_labels >= 0)
+for ax_i, column_i, title_i in zip(axes, [1, 2], ["(a) Planta", "(b) Sección"]):
+    ax_i.scatter(
+        hypocenters[order_events, 0],
+        hypocenters[order_events, column_i],
+        c=point_colors[order_events],
+        s=0.4,
+        alpha=0.5,
+    )
+    ax_i.set_title(title_i, loc="left", weight="bold")
+    ax_i.set_xlabel("Este (m)")
+axes[0].set_ylabel("Norte (m)")
+axes[1].set_ylabel("Cota (m)")
+plt.show()
+```
+
+De los 45108 eventos, 27219 quedaron con etiqueta $-1$, es decir, cerca del 60% del catálogo. Conviene detenerse en este número antes de asociar cada color de la figura con una estructura geológica. Para seleccionar una rama exigimos que reuniese al menos 500 eventos. Una concentración de 300 eventos podría ser de muchísimo interés geomecánico y, aun así, no alcanzar a constituir por sí sola un grupo bajo ese criterio. Entre los eventos sin asignar también podemos encontrar sismicidad más dispersa.
+
+Hay otra información que nos vendría bastante bien para interpretar la figura... ¿Cuándo ocurrió cada evento y dónde se encontraba el frente de explotación en ese instante? Con las coordenadas que utilizamos en el ajuste, dos concentraciones espaciales podrían corresponder a estructuras distintas o a sectores de una misma estructura que se activaron en etapas diferentes de la explotación. La etiqueta $-1$, por sí sola, tampoco nos permite identificar errores de localización. ◼︎
+
+### Implementación en <strong><font color="darkmagenta">Scikit-Learn</font></strong>
+
+En la clase `HDBSCAN` conviene separar desde un comienzo tres decisiones que fácilmente podríamos confundir:
+
+- `min_samples`: Número $q$ de observaciones con que se calcula la distancia de núcleo, incluida la propia instancia en esta implementación. Si se omite, toma el valor de `min_cluster_size`. Si quisiéramos estudiar sólo el efecto de la condensación, tendríamos que fijarlo explícitamente.
+- `min_cluster_size`: Número $s$ de observaciones exigido para que una rama sobreviva a la condensación. Por defecto vale 5.
+- `cluster_selection_method`: Regla para elegir las ramas. Con `"eom"` se comparan las estabilidades de la ecuación (2.29). Con `"leaf"` se conservan las hojas del árbol condensado.
+
+Además, `allow_single_cluster` permite considerar la raíz en la selección por exceso de masa. Por defecto se excluye. El parámetro `cluster_selection_epsilon` permite suprimir subdivisiones por debajo de cierta escala de distancia. No equivale a practicar un corte horizontal de toda la jerarquía a ese radio. Por último, `probabilities_` mide la fuerza con que cada fila pertenece al grupo seleccionado, en función de su permanencia. Una observación clasificada como ruido recibe cero. No disponemos de un vector de probabilidades condicionales para repartir cada observación entre todas las rutas.
+
+**Ejemplo 2.10 – Dos medialunas y un ARI bastante mentiroso:** En el ejemplo (2.2) generamos 400 observaciones por arco. Conservemos las 400 del primero y sólo 50 del segundo. Podemos tomar las primeras 50 que aparezcan en `y` porque `make_moons()` barajó las filas. Utilizamos aquí las etiquetas para diseñar el experimento de muestreo. Ninguno de los estimadores las recibirá durante el ajuste:
+
+```{python}
+#| label: densidad-submuestra
+
+# Reducimos la frecuencia con que se observa una de las medialunas.
+keep = np.r_[np.flatnonzero(y == 0), np.flatnonzero(y == 1)[:50]]
+X_sparse = X[keep]
+y_sparse = y[keep]
+```
+
+Ajustemos DBSCAN a tres radios, conservando $q=8$, y HDBSCAN con el mismo $q$. Admitiremos ramas de al menos 35 observaciones. Guardemos las asignaciones para poder averiguar a quiénes está agrupando cada modelo:
+
+```{python}
+#| label: densidad-modelos-desbalance
+
+# Comparamos tres cortes con la selección por estabilidad.
+sparse_labels = {}
+for eps_i in [0.13, 0.30, 0.33]:
+    sparse_labels[f"DBSCAN con radio {eps_i:.2f}"] = (
+        DBSCAN(eps=eps_i, min_samples=q)
+        .fit_predict(X_sparse)
+    )
+
+sparse_labels["HDBSCAN"] = (
+    HDBSCAN(
+        min_samples=q,
+        min_cluster_size=35,
+        copy=True,
+    )
+    .fit_predict(X_sparse)
+)
+
+# Contrastamos el puntaje sobre todas las etiquetas con la cobertura por arco.
+for name_i, labels_i in sparse_labels.items():
+    ari_i = adjusted_rand_score(y_sparse, labels_i)
+    print(name_i, round(ari_i, 3))
+    print(pd.crosstab(y_sparse, labels_i))
+```
+
+En la primera tabla de contingencia hay 400 observaciones con etiqueta 0 y 50 con etiqueta $-1$. La columna adicional que necesitábamos para recuperar perfectamente la partición la aportó, muy gentilmente, el ruido. Si permutamos los nombres de las etiquetas haciendo corresponder $-1$ al segundo arco obtenemos exactamente `y_sparse`. De ahí el ARI de 1. La cobertura del segundo arco es 0%.
+
+Veamos dónde están las observaciones a medida que crece el radio:
+
+```{python}
+#| label: fig-densidad-frecuencias
+#| fig-cap: "La misma geometría con ocho veces menos observaciones en el arco inferior. A 0.30 persisten dos grupos y a 0.33 ya existe una cadena de núcleos entre ambos."
+#| echo: false
+
+# Representamos en gris las filas descartadas, aun cuando puntúen como grupo.
+fig, axes = plt.subplots(
+    2,
+    2,
+    figsize=(9, 6),
+    layout="constrained",
+)
+for i, (name_i, labels_i) in enumerate(sparse_labels.items()):
+    draw_groups(
+        axes.flat[i],
+        X_sparse,
+        labels_i,
+        name_i,
+    )
+fig.supxlabel("Primera coordenada")
+fig.supylabel("Segunda coordenada")
+plt.show()
+```
+
+Hay un detalle en la @fig-densidad-frecuencias que podemos verificar sin ajustar un solo modelo más. Si conocemos los arcos de origen, la primera arista capaz de unir **algún** núcleo de un arco con **algún** núcleo del otro es la de menor peso de alcanzabilidad mutua entre ellos. Sean $\mathcal{I}_{0}$ y $\mathcal{I}_{1}$ los conjuntos de índices de ambos arcos. Ese radio es
+
+::: {.eq-scroll}
+$$
+\varepsilon_{\mathrm{cruce}}=
+\min_{i\in\mathcal{I}_{0},\,j\in\mathcal{I}_{1}}
+\max\{c_{q}(i),c_{q}(j),d(\mathbf{x}_{i},\mathbf{x}_{j})\}
+\tag{2.35}
+$$
+:::
+
+Calculemos sólo el bloque rectangular de distancias entre arcos mediante `cdist()` de <strong><font color="darkmagenta">Scipy</font></strong>. Para cada una de sus 400 filas necesitamos una distancia de núcleo y para cada una de sus 50 columnas otra. Las calcularemos sobre la muestra completa de 450 observaciones, pues una vecindad puede contener puntos de ambos arcos:
+
+```{python}
+#| label: densidad-primer-cruce
+
+# Calculamos las distancias de núcleo sin separar los arcos.
+search = NearestNeighbors(n_neighbors=q).fit(X_sparse)
+core_radius = search.kneighbors(X_sparse)[0][:, -1]
+
+# Extendemos las distancias de núcleo por filas y por columnas.
+first = y_sparse == 0
+between = cdist(X_sparse[first], X_sparse[~first])
+weights = np.maximum(between, core_radius[first, None])
+weights = np.maximum(weights, core_radius[None, ~first])
+print(weights.min())
+```
+
+El primer cruce se produce a 0.32866, aproximadamente. Con 0.30 recuperábamos 47 de las 50 observaciones del segundo arco en un grupo separado. Con 0.33 se unen los dos grupos y quedan tres observaciones sin asignar. La ecuación (2.35) sólo garantiza el primer contacto. Para concluir que se unieron los dos arcos casi completos tuvimos que mirar, además, el tamaño de las componentes.
+
+HDBSCAN conservó 40 de las 50 observaciones del arco menos poblado y las 400 del otro. Si lleváramos la cuenta de las asignaciones correctas, el corte a 0.30 le ganaría en este ejercicio. Claro que ahora sabemos algo que rara vez nos cuenta un archivo de posiciones GPS... Sabemos exactamente en qué lugar termina cada medialuna. ◼︎
+
+## Agrupamiento de trayectorias {#viajes-de-acarreo}
+
+En el artículo [Clustering para inferir rutas de acarreo](/articulos/clustering-para-inferir-rutas-de-acarreo/) hicimos un experimento medio ingrato. Simulamos una flota de camiones en una mina a cielo abierto, le agregamos una serie de defectos al historial de posiciones y después nos dedicamos a averiguar por dónde habíamos hecho circular a los camiones. Al aplicar DBSCAN a 30000 reportes en movimiento obtuvimos siete grupos. Uno de ellos se llevó el 93% de los reportes.
+
+A la luz de la proposición (2.2), lo raro habría sido que un camión, al doblar en una intersección, dejara de encontrar vecinos en el camino por el que venía circulando. Si quisiéramos identificar la superficie por donde transita la flota, esa continuidad sería muy bienvenida. Si quisiéramos distinguir los viajes que doblaron de los que siguieron de largo, ya perdimos una información bastante valiosa al desarmar los viajes en posiciones.
+
+Hay otro inconveniente. Supongamos que el receptor transmite cada $\triangle t$ segundos y que durante una pasada de largo $L$ el camión mantiene una velocidad $v$. Despreciando el efecto de los extremos, el número de reportes que aporta al tramo es aproximadamente
+
+::: {.eq-scroll}
+$$
+N(L,v)\simeq\frac{L}{v\,\triangle t}
+\tag{2.36}
+$$
+:::
+
+Con un reporte cada 20 s, en 600 m recorridos a 5 m/s esperamos seis posiciones. A 2.5 m/s esperamos doce. Si la pendiente obliga a los camiones a subir en una marcha más baja, acabamos de duplicar la densidad de reportes sin despachar un solo camión adicional.
+
+### De una sucesión de posiciones a una observación
+
+Sea $\mathbf{p}_{i,\ell}\in\mathbb{R}^{3}$ la posición registrada en el instante $\ell$ del viaje $i$, ordenadas las posiciones de la primera a la última, y sea $h_{i}$ el número de reportes del viaje. Aproximaremos el recorrido por la poligonal que los une. La longitud acumulada al llegar a la posición $\ell$ es
+
+::: {.eq-scroll}
+$$
+s_{i,1}=0
+\quad ;\quad
+s_{i,\ell}=\sum_{u=2}^{\ell}
+\Vert\mathbf{p}_{i,u}-\mathbf{p}_{i,u-1}\Vert_{2}
+\quad ;\quad \ell=2,\ldots,h_{i}
+\tag{2.37}
+$$
+:::
+
+Sobre una poligonal de largo positivo $L_{i}=s_{i,h_{i}}$, fijemos $K$ estaciones igualmente espaciadas entre el origen y el destino. La estación $j$ le corresponde a la abscisa $s^{\ast}_{i,j}=L_{i}(j-1)/(K-1)$. Si ésta cae entre dos reportes consecutivos con abscisas distintas, su posición interpolada es
+
+::: {.eq-scroll}
+$$
+\mathbf{u}_{i,j}=\mathbf{p}_{i,\ell}+
+\frac{s^{\ast}_{i,j}-s_{i,\ell}}{s_{i,\ell+1}-s_{i,\ell}}
+(\mathbf{p}_{i,\ell+1}-\mathbf{p}_{i,\ell})
+\tag{2.38}
+$$
+:::
+
+Asignemos a cada viaje una fila de $3K$ coordenadas. Dividiremos la fila completa por $\sqrt{K}$ por un motivo que quedará claro al calcular la distancia:
+
+::: {.eq-scroll}
+$$
+\begin{aligned}
+\mathbf{x}_{i}^{\top}&=\frac{1}{\sqrt{K}}
+\begin{bmatrix}\mathbf{u}_{i,1}^{\top}&\cdots&\mathbf{u}_{i,K}^{\top}\end{bmatrix}\\
+d(\mathbf{x}_{i},\mathbf{x}_{r})&=
+\sqrt{\frac{1}{K}\sum_{j=1}^{K}
+\Vert\mathbf{u}_{i,j}-\mathbf{u}_{r,j}\Vert_{2}^{2}}
+\end{aligned}
+\tag{2.39}
+$$
+:::
+
+La distancia entre dos viajes es, por lo tanto, la raíz del promedio de los cuadrados de las separaciones entre estaciones homólogas y se expresa en metros. Para interpretar la normalización por $\sqrt{K}$, traslademos lateralmente una trayectoria recta 10 m. Las $K$ estaciones se desplazan 10 m cada una, de modo que la distancia entre ambos viajes es $\sqrt{K\,10^{2}/K}=10$ m, tanto si utilizamos 32 estaciones como si utilizamos 64.
+
+Consideremos ahora dos viajes que coinciden en 31 de las 32 estaciones y que, en la restante, se separan 100 m. Su distancia es $100/\sqrt{32}\simeq 17.68$ m. Si fijamos un radio de 30 m, ambos viajes serán vecinos a pesar de que, en algún lugar del recorrido, los camiones pasaron a 100 m uno del otro.
+
+En la [ecuación (14) del artículo](/articulos/clustering-para-inferir-rutas-de-acarreo/#rutas-entre-frentes-y-destinos) usamos la fila sin normalizar. Por eso el umbral de fusión de 150 que aparece allí corresponde aquí a $150/\sqrt{32}$, aproximadamente 26.52 m. Tampoco tenemos garantía de que la mitad de dos caminos de distinto largo coincida con el mismo hito topográfico. Aun en un tramo común, un desvío posterior puede hacer que las estaciones se nos corran varios metros.
+
+### Preparación de la matriz de diseño
+
+**Ejemplo 2.11 – Del frente 1 al chancador primario:** Trabajemos con los mismos tres días de operación sintética de ocho camiones del artículo. El sistema de gestión de flota (FMS, del inglés *fleet management system*) indica para cada ciclo qué camión lo hizo, dónde cargó, cuándo comenzó a viajar cargado y cuándo empezó a descargar. El GPS, en cambio, reporta posiciones e instantes sin identificar el ciclo. Tenemos que hacer calzar ambos relojes.
+
+Utilizaremos <strong><font color="forestgreen">`gps_posiciones_camiones.csv`</font></strong> para las posiciones y <strong><font color="forestgreen">`ciclos_de_acarreo.csv`</font></strong> para los ciclos. Dejemos cerrado, por ahora, el archivo <strong><font color="forestgreen">`ciclos_verdad_oculta.csv`</font></strong>, que contiene las secuencias de nodos elegidas por el simulador:
+
+::: {.dataset-download}
+::: {.dataset-download-grid}
+[Posiciones GPS](/articulos/datasets/gps_posiciones_camiones.csv){.dataset-download-btn download="gps_posiciones_camiones.csv"}
+
+[Ciclos de acarreo](/articulos/datasets/ciclos_de_acarreo.csv){.dataset-download-btn download="ciclos_de_acarreo.csv"}
+
+[Rutas del simulador](/articulos/datasets/ciclos_verdad_oculta.csv){.dataset-download-btn download="ciclos_verdad_oculta.csv"}
+:::
+:::
+
+Si descargamos los tres archivos en el directorio de trabajo, basta con usar `Path(".")`. Al ejecutar la clase desde el repositorio del blog, podemos leerlos directamente desde la carpeta común de los artículos:
+
+```{python}
+#| label: densidad-lectura
+
+# Localizamos los archivos del artículo o sus copias en el directorio de trabajo.
+base = Path("../../../../../articulos/datasets")
+if not base.is_dir():
+    base = Path(".")
+
+# Leemos los instantes como fechas y conservamos el identificador de ciclo.
+gps = pd.read_csv(
+    base / "gps_posiciones_camiones.csv",
+    parse_dates=["fix_utc"],
+)
+cycles = (
+    pd.read_csv(
+        base / "ciclos_de_acarreo.csv",
+        parse_dates=["t_full_start", "t_dump_start"],
+    )
+    .set_index("cycle_id")
+)
+```
+
+Antes de seleccionar viajes, ubiquemos en planta los puntos de carga y los reportes en movimiento. Para esta ventana de la mina nos quedaremos con posiciones dentro de los límites de la grilla local, con velocidad estrictamente entre 1 y 20 m/s. Retiraremos todas las transmisiones ambiguas que compartan camión e instante después del filtro. Las comparaciones con los límites también descartan las filas con `NaN` en esas coordenadas:
+
+```{python}
+#| label: densidad-ventana
+
+# Acotamos la ventana espacial y descartamos instantes duplicados por equipo.
+moving = (
+    gps
+    .query("1 < speed < 20 and 0 < x_m < 3000 and 0 < y_m < 2200 and 0 < z_m < 400")
+    .drop_duplicates(["machine", "fix_utc"], keep=False)
+)
+
+# Aislamos los ciclos que salen del frente occidental hacia el chancador.
+runs = cycles.query("source_x < 900 and sink == 'Chancador primario'")
+print(len(runs))
+```
+
+La condición sobre la coordenada este de la carga puede parecer un tanto antojadiza. Veamos en la @fig-densidad-rajo qué queda a cada lado de la recta que acabamos de trazar:
+
+```{python}
+#| label: fig-densidad-rajo
+#| fig-cap: "Plano de la mina sintética. Los puntos de carga al oeste de la línea discontinua corresponden al frente 1. El fondo incluye viajes de toda la flota, cargados y vacíos."
+#| echo: false
+
+# Ubicamos los reportes y los puntos de carga en la grilla local.
+fig, ax = plt.subplots(figsize=(9, 5.1), layout="constrained")
+ax.scatter(
+    moving.x_m,
+    moving.y_m,
+    s=1,
+    alpha=0.15,
+    color="#375975",
+)
+ax.scatter(
+    cycles.source_x,
+    cycles.source_y,
+    s=6,
+    color=colors[2],
+    label="Otros frentes",
+)
+ax.scatter(
+    runs.source_x,
+    runs.source_y,
+    s=6,
+    color=colors[1],
+    label="Frente 1",
+)
+ax.axvline(
+    900,
+    color="#434856",
+    linestyle="--",
+)
+ax.annotate(
+    "Chancador",
+    xy=(2650, 1500),
+    xytext=(2320, 1840),
+    arrowprops={"arrowstyle": "->", "color": "#272E38"},
+)
+ax.set_aspect("equal")
+ax.set(xlabel="Este (m)", ylabel="Norte (m)")
+ax.legend(loc="upper left")
+plt.show()
+```
+
+El frente occidental está suficientemente separado de los otros tres como para que una sola desigualdad nos permita seleccionar 281 ciclos. Para automatizar esa identificación en todos los frentes, en el artículo [agrupamos también los puntos de carga](/articulos/clustering-para-inferir-rutas-de-acarreo/#delimitar-un-frente-con-los-puntos-de-carga-del-fms). Acá nos interesa estudiar lo que ocurre después de elegir el par origen-destino.
+
+Con `merge_asof()` de <strong><font color="darkmagenta">Pandas</font></strong> asociaremos cada posición al último inicio de viaje cargado del mismo camión que no sea posterior al reporte. Un reporte que aparezca tres horas después también podría encontrar ese inicio. De ahí la importancia de la última línea, que cierra el intervalo al comenzar la descarga:
+
+```{python}
+#| label: densidad-intervalos
+
+# Asociamos las posiciones al intervalo cargado de cada ciclo seleccionado.
+parts = (
+    pd.merge_asof(
+        moving.sort_values("fix_utc"),
+        runs.reset_index().sort_values("t_full_start"),
+        left_on="fix_utc",
+        right_on="t_full_start",
+        by="machine",
+        direction="backward",
+    )
+    .query("fix_utc < t_dump_start")
+)
+```
+
+Cada grupo de filas que comparte `cycle_id` contiene ahora un recorrido en orden cronológico. Para no interpolar alegremente a través de medio rajo, exigiremos al menos cinco posiciones, brechas entre reportes consecutivos de a lo más 180 s y un largo GPS entre el 85% y el 115% del largo que indica el FMS. Este último criterio utiliza una medición que podría ser informativa acerca de la ruta. Conviene recordar que la validación que haremos queda condicionada a ese filtro.
+
+Implementemos las ecuaciones (2.37) y (2.38). Si el receptor repite exactamente una posición consecutiva, conservaremos una sola copia de esa abscisa antes de interpolar:
+
+```{python}
+#| label: densidad-remuestreo
+
+def sample_trip(trip, length_m, stations=32):
+    """
+    Remuestrea el tramo cargado de un ciclo a intervalos de igual longitud.
+
+    Parámetros:
+    -----------
+    trip : DataFrame que reúne los reportes en movimiento de un mismo ciclo,
+        ordenados de acuerdo con el instante en que se registró cada posición.
+    length_m : Número real positivo que representa el largo del viaje cargado
+        informado por el sistema de gestión de flota, en metros.
+    stations : Número entero que describe cuántas posiciones interpoladas
+        conservaremos, incluidos ambos extremos. Por defecto, su valor es 32.
+
+    Retorna:
+    --------
+    path : Arreglo de geometría (stations, 3) que contiene las coordenadas este,
+        norte y cota de cada estación en metros. Retorna None si el viaje
+        no cumple los criterios de continuidad y longitud.
+    """
+    # Verificamos la continuidad temporal de los reportes.
+    if len(trip) < 5 or trip["fix_utc"].diff().max() > pd.Timedelta(seconds=180):
+        return None
+
+    # Sumamos los largos de los segmentos y contrastamos el total con el FMS.
+    xyz = trip[["x_m", "y_m", "z_m"]].to_numpy()
+    segments = np.linalg.norm(np.diff(xyz, axis=0), axis=1)
+    arc = np.r_[0, segments.cumsum()]
+    if not 0.85 <= arc[-1] / length_m <= 1.15:
+        return None
+
+    # Interpolamos las tres coordenadas sobre una misma grilla de abscisas.
+    distinct = np.r_[True, segments > 0]
+    grid = np.linspace(
+        0,
+        arc[-1],
+        stations,
+    )
+    path = np.column_stack(
+        [
+            np.interp(
+                grid,
+                arc[distinct],
+                coordinate_i[distinct],
+            )
+            for coordinate_i in xyz.T
+        ]
+    )
+    return path
+```
+
+A diferencia del artículo, aquí conservamos el primer y el último reporte en movimiento sin recortar las maniobras mediante envolventes convexas. Nos ahorramos reconstruir las áreas de trabajo, a costa de introducir variabilidad en los extremos. Guardemos cada viaje aceptado bajo su identificador original:
+
+```{python}
+#| label: densidad-matriz-viajes
+
+# Reunimos las trayectorias que satisfacen los criterios de calidad.
+paths = {}
+for cycle_i, trip_i in parts.groupby("cycle_id"):
+    path_i = sample_trip(trip_i, runs.loc[cycle_i, "leg_length_m"])
+    if path_i is not None:
+        paths[int(cycle_i)] = path_i
+
+# Apilamos los viajes en el mismo orden que sus identificadores.
+tracks = np.stack(list(paths.values()))
+trips = runs.loc[list(paths)].copy()
+X_trips = tracks.reshape(len(tracks), -1) / np.sqrt(tracks.shape[1])
+print(tracks.shape, X_trips.shape)
+```
+
+La matriz de diseño tiene 270 filas y $32\times 3=96$ columnas. Cada fila representa un viaje cargado y cada bloque de tres columnas, las coordenadas de una estación del recorrido. En la notación que adoptamos al comienzo de la clase, $m=270$ y $n=96$.
+
+Partimos, sin embargo, con 281 ciclos del FMS. Los 11 que perdimos al preparar las trayectorias no tienen una fila en $\mathbf{X}$. Conviene llevarlos en una cuenta aparte, pues difícilmente podríamos pedirle al algoritmo que asigne a un grupo un viaje que nunca le entregamos. ◼︎
+
+### Comparación de las particiones
+
+**Ejemplo 2.12 – ¿Cuántos viajes se nos perdieron en el desvío?:** Volvamos a los 270 viajes del ejemplo (2.11). Exigiremos cinco viajes por vecindad, incluido el que estamos consultando. Para DBSCAN fijemos inicialmente una tolerancia de 30 m en la distancia de la ecuación (2.39). Sería razonable preguntarse si 30 m son muchos o pocos antes de comenzar a agrupar... ¿Qué tan lejos está el quinto viaje más parecido a cada uno de los nuestros?
+
+Aprovechemos que OPTICS calcula esas distancias al construir el orden. Para la extracción por pendiente y la condensación exigiremos al menos doce viajes por grupo. Éste es un criterio de frecuencia para los tres días del experimento, equivalente a cuatro viajes diarios en promedio. Podrían haberse hecho los doce el mismo día:
+
+```{python}
+#| label: densidad-orden-viajes
+
+# Calculamos las distancias de núcleo y el orden de los viajes.
+trip_order = OPTICS(
+    min_samples=5,
+    min_cluster_size=12,
+    xi=0.05,
+).fit(X_trips)
+trip_profile = trip_order.reachability_[trip_order.ordering_]
+quantiles = np.quantile(trip_order.core_distances_, [0.5, 0.75, 0.9, 0.95])
+print(quantiles.round(2))
+```
+
+Para la mitad de los viajes basta con 17.15 m para reunir cinco instancias, contando el propio viaje. Para el 90% se necesitan hasta 40.95 m. Veamos cómo se distribuyen las ofertas que recibieron estos viajes durante el recorrido:
+
+```{python}
+#| label: fig-densidad-perfil-viajes
+#| fig-cap: "Alcanzabilidad entre viajes cargados. El salto entre las posiciones 172 y 173 del recorrido separa dos valles. Dentro de cada valle también hay viajes a más de 30 m de sus predecesores en términos de alcanzabilidad."
+#| echo: false
+
+# Dibujamos las ofertas finitas y marcamos el radio inicial de DBSCAN.
+fig, ax = plt.subplots(figsize=(9, 3.6), layout="constrained")
+ax.plot(
+    np.arange(1, len(trips)),
+    trip_profile[1:],
+    color=colors[0],
+)
+ax.axhline(
+    30,
+    color=colors[1],
+    linestyle="--",
+    label="Corte a 30 m",
+)
+ax.set(xlabel="Posición del viaje en el recorrido de OPTICS", ylabel="Alcanzabilidad (m)")
+ax.legend(loc="upper left")
+plt.show()
+```
+
+La @fig-densidad-perfil-viajes sugiere ensayar también radios mayores. En particular, 150 m queda por sobre las ofertas interiores de ambos valles y 200 m alcanza a cubrir el salto que los separa. Hemos escogido esos cortes **mirando esta muestra**. Para evaluar el desempeño en un turno futuro tendríamos que fijar el criterio antes de observar los viajes de ese turno.
+
+Ajustemos los cuatro modelos de radio fijo y HDBSCAN. Para este último dejaremos `cluster_selection_epsilon` en cero a fin de estudiar qué ramas conserva por sí sola la regla de estabilidad. Recuperemos además las etiquetas de la extracción por pendiente de OPTICS:
+
+```{python}
+#| label: densidad-ajustes-viajes
+
+# Examinamos la sensibilidad de DBSCAN al radio de consulta.
+trip_labels = {}
+for eps_i in [30, 80, 150, 200]:
+    trip_labels[f"DBSCAN a {eps_i} m"] = (
+        DBSCAN(eps=eps_i, min_samples=5)
+        .fit_predict(X_trips)
+    )
+
+# Comparamos las extracciones por pendiente y por estabilidad.
+hierarchy = HDBSCAN(
+    min_samples=5,
+    min_cluster_size=12,
+    cluster_selection_method="eom",
+    copy=True,
+).fit(X_trips)
+trip_labels["OPTICS"] = trip_order.labels_
+trip_labels["HDBSCAN"] = hierarchy.labels_
+
+# Contamos los viajes asignados antes de consultar las etiquetas del simulador.
+for name_i, labels_i in trip_labels.items():
+    groups_i = len(set(labels_i) - {-1})
+    assigned_i = (labels_i >= 0).sum()
+    group_text_i = "grupo" if groups_i == 1 else "grupos"
+    print(
+        f"{name_i}: {groups_i} {group_text_i}, "
+        f"{assigned_i} viajes, {assigned_i / len(trips):.1%}"
+    )
+```
+
+Con 30 m asignamos 241 viajes y con 80 m, 264. Al aumentar el radio a 150 m incorporamos los seis viajes restantes y seguimos distinguiendo dos grupos. Si ampliamos el radio a 200 m, la cobertura se mantiene en 100% y las dos componentes se unen. Por su parte, tanto la extracción por pendiente de OPTICS como HDBSCAN entregaron dos grupos y asignaron los 270 viajes.
+
+Volvamos por un momento a los 281 ciclos que registró el FMS. Una cobertura de 100% sobre la matriz de diseño nos permite dar cuenta de $270/281\simeq 96.1\%$ de esos ciclos. Todavía nos quedan dos preguntas... ¿Qué recorrido representa cada grupo? ¿Coinciden los viajes que los tres procedimientos asignaron a cada uno de ellos?
+
+Antes de abrir el archivo de validación, identifiquemos qué recorrido caracteriza a cada uno. En la clase anterior [definimos el medoide](/clases/machine-learning/aprendizaje-no-supervisado/modelos-de-clustering/k-medias/#algoritmo-de-k-medoides) como una observación del grupo que minimiza la suma de distancias a las demás. Nos viene como anillo al dedo. Si el grupo incluyera viajes por los dos ramales, el promedio de las coordenadas bien podría hacernos pasar por encima del banco. Al menos ahora podremos ir a buscar el ciclo que originó el dibujo.
+
+Sea $\mathcal{I}_{g}$ el conjunto de índices de los viajes del grupo $g$. No modificaremos la partición obtenida por HDBSCAN al calcular
+
+::: {.eq-scroll}
+$$
+i_{g}^{\ast}\in\underset{i\in\mathcal{I}_{g}}{\operatorname{arg\,min}}
+\sum_{r\in\mathcal{I}_{g}}\Vert\mathbf{x}_{i}-\mathbf{x}_{r}\Vert_{2}
+\tag{2.40}
+$$
+:::
+
+Utilizaremos `cdist()` dentro de cada grupo y volveremos a las coordenadas sin normalizar para dibujarlo. Guardemos además los viajes sin asignar a 30 m, de manera que podamos ubicarlos en el plano:
+
+```{python}
+#| label: densidad-medoides
+
+# Localizamos el viaje de menor suma de distancias en cada grupo.
+medoids = {}
+for i in np.unique(hierarchy.labels_):
+    if i < 0:
+        continue
+    positions_i = np.flatnonzero(hierarchy.labels_ == i)
+    vectors_i = X_trips[positions_i]
+    costs_i = cdist(vectors_i, vectors_i).sum(axis=1)
+    medoids[i] = positions_i[costs_i.argmin()]
+    print(i, trips.index[medoids[i]])
+
+# Identificamos los viajes sin asignar en el corte más exigente.
+excluded = tracks[trip_labels["DBSCAN a 30 m"] == -1]
+```
+
+Los ciclos 444 y 1301 son los medoides. En el panel superior de la @fig-densidad-ramales dibujaremos los 270 viajes con sus representantes. Abajo repetiremos las dos referencias y conservaremos sólo las trayectorias que DBSCAN dejó fuera a 30 m:
+
+```{python}
+#| label: fig-densidad-ramales
+#| fig-cap: "Proyección en planta de los viajes cargados y sus medoides. Los viajes descartados a 30 m recorren los dos ramales. Las rectas entre estaciones interpoladas aproximan el trazado."
+#| echo: false
+
+# Compartimos los ejes para poder localizar los mismos desvíos en ambos paneles.
+fig, axes = plt.subplots(
+    2,
+    1,
+    sharex=True,
+    sharey=True,
+    figsize=(9, 8.6),
+    layout="constrained",
+)
+for i, paths_i in enumerate([tracks, excluded]):
+    axes[i].plot(
+        paths_i[:, :, 0].T,
+        paths_i[:, :, 1].T,
+        color="#596879",
+        alpha=0.12 if i == 0 else 0.45,
+        linewidth=0.9,
+    )
+
+    # Superponemos los dos viajes representativos de HDBSCAN.
+    for j, position_j in medoids.items():
+        axes[i].plot(
+            tracks[position_j, :, 0],
+            tracks[position_j, :, 1],
+            color=colors[j],
+            linewidth=2,
+            linestyle="-" if j == 0 else "--",
+            label=f"Ciclo {trips.index[position_j]}",
+        )
+    axes[i].set_aspect("equal", adjustable="box")
+    axes[i].set_ylabel("Norte (m)")
+    axes[i].legend(loc="upper left")
+axes[0].set_title(
+    "Viajes aceptados",
+    loc="left",
+    weight="bold",
+)
+axes[1].set_title(
+    "Viajes sin asignar a 30 m",
+    loc="left",
+    weight="bold",
+)
+axes[1].set_xlabel("Este (m)")
+plt.show()
+```
+
+Hasta las inmediaciones de la bifurcación, en torno a los 1950 m de coordenada este, cuesta distinguir un medoide del otro. Después uno sube en el plano hacia el norte y el otro toma el desvío más directo al chancador. En el panel inferior reconocemos ambos trazados. Al parecer, hasta un viaje bastante reconocible a simple vista puede quedarse sin vecinos suficientes.
+
+Abramos, ahora sí, las rutas que eligió el simulador. El nodo `J2` está en el ramal norte. El desvío une directamente `J1b` con `JR`. Alinearemos los registros por identificador de ciclo, pues sería una verdadera lástima comparar el primer viaje que sobrevivió a los filtros con el primer viaje que hizo la flota:
+
+```{python}
+#| label: densidad-verdad
+
+# Recuperamos la ruta cargada y distinguimos los dos ramales del simulador.
+truth = (
+    pd.read_csv(base / "ciclos_verdad_oculta.csv")
+    .set_index("cycle_id")
+    .loc[runs.index, "route_loaded_true"]
+)
+route = pd.Series(
+    np.where(
+        truth.str.contains(">J2>"),
+        "Por J2",
+        "Directo",
+    ),
+    index=truth.index,
+    name="Ramal",
+)
+reference = route.loc[trips.index]
+
+# Separamos la pérdida por preparación de la pérdida por agrupamiento.
+print(pd.crosstab(route, route.index.isin(trips.index)))
+for name_i, labels_i in trip_labels.items():
+    print(name_i)
+    print(pd.crosstab(reference, labels_i))
+```
+
+De los 179 viajes por el norte perdimos seis en la preparación. De los 102 directos perdimos cinco. Sobre los restantes, la @tbl-densidad-viajes resume la comparación. Identificamos cada grupo por el ramal que recorrieron sus integrantes una vez comprobada la tabla de contingencia. A 200 m esa identificación deja de ser posible:
+
+::: {.table-scroll}
+
+| Ajuste | Por J2 | Directo | Sin asignar | Cobertura |
+|:---|---:|---:|---:|---:|
+| DBSCAN a 30 m | 157 | 84 | 29 | 89.3% |
+| DBSCAN a 80 m | 171 | 93 | 6 | 97.8% |
+| DBSCAN a 150 m | 173 | 97 | 0 | 100% |
+| OPTICS por pendiente | 173 | 97 | 0 | 100% |
+| HDBSCAN por estabilidad | 173 | 97 | 0 | 100% |
+
+: Viajes asignados por ramal en los ajustes que distinguieron dos grupos. La cobertura se calcula sobre los 270 viajes que ingresaron a los estimadores. {#tbl-densidad-viajes}
+
+:::
+
+A 30 m dejamos fuera 16 de 173 viajes por el norte y 13 de 97 por el desvío. En términos relativos perdimos el 9.2% y el 13.4%, respectivamente. Si sólo nos interesara saber cuántas rutas existen, el resultado parecería bastante satisfactorio. Si fuésemos a estimar el tráfico de cada ramal a partir de esos mismos conteos, ya tendríamos que explicar qué hicimos con 29 camiones cargados. Mejor dicho, con 29 **viajes**. Camiones teníamos apenas ocho.
+
+Para terminar, volvamos al reloj del FMS. La ecuación (2.39) había eliminado deliberadamente la información de velocidad al comparar los viajes. Recuperemos el tiempo transcurrido desde la salida del frente hasta el inicio de la descarga y la carga útil transportada. Agrupemos según la asignación de HDBSCAN, sin utilizar `reference`:
+
+```{python}
+#| label: densidad-operacion
+
+# Calculamos la duración cargada y conservamos la etiqueta de cada viaje.
+timed = (
+    trips
+    .assign(
+        group=hierarchy.labels_,
+        minutes=lambda d: (d.t_dump_start - d.t_full_start).dt.total_seconds() / 60,
+    )
+)
+
+# Resumimos las variables operacionales que no entraron en la distancia.
+summary = (
+    timed
+    .groupby("group")
+    .agg(
+        trips=("minutes", "size"),
+        length_m=("leg_length_m", "median"),
+        minutes=("minutes", "median"),
+        tonnes=("payload_t", "median"),
+    )
+)
+print(summary.round(2))
+```
+
+El recorrido por J2 tiene una mediana de 2914.2 m y el directo, de 2388.2 m. Las medianas de los tiempos cargados son 15.40 y 13.82 minutos, respectivamente. Las cargas útiles medianas son muy parecidas, 216.5 y 215.9 t. Veamos cuánto se dispersan los tiempos dentro de cada grupo y dónde quedaron los viajes excluidos del corte a 30 m:
+
+```{python}
+#| label: densidad-tiempos-datos
+#| echo: false
+
+# Preparamos las dos series y distinguimos los viajes no asignados a 30 m.
+rng = np.random.default_rng(42)
+time_series = []
+for i in medoids:
+    mask_i = timed.group == i
+    time_series.append(
+        (
+            timed.loc[mask_i, "minutes"].to_numpy(),
+            trip_labels["DBSCAN a 30 m"][mask_i] < 0,
+            i + rng.uniform(
+                -0.22,
+                0.22,
+                mask_i.sum(),
+            ),
+        )
+    )
+```
+
+Desplacemos levemente los puntos en la dirección vertical para distinguir tiempos repetidos, sin alterar su abscisa:
+
+```{python}
+#| label: fig-densidad-tiempos
+#| fig-cap: "Duración del viaje cargado por grupo de HDBSCAN. Las cruces corresponden a viajes que DBSCAN dejó sin asignar con un radio de 30 m. Las rayas negras indican las medianas."
+#| echo: false
+
+# Distribuimos las observaciones de cada ruta alrededor de la misma ordenada.
+fig, ax = plt.subplots(figsize=(9, 3), layout="constrained")
+for i, (times_i, dropped_i, level_i) in enumerate(time_series):
+    ax.scatter(
+        times_i[~dropped_i],
+        level_i[~dropped_i],
+        s=18,
+        color=colors[i],
+        alpha=0.65,
+    )
+    ax.scatter(
+        times_i[dropped_i],
+        level_i[dropped_i],
+        marker="x",
+        color="#222831",
+    )
+    ax.vlines(
+        summary.loc[i, "minutes"],
+        i - 0.32,
+        i + 0.32,
+        color="black",
+        linewidth=2,
+    )
+ax.set_yticks([0, 1], ["Por J2", "Directo"])
+ax.set_xlabel("Tiempo de viaje cargado (min)")
+plt.show()
+```
+
+Antes de sacar la calculadora, fijémonos en las franjas verticales de la @fig-densidad-tiempos. Uno esperaría bastante más dispersión en los tiempos de una flota real. Si volvemos a la [dinámica de los camiones del artículo](/articulos/clustering-para-inferir-rutas-de-acarreo/#la-dinámica-de-un-camión), encontraremos la explicación. Al generar la flota sorteamos un factor de velocidad para cada camión y lo conservamos durante toda la simulación. Para un mismo equipo, la duración de un recorrido cargado por una ruta dada apenas cambia por el redondeo de los instantes al segundo. El ruido agregado a las posiciones GPS no modifica el reloj de la simulación.
+
+Comparemos las rutas dentro de cada equipo. En la tabla de contingencia ya verificamos que el grupo 0 pasa por J2 y el grupo 1 toma el desvío. Calculemos la diferencia en segundos entre las medianas de ambos grupos para cada camión:
+
+```{python}
+#| label: densidad-por-camion
+
+# Conservamos una fila por equipo y una columna por ruta.
+by_truck = (
+    timed
+    .groupby(["machine", "group"])["minutes"]
+    .median()
+    .unstack()
+)
+
+# Comparamos los dos ramales para un mismo camión.
+difference_s = (by_truck[0] - by_truck[1]) * 60
+print(difference_s.round(1))
+```
+
+Las ocho diferencias tienen el mismo signo y van de 87 a 98 s. Al juntar los camiones habíamos obtenido una diferencia entre medianas de 95 s. Sería bien tentador multiplicar esos 95 s por los 173 viajes que pasaron por J2 y anotarnos el ahorro en la planilla. Para empezar, la diferencia de dos medianas no es el ahorro medio por viaje. Además, si mandáramos los 173 viajes por el desvío, modificaríamos el flujo en la bifurcación y la llegada de los camiones al chancador. Para estudiar esa decisión tendríamos que volver al simulador, representar las interferencias y las colas y comparar políticas de despacho con las mismas condiciones de operación. Aquí apenas medimos el tramo cargado de los ciclos que observamos. ◼︎
+
+### Sensibilidad al tamaño mínimo de grupo
+
+**Ejemplo 2.13 – Un viaje más y desaparecen las dos rutas:** Volvamos un momento a los parámetros del algoritmo (2.5). Tenemos 97 viajes por el desvío y 173 por el norte. Si para considerar que existe una ruta exigiéramos al menos 98 viajes, a simple vista parecería que debiéramos quedarnos con el ramal norte. Hagamos el ejercicio dejando fijo el número de observaciones por vecindad, de manera que el árbol de expansión mínima siga siendo el mismo:
+
+```{python}
+#| label: densidad-tamano-minimo
+
+# Modificamos sólo el tamaño exigido a las ramas durante la condensación.
+for size_i in [12, 50, 97, 98]:
+    fit_i = HDBSCAN(
+        min_cluster_size=size_i,
+        min_samples=5,
+        allow_single_cluster=False,
+        copy=True,
+    ).fit(X_trips)
+    counts_i = pd.Series(fit_i.labels_).value_counts().sort_index()
+    print(size_i, counts_i.to_dict())
+```
+
+Con 97 todavía aparecen los dos ramales. Con 98 los 270 viajes reciben la etiqueta $-1$... ¿Dónde se nos metieron los otros 173?
+
+Al pasar de $s=97$ a $s=98$ seguimos retirando exactamente la misma arista del árbol de expansión mínima. A un lado quedan 173 viajes y al otro, 97. Lo que cambió fue la operación que efectuamos durante la condensación. Con $s=97$ ambas partes satisfacen el requisito de tamaño y nacen dos ramas hijas. Con $s=98$ sólo lo satisface la primera, de modo que la rama de 173 viajes conserva la identidad de la rama que la contenía. En este caso se trata de la raíz.
+
+Para que de esos 173 viajes naciesen dos ramas necesitaríamos al menos $2\times 98=196$ viajes. Nos quedamos entonces con una única candidata, la raíz, y acabamos de prohibir que la seleccionen.
+
+Permitamos ahora que se elija la raíz. Aprovechemos de contar los viajes de cada ramal con las etiquetas que ya conocemos:
+
+```{python}
+#| label: densidad-raiz
+
+# Permitimos un único grupo y contrastamos su composición con la ruta simulada.
+single = HDBSCAN(
+    min_cluster_size=98,
+    min_samples=5,
+    allow_single_cluster=True,
+    copy=True,
+).fit(X_trips)
+print(pd.crosstab(reference, single.labels_))
+```
+
+Aparece un grupo de 98 viajes por J2. Los otros 75 del mismo ramal y los 97 directos quedan sin asignar. Al admitir la raíz, la implementación conserva, en este caso sin umbral adicional de fusión, las observaciones que siguen en ella hasta su último nivel de densidad. No recuperamos automáticamente los 173 viajes del norte. La pregunta acerca de cuántas pasadas necesitamos para considerar transitable un camino tiene bastante poco que ver con la de cuántos integrantes debe tener una rama al desprenderse de otra. Y eso que en ambos casos estábamos contando viajes. ◼︎
+
+## Costo computacional en la práctica
+
+En las implementaciones anteriores nos interesaba poder seguir el recorrido de una observación, reconocer la arista que unía dos grupos o determinar en qué instante se desprendía una rama. Para ello escribimos en Python varias operaciones que las librerías ejecutan en código compilado. Veamos cuánto nos cuesta ese lujo.
+
+Generaremos cinco muestras de tamaño creciente de las dos medialunas y mediremos una vez el tiempo de cada ajuste. Utilizaremos $q=8$ en los tres algoritmos. Para DBSCAN fijaremos $\varepsilon=0.1$, para el ordenamiento de OPTICS limitaremos la exploración a $\varepsilon_{\max}=0.3$ y para HDBSCAN exigiremos al menos 35 observaciones por rama. En los casos de DBSCAN y HDBSCAN incluiremos también las implementaciones de Scikit-Learn:
+
+```{python}
+#| label: densidad-benchmark
+
+# Definimos los ajustes que cronometraremos.
+fitters = {
+    "DBSCAN propio": lambda data: UnionFindDBSCAN(eps=0.1, min_samples=8).fit(data),
+    "DBSCAN Scikit-Learn": lambda data: DBSCAN(eps=0.1, min_samples=8).fit(data),
+    "OPTICS propio": lambda data: optics_ordering(data, 8, max_eps=0.3),
+    "HDBSCAN propio": lambda data: ScratchHDBSCAN(35, 8).fit(data),
+    "HDBSCAN Scikit-Learn": lambda data: HDBSCAN(
+        min_samples=8,
+        min_cluster_size=35,
+        copy=True,
+    ).fit(data),
+}
+
+# Medimos el tiempo de cada ajuste para cinco tamaños de muestra.
+timing_rows = []
+for size_i in [1000, 2000, 4000, 8000, 16000]:
+    data_i = make_moons(n_samples=size_i, noise=0.065, random_state=42)[0]
+    for name_j, fitter_j in fitters.items():
+        start_ij = time.perf_counter()
+        fitter_j(data_i)
+        timing_rows.append(
+            {"m": size_i, "Método": name_j, "Segundos": time.perf_counter() - start_ij}
+        )
+timing = pd.DataFrame(timing_rows).pivot(index="m", columns="Método", values="Segundos")
+
+# Ajustamos la pendiente de cada curva en escala logarítmica.
+slopes = {
+    name_i: np.polyfit(np.log(timing.index), np.log(timing[name_i]), 1)[0]
+    for name_i in timing
+}
+print(pd.Series(slopes).round(2))
+timing.round(3)
+```
+
+La pendiente en escala logarítmica estima el exponente $p$ de un costo del orden de $m^{p}$. La @fig-densidad-benchmark dibuja las mediciones.
+
+```{python}
+#| label: fig-densidad-benchmark
+#| fig-cap: "Tiempo de ajuste en función del tamaño de la muestra, en escala logarítmica. Los valores absolutos dependen del equipo. Las pendientes describen cómo escala cada implementación."
+#| echo: false
+
+# Dibujamos las curvas de tiempo de cada implementación.
+fig, ax = plt.subplots(figsize=(9, 4.2), layout="constrained")
+for i, name_i in enumerate(timing):
+    ax.loglog(timing.index, timing[name_i], "o-", color=colors[i], label=name_i)
+ax.set(xlabel="Observaciones m", ylabel="Tiempo (s)")
+ax.legend()
+plt.show()
+```
+
+Conservamos el radio de DBSCAN y aumentamos el número de observaciones generadas sobre las mismas dos medialunas. Si duplicamos $m$, esperamos aproximadamente el doble de vecinas por observación y tenemos, además, el doble de observaciones que consultar. Por lo tanto, esperamos del orden de cuatro veces más elementos en las listas de vecinas. De ahí que la pendiente de nuestra implementación, en escala logarítmica, sea cercana a $2$.
+
+En el intervalo de tamaños que ensayamos, la pendiente de la implementación de Scikit-Learn es menor. El tiempo que medimos incluye tanto la búsqueda como el recorrido de las vecindades. Una implementación que recorra las listas en código compilado puede dedicar una fracción mucho menor del tiempo a este último paso, aun cuando ambas deban almacenar la misma cantidad de índices. Para saber cuánto aporta cada operación al tiempo total tendríamos que cronometrarlas por separado.
+
+En nuestra implementación de HDBSCAN, Prim efectúa del orden de $m$ pasadas sobre un arreglo de $m$ elementos. La implementación de la librería puede aprovechar la estructura espacial de las medialunas. McInnes y Healy obtuvieron, con su versión acelerada, tiempos comparables a los de DBSCAN en conjuntos de cientos de miles de observaciones. Aquí efectuamos una sola medición por tamaño de muestra y método, de modo que las pendientes describen lo que ocurrió en este ensayo. Para trabajar con la flota completa o con el catálogo microsísmico utilizaremos las implementaciones de la librería.
+
+## Comentarios finales
+
+En el ejemplo (2.2) le dimos al algoritmo de Lloyd el número correcto de grupos y aun así le costó bastante dibujar dos medialunas. En el ejemplo (2.12) nos habría bastado con contar los grupos de DBSCAN a 30 m para felicitarnos por haber encontrado las dos rutas. Menos mal que se nos ocurrió contar también los viajes.
+
+Me gusta particularmente una pequeña vuelta que nos dimos en esta clase. Partimos poniendo en duda que una observación tuviese que pertenecer al grupo de su representante más cercano y terminamos yendo a buscar dos medoides para dibujar las rutas. Para determinar si el ciclo 444 pertenecía al mismo grupo que otro viaje nos interesaba saber si podíamos ir de uno al otro a través de suficientes viajes parecidos. Para explicarle a alguien por dónde circuló ese grupo de camiones, en cambio, nos vino estupendamente bien disponer de un viaje que pudiésemos mostrarle en el plano.
+
+Al estudiar DBSCAN pudimos relacionar el radio y el número mínimo de observaciones con una estimación de la densidad. Vimos también cómo interviene la dimensión en la rapidez con que podemos estimar el nivel al que se separan dos grupos. Con OPTICS nos bastó construir un ordenamiento para ensayar varios cortes dentro del radio de exploración. Incluso en un ejemplo tan sencillo como el de las medialunas, la fila 759 nos obligó a precisar qué parte de la partición de DBSCAN recuperamos al hacer uno de esos cortes.
+
+Con HDBSCAN pudimos conservar grupos de densidades distintas. Para ello tuvimos que construir y condensar una jerarquía y, una vez hecho esto, resolver un problema de optimización visitando cada rama una sola vez. El ejemplo de los 97 viajes por el desvío ilustra bastante bien cuánto puede pesar en el resultado la decisión de conservar o descartar una rama. En la @tbl-densidad-resumen reunimos las principales diferencias entre los tres algoritmos:
+
+| Algoritmo | Parámetros principales | Resultado | Costo de nuestra versión |
+|:---|:---|:---|:---|
+| DBSCAN | $\varepsilon$ y $q$ | Una partición con ruido | Proporcional a las vecindades, hasta $O(m^{2})$ |
+| OPTICS | $q$ y $\varepsilon_{\max}$ | Un orden y un perfil de alcanzabilidad | $O(E\log m)$ para procesar $E$ ofertas, más las consultas de vecindad |
+| HDBSCAN | $q$ y $s$ | Una jerarquía condensada y la selección más estable | $O(m^{2})$ con Prim para una dimensión fija |
+
+: Comparación de los tres algoritmos basados en densidad. {#tbl-densidad-resumen}
+
+Quedó también una pregunta escondida en la ecuación (2.25). Para unir dos componentes nos bastó encontrar **un par** de observaciones, una en cada componente, que pudiesen alcanzarse mutuamente al radio considerado... ¿Qué cambiaría si exigiésemos que se alcanzaran todos los pares? ¿Y si usáramos la distancia media entre las dos componentes? Con esas preguntas retomaremos la construcción de jerarquías en la próxima clase.

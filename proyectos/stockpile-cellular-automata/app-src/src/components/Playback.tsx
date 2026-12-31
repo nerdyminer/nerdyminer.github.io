@@ -19,14 +19,14 @@
 import { useMemo } from "react";
 
 import { HEAVY_RANGE_DAYS, MAXIMUM_RANGE_DAYS, MEGABYTES_PER_DAY } from "../frames";
-import type { FramesIndex } from "../frames";
+
 
 export const SPEED_OPTIONS = [
   { label: "Muy lenta", framesPerSecond: 1 },
   { label: "Lenta", framesPerSecond: 2 },
   { label: "Normal", framesPerSecond: 5 },
-  { label: "Rapida", framesPerSecond: 12 },
-  { label: "Muy rapida", framesPerSecond: 24 },
+  { label: "Rápida", framesPerSecond: 12 },
+  { label: "Muy rápida", framesPerSecond: 24 },
 ] as const;
 
 /**
@@ -87,47 +87,24 @@ function isoWeekKey(day: string): string {
 }
 
 interface PlaybackProps {
-  index: FramesIndex;
   days: string[];
   fromDay: string;
   toDay: string;
-  frameIndex: number;
-  frameCount: number;
-  timestamps: string[];
-  apexHeightM: number[];
-  inventoryKt: number[];
-  playing: boolean;
   loading: boolean;
-  framesPerSecond: number;
   onFromDayChange: (day: string) => void;
   onToDayChange: (day: string) => void;
   onWeekChange: (week: WeekOption) => void;
-  onFrameChange: (position: number) => void;
-  onTogglePlay: () => void;
-  onSpeedChange: (framesPerSecond: number) => void;
 }
 
 export function Playback({
-  index,
   days,
   fromDay,
   toDay,
-  frameIndex,
-  frameCount,
-  timestamps,
-  apexHeightM,
-  inventoryKt,
-  playing,
   loading,
-  framesPerSecond,
   onFromDayChange,
   onToDayChange,
   onWeekChange,
-  onFrameChange,
-  onTogglePlay,
-  onSpeedChange,
 }: PlaybackProps): JSX.Element {
-  const spanHours = (frameCount * index.frameIntervalMinutes) / 60;
   const spanDays = countDaysBetween(days, fromDay, toDay);
   const latestAllowed = latestDayWithin(days, fromDay);
   const weeks = useMemo(() => weekOptions(days), [days]);
@@ -190,50 +167,11 @@ export function Playback({
           </select>
         </label>
 
-        <label>
-          Velocidad
-          <select
-            value={framesPerSecond}
-            onChange={(event) => onSpeedChange(Number(event.target.value))}
-          >
-            {SPEED_OPTIONS.map((option) => (
-              <option key={option.label} value={option.framesPerSecond}>
-                {option.label} – {option.framesPerSecond} cuadros/s
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <button type="button" className="play" onClick={onTogglePlay} disabled={loading}>
-          {playing ? "Pausar" : "Reproducir"}
-        </button>
       </div>
-
-      <div className="playback-row">
-        <input
-          type="range"
-          min={0}
-          max={Math.max(frameCount - 1, 0)}
-          value={Math.min(frameIndex, Math.max(frameCount - 1, 0))}
-          disabled={loading || frameCount === 0}
-          onChange={(event) => onFrameChange(Number(event.target.value))}
-        />
-        <span className="stamp">{timestamps[frameIndex] ?? "—"}</span>
-      </div>
-
-      <p className="playback-note">
-        {frameCount} cuadros de {index.frameIntervalMinutes} min ({spanHours.toFixed(0)} h de
-        operación). Ápice {apexHeightM[frameIndex]?.toFixed(1) ?? "—"} m – Inventario{" "}
-        {inventoryKt[frameIndex]?.toFixed(1) ?? "—"} kt
-      </p>
-
+      <p className="playback-note">Ventana de {spanDays} {spanDays === 1 ? "día" : "días"}. Máximo de {MAXIMUM_RANGE_DAYS} días consecutivos.</p>
       {spanDays >= HEAVY_RANGE_DAYS ? (
         <p className="playback-warning">
-          {spanDays} días son unos {Math.round(spanDays * MEGABYTES_PER_DAY)} MB de cuadros que el
-          navegador mantiene en memoria durante la animación. La descarga puede tardar.
-          {toDay === latestAllowed && latestAllowed < days[days.length - 1]!
-            ? ` El máximo es ${MAXIMUM_RANGE_DAYS} días: Para avanzar en el tiempo, mueve el día inicial.`
-            : ""}
+          La descarga de este período requiere unos {Math.round(spanDays * MEGABYTES_PER_DAY)} MB.
         </p>
       ) : null}
     </div>

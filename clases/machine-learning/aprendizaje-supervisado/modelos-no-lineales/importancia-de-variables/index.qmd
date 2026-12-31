@@ -49,6 +49,7 @@ Partiremos por los modelos donde la noción de importancia parece más natural: 
 Vamos a realizar una importación de la mayoría de las librerías y funciones que usaremos en esta primera instancia:
 
 ```{python}
+#| label: no-lineales-4-importacion-numpy
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -56,6 +57,7 @@ import seaborn as sns
 ```
 
 ```{python}
+#| label: no-lineales-4-importacion-pathlib
 from pathlib import Path
 
 from sklearn.inspection import permutation_importance
@@ -81,7 +83,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OrdinalEncoder, StandardScaler
+from sklearn.preprocessing import StandardScaler
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.svm import LinearSVC, SVC
@@ -91,21 +93,25 @@ from lightgbm import LGBMRegressor
 ```
 
 ```{python}
+#| label: no-lineales-4-plt-rcparams-figure-dpi
 # Setting de estilo para gráficos.
-plt.style.use("bmh")
+plt.rcParams["figure.dpi"] = 90
 sns.set_theme()
-sns.set_context(
-    "notebook",
-    font_scale=1.0,
-    rc={
-        "figure.dpi": 90,
-        "axes.labelsize": 10,
+plt.style.use("bmh")
+
+# Fijamos la jerarquía tipográfica de las figuras.
+plt.rcParams.update(
+    {
+        "figure.titlesize": 14,
+        "figure.titleweight": "bold",
         "axes.titlesize": 13,
         "axes.titleweight": "bold",
+        "axes.titlelocation": "left",
+        "axes.labelsize": 12,
+        "figure.labelsize": 12,
         "legend.fontsize": 10,
-        "xtick.labelsize": 9,
-        "ytick.labelsize": 9,
-    },
+        "legend.title_fontsize": 10,
+    }
 )
 ```
 
@@ -185,6 +191,7 @@ En un modelo lineal, dos parametrizaciones distintas pueden producir prediccione
 Hay un detalle metodológico importante: Estos datos están cronológicamente ordenados. Por lo tanto, no corresponde separar entrenamiento y prueba de forma aleatoria. Si lo hiciéramos, estaríamos permitiendo que observaciones futuras aparezcan en el entrenamiento mientras evaluamos sobre observaciones pasadas. Eso produce una evaluación demasiado optimista, porque destruye la estructura temporal natural del problema. En su lugar, usaremos el primer tramo de la serie para entrenar y el tramo final para evaluar:
 
 ```{python}
+#| label: no-lineales-4-sag-path
 # Accedemos a nuestro conjunto de datos.
 sag_path = Path("../modelos-de-ensamble/datasets/sag_mill_data.csv")
 sag_data = pd.read_csv(sag_path, parse_dates=["fecha"])
@@ -234,6 +241,7 @@ y_sag_test = sag_test[sag_target]
 El corte queda definido de la siguiente forma:
 
 ```{python}
+#| label: no-lineales-4-pd-dataframe
 pd.DataFrame(
     {
         "Conjunto": ["Entrenamiento", "Prueba"],
@@ -256,6 +264,7 @@ pd.DataFrame(
 Como queremos comparar coeficientes, usaremos un `Pipeline` con cuatro pasos. Primero aplicaremos la clase `DataQualityFilter`, que construimos [en la entrada dedicada a modelos de ensamble](../modelos-de-ensamble/), para descartar variables con problemas básicos de calidad. Luego imputaremos los valores faltantes que queden en las variables seleccionadas, escalaremos los predictores y, finalmente, ajustaremos una regresión lineal ordinaria. Este orden es importante: la selección de variables, la imputación y el escalamiento se aprenden sólo desde el tramo de entrenamiento `X_sag_train`, y luego se aplican al tramo de prueba. En otras palabras, el filtro de calidad, la imputación y el escalamiento forman parte del modelo entrenado, no son preprocesamientos manuales separados. Esto importa doblemente en series temporales: No sólo debemos evitar mezclar escalas, sino también evitar que cualquier paso de preparación aprenda patrones de un periodo futuro:
 
 ```{python}
+#| label: no-lineales-4-dataqualityfilter
 # Generamos una clase especializada para trabajar la calidad del conjunto de
 # datos.
 class DataQualityFilter(BaseEstimator, TransformerMixin):
@@ -340,6 +349,7 @@ class DataQualityFilter(BaseEstimator, TransformerMixin):
 ```
 
 ```{python}
+#| label: no-lineales-4-sag-linear-model
 # Instanciamos nuestra pipeline.
 sag_linear_model = Pipeline(
     steps=[
@@ -373,6 +383,7 @@ sag_metrics
 Ahora recuperamos los coeficientes estandarizados. Como el filtro de calidad puede eliminar algunas columnas antes del ajuste, primero consultamos cuáles variables fueron efectivamente utilizadas por el modelo. Estos coeficientes indican cuántas tph cambia la predicción cuando una variable seleccionada aumenta en una desviación estándar, manteniendo fijas las demás:
 
 ```{python}
+#| label: no-lineales-4-selected-sag-features
 # Recuperamos los coeficientes estandarizados y los ordenamos por importancia.
 selected_sag_features = sag_linear_model[
     "quality_filter"
@@ -420,13 +431,11 @@ ax.barh(
 ax.axvline(0, color="black", lw=1)
 ax.set_xlabel(
     "Coeficiente estandarizado (tph por desviación estándar)",
-    fontsize=10,
     labelpad=10,
 )
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Coeficientes estandarizados para rendimiento SAG",
-    fontsize=13,
     fontweight="bold",
 )
 plt.tight_layout()
@@ -482,13 +491,16 @@ p_i(1-p_i)w_j
 $$
 :::
 
-La ecuación (4.9) es clave: El mismo coeficiente puede tener efectos distintos sobre la probabilidad dependiendo del punto evaluado. Cerca de $p_{i}=0.5$, la probabilidad es sensible; cerca de $0$ o $1$, se satura.
+La ecuación (4.9) es clave: El mismo coeficiente puede tener efectos distintos sobre la probabilidad dependiendo del punto evaluado. Cerca de $p_{i}=0.5$, la probabilidad es sensible; cerca de 0 o 1, se satura.
 
-**Ejemplo 4.2 – Importancia de variables en predicción de colapsos en panel caving:** Usaremos nuevamente el dataset `pillars_data.csv`, donde cada fila describe un pilar en un sector productivo y la variable `collapse_flag` indica si el pilar presenta daño asociado a colapsos. Este dataset lo hemos usado para mostrar el desempeño de modelos de clasificación tanto [en la entrada dedicada a estos modelos](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-ii/) como en el [estudio de las máquinas de soporte vectorial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/):
+**Ejemplo 4.2 – Importancia de variables en predicción de colapsos en panel caving:** Usaremos nuevamente el dataset <strong><font color="forestgreen">`pillars_data.csv`</font></strong>, donde cada fila describe un pilar en un sector productivo y la variable `collapse_flag` indica si el pilar presenta daño asociado a colapsos. Este dataset lo hemos usado para mostrar el desempeño de modelos de clasificación tanto [en la entrada dedicada a estos modelos](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-ii/) como en el [estudio de las máquinas de soporte vectorial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/maquinas-de-soporte-vectorial/):
 
 <a class="dataset-download-btn" href="../../modelos-lineales/modelos-de-clasificacion-parte-ii/datasets/pillars_data.csv" download="pillars_data.csv">Descargar pillars_data.csv</a>
 
+Leamos los registros que usaremos para estimar los coeficientes:
+
 ```{python}
+#| label: no-lineales-4-pillars-path
 # Accedemos al conjunto de datos.
 pillars_path = Path(
     "../../modelos-lineales/modelos-de-clasificacion-parte-ii/"
@@ -529,6 +541,7 @@ X_pillars_train, X_pillars_test, y_pillars_train, y_pillars_test = (
 Entrenamos pues un modelo de regresión logística binaria con escalamiento y pesos balanceados. El escalamiento cumple dos roles al mismo tiempo: Hace que la penalización interna del modelo trate a las variables de forma comparable y permite que la magnitud de los coeficientes sea interpretable como importancia relativa. Sin este paso, una variable medida en una escala numéricamente grande podría recibir un coeficiente pequeño y parecer poco importante, aunque su efecto real sobre la frontera de decisión estimada por el modelo sea relevante:
 
 ```{python}
+#| label: no-lineales-4-pillar-logit-model
 # Construimos nuestra pipeline.
 pillar_logit_model = Pipeline(
     steps=[
@@ -565,6 +578,7 @@ pd.DataFrame(
 Recuperamos ahora coeficientes estandarizados y *ORs*:
 
 ```{python}
+#| label: no-lineales-4-pillar-logit-coef
 # Obtenemos los coeficientes estandarizados y los ordenamos por importancia.
 pillar_logit_coef = pd.DataFrame(
     {
@@ -612,14 +626,12 @@ ax.barh(
 ax.axvline(0, color="black", lw=1)
 ax.set_xlabel(
     "Coeficiente estandarizado en escala logit",
-    fontsize=10,
     labelpad=10,
 )
 
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Coeficientes estimados para predicción de colapsos conforme\nmodelo de regresión logística binaria",
-    fontsize=13,
     fontweight="bold",
 )
 plt.tight_layout()
@@ -722,11 +734,14 @@ $$
 
 Esta cantidad no dice hacia qué clase empuja una variable, pero sí cuánto participa en la separación global entre clases.
 
-**Ejemplo 4.3 – Clasificación de rocas ígneas conforme geoquímica:** Volvamos al dataset `lithologies_dataset.csv`, que estudiamos en profundidad en la [entrada dedicada a los modelos de clasificación](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-ii/), donde buscamos clasificar muestras de roca volcánica a partir de óxidos, trazas de elementos de transición y tierras raras:
+**Ejemplo 4.3 – Clasificación de rocas ígneas conforme geoquímica:** Volvamos al dataset <strong><font color="forestgreen">`lithologies_dataset.csv`</font></strong>, que estudiamos en profundidad en la [entrada dedicada a los modelos de clasificación](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-ii/), donde buscamos clasificar muestras de roca volcánica a partir de óxidos, trazas de elementos de transición y tierras raras:
 
 <a class="dataset-download-btn" href="../../modelos-lineales/modelos-de-clasificacion-parte-ii/datasets/lithologies_dataset.csv" download="lithologies_dataset.csv">Descargar lithologies_dataset.csv</a>
 
+Leamos los análisis químicos desde el archivo:
+
 ```{python}
+#| label: no-lineales-4-lith-path
 # Accedemos al conjunto de datos.
 lith_path = Path(
     "../../modelos-lineales/modelos-de-clasificacion-parte-ii/"
@@ -736,115 +751,132 @@ lith_path = Path(
 lith_data = pd.read_csv(lith_path)
 ```
 
-Como en el ejemplo de regresión logística binaria, debemos separar conjuntos de entrenamiento y prueba mediante muestreo estratificado. Además, debemos replicar el preprocesamiento usado en el ejercicio original: Indexamos por `ID`, reemplazamos valores máximos anómalos por `NaN`, removemos valores extremos mediante el criterio percentilar, eliminamos `AU(PPB)` por su baja utilidad y descartamos variables redundantes con correlación absoluta superior a `0.85`. Esto nos permite comparar importancia entre variables de forma más confiable, minimizando el efecto de la multicolinealidad y evitando que la magnitud de los coeficientes dependa de unidades incompatibles:
+En el [ejemplo (4.6) de clasificación multinomial](/clases/machine-learning/aprendizaje-supervisado/modelos-lineales/modelos-de-clasificacion-parte-ii/) reservamos el 20% de las muestras mediante un muestreo estratificado. Reproduzcamos esa partición antes de inspeccionar los resultados de los análisis químicos. Volveremos a prescindir del oro, cuyo análisis está disponible sólo para una fracción de las muestras:
 
 ```{python}
-# Replicamos el preprocesamiento usado en el ejercicio original.
-lith_data = lith_data.set_index("ID").copy()
-
-# Eliminamos valores máximos anómalos identificados en la entrada de clasificación.
-outlier_cols = [
-    "TIO2(WT%)",
-    "AL2O3(WT%)",
-    "NB(PPM)",
-    "YB(PPM)",
-    "TH(PPM)",
-    "ZR(PPM)",
-]
-
-for col_i in outlier_cols:
-    max_i = lith_data[col_i].max()
-    lith_data[col_i] = np.where(
-        lith_data[col_i] == max_i,
-        np.nan,
-        lith_data[col_i],
-    )
-
-# Removemos valores extremos usando el mismo criterio basado en percentiles.
+#| label: no-lineales-4-lith-data
+# Conservamos el identificador para rastrear cada muestra.
+lith_data = lith_data.set_index("ID")
 lith_target = "ROCK NAME"
-lith_features = [
-    col_i for col_i in lith_data.columns if col_i != lith_target
-]
+X_lith = lith_data.drop(columns=[lith_target, "AU(PPB)"])
+y_lith = lith_data[lith_target]
 
-inf_b = 0.05
-sup_b = 0.95
-
-q_min = lith_data[lith_features].quantile(inf_b)
-q_max = lith_data[lith_features].quantile(sup_b)
-interval = q_max - q_min
-
-lith_data = lith_data[
-    ~(
-        (lith_data[lith_features] < (q_min - interval))
-        | (lith_data[lith_features] > (q_max + interval))
-    ).any(axis=1)
-].copy()
-
-# Codificamos auxiliarmente la clase para replicar el análisis de correlación.
-lith_encoder = OrdinalEncoder()
-lith_target_encoded = lith_encoder.fit_transform(
-    lith_data[[lith_target]]
-)
-
-# Eliminamos oro, tal como hicimos en la entrada original.
-lith_data = lith_data.drop(columns=["AU(PPB)"])
-lith_features = [
-    col_i for col_i in lith_features if col_i != "AU(PPB)"
-]
-
-# Eliminamos variables redundantes con correlación absoluta superior a 0.85.
-abs_corr_matrix = pd.DataFrame(
-    np.hstack([lith_data[lith_features], lith_target_encoded]),
-    columns=lith_features + ["tipo_roca_codif"],
-).corr().abs()
-
-upper = abs_corr_matrix.where(
-    np.triu(np.ones(abs_corr_matrix.shape), k=1).astype(bool)
-)
-
-corr_tol = 0.85
-lith_to_drop = [
-    col_i for col_i in upper.columns
-    if any(upper[col_i] > corr_tol)
-]
-
-lith_to_drop = [
-    col_i for col_i in lith_to_drop
-    if col_i in lith_features
-]
-
-lith_data = lith_data.drop(columns=lith_to_drop)
-lith_features = [
-    col_i for col_i in lith_features
-    if col_i not in lith_to_drop
-]
-
-lith_model_data = lith_data[lith_features + [lith_target]].dropna()
-
-# Separamos variables de entrada y salida.
-X_lith = lith_model_data[lith_features]
-y_lith = lith_model_data[lith_target]
-
-# Y separamos conjuntos de entrenamiento y prueba por medio de un muestreo estratificado.
-X_lith_train, X_lith_test, y_lith_train, y_lith_test = train_test_split(
+# Reservamos los mismos identificadores para la prueba.
+X_raw_train, X_raw_test, y_lith_train, y_lith_test = train_test_split(
     X_lith,
     y_lith,
-    test_size=0.25,
+    test_size=0.2,
     random_state=42,
     stratify=y_lith,
+)
+```
+
+En esta ocasión nos interesa explicar la contribución de cada análisis a la clasificación de una roca. Para que la matriz de coeficientes y los gráficos posteriores utilicen las mismas siete columnas, dejaremos explícita la preparación de las muestras. Importemos el imputador por vecinos cercanos:
+
+```{python}
+#| label: no-lineales-4-importacion-sklearn-impute
+from sklearn.impute import KNNImputer
+```
+
+Recordemos la regla de `AssayScreen`. Marcamos como `NaN` las concentraciones físicamente inadmisibles y las que se alejan del intervalo entre los percentiles 5 y 95 en más de una longitud de ese intervalo. Después comparamos los pares de columnas en el orden del archivo y descartamos la segunda si la magnitud de su correlación supera 0.85:
+
+```{python}
+#| label: no-lineales-4-assayscreen
+class AssayScreen(TransformerMixin, BaseEstimator):
+    """
+    Identifica concentraciones extremas y características redundantes.
+
+    Parámetros:
+    -----------
+    threshold : Número real entre 0 y 1 que fija el máximo admisible
+        para el valor absoluto de la correlación entre dos columnas.
+
+    Atributos:
+    ----------
+    lower_, upper_ : Series con los límites inferior y superior que
+        estimamos para cada analito en la muestra de ajuste.
+    features_ : Lista con los nombres de las columnas que conservamos,
+        en el orden en que aparecen en la matriz de diseño.
+    """
+
+    def __init__(self, threshold=0.85):
+        self.threshold = threshold
+
+    @staticmethod
+    def physical(X):
+        # Expresamos el 100% en las unidades de cada columna.
+        limits = {
+            name_i: 100 if name_i.endswith("(WT%)") else 1e6
+            for name_i in X.columns
+        }
+        return X.mask((X < 0) | X.gt(pd.Series(limits), axis="columns"))
+
+    def fit(self, X, y=None):
+        # Estimamos el intervalo central del 90% por analito.
+        valid = self.physical(X)
+        low = valid.quantile(0.05)
+        high = valid.quantile(0.95)
+        width = high - low
+        self.lower_ = low - width
+        self.upper_ = high + width
+
+        # Comparamos cada columna con las que la preceden.
+        corr = self.clean(X).corr().abs()
+        upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
+        self.features_ = upper.columns[~(upper > self.threshold).any()].tolist()
+        return self
+
+    def clean(self, X):
+        # Conservamos la fila aunque debamos descartar una medición.
+        valid = self.physical(X)
+        return valid.mask((valid < self.lower_) | (valid > self.upper_))
+
+    def transform(self, X):
+        # Aplicamos los límites y el orden aprendidos durante el ajuste.
+        return self.clean(X)[self.features_]
+```
+
+En este ejercicio los hiperparámetros están fijos. Ajustamos el transformador y el imputador una sola vez con la muestra de entrenamiento. Para calcular distancias comparables entre óxidos y trazas trabajamos en unidades estandarizadas. Luego recuperamos las unidades originales mediante `inverse_transform()`, de modo que más adelante podamos identificar cuánto titanio o zirconio medimos en una muestra y cuándo recurrimos a una estimación:
+
+```{python}
+#| label: no-lineales-4-lith-screen
+# Aprendemos los límites y la selección sólo con el entrenamiento.
+lith_screen = AssayScreen().fit(X_raw_train)
+lith_features = lith_screen.features_
+lith_to_drop = X_raw_train.columns.difference(lith_features).tolist()
+clean_train = lith_screen.transform(X_raw_train)
+clean_test = lith_screen.transform(X_raw_test)
+
+# Buscamos los vecinos en la misma escala para todos los analitos.
+distance_scale = StandardScaler().fit(clean_train)
+neighbors = KNNImputer(n_neighbors=5, weights="distance")
+neighbors.fit(distance_scale.transform(clean_train))
+
+# Volvemos a las unidades de los análisis químicos.
+X_lith_train = pd.DataFrame(
+    distance_scale.inverse_transform(neighbors.transform(distance_scale.transform(clean_train))),
+    index=clean_train.index,
+    columns=lith_features,
+)
+X_lith_test = pd.DataFrame(
+    distance_scale.inverse_transform(neighbors.transform(distance_scale.transform(clean_test))),
+    index=clean_test.index,
+    columns=lith_features,
 )
 ```
 
 Las variables descartadas por correlación fueron:
 
 ```{python}
+#| label: no-lineales-4-pd-dataframe-2
 pd.DataFrame({"Variable eliminada": lith_to_drop})
 ```
 
-Luego usamos escalamiento y regresión logística multinomial. En este caso, el escalamiento es todavía más importante: los óxidos mayores, elementos trazas y tierras raras pueden tener rangos numéricos muy distintos. Si no estandarizamos, la norma de coeficientes por variable mezclaría poder discriminante con unidades geoquímicas:
+Luego usamos escalamiento y regresión logística multinomial. En este caso, el escalamiento es todavía más importante: Los óxidos mayores, elementos trazas y tierras raras pueden tener rangos numéricos muy distintos. Si no estandarizamos, la norma de coeficientes por variable mezclaría poder discriminante con unidades geoquímicas:
 
 ```{python}
-# Defimimos nuestra pipeline.
+#| label: no-lineales-4-lith-model
+# Definimos el escalamiento y el clasificador multinomial.
 lith_model = Pipeline(
     steps=[
         ("scaler", StandardScaler()),
@@ -878,6 +910,7 @@ pd.DataFrame(
 La importancia global se obtiene calculando la norma de los coeficientes de cada variable a través de las clases. Como esos coeficientes provienen de variables estandarizadas, la norma resume cuánto participa cada variable en la separación de litologías bajo cambios comparables de una desviación estándar:
 
 ```{python}
+#| label: no-lineales-4-lith-coef-matrix
 # Recuperamos la matriz de coeficientes y las clases.
 lith_coef_matrix = lith_model["model"].coef_
 lith_classes = lith_model["model"].classes_
@@ -911,11 +944,10 @@ ax.barh(
     color="cornflowerblue",
     edgecolor="white",
 )
-ax.set_xlabel("Norma de coeficientes por variable", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Norma de coeficientes por variable", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia geoquímica en clasificación litológica",
-    fontsize=13,
     fontweight="bold",
 )
 plt.tight_layout()
@@ -926,6 +958,7 @@ plt.close(fig)
 Esta lectura global se puede complementar con una matriz de coeficientes por clase. Así vemos si una variable empuja más la probabilidad de pertenencia hacia basalto, andesita, dacita o riolita:
 
 ```{python}
+#| label: no-lineales-4-lith-coef-df
 # Creamos un DataFrame con la matriz de coeficientes.
 lith_coef_df = pd.DataFrame(
     lith_coef_matrix,
@@ -950,11 +983,10 @@ sns.heatmap(
     cbar_kws={"label": "Coeficiente estandarizado"},
 )
 
-ax.set_xlabel("Variable geoquímica", fontsize=10, labelpad=10)
-ax.set_ylabel("Clase litológica", fontsize=10, labelpad=10)
+ax.set_xlabel("Variable geoquímica", labelpad=10)
+ax.set_ylabel("Clase litológica", labelpad=10)
 ax.set_title(
     "Dirección de los coeficientes por litología",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1007,11 +1039,12 @@ $$
 $$
 :::
 
-Esta interpretación es multiplicativa. Si $\exp(w_j)=1.20$, el modelo asocia un aumento unitario de $x_j$ con un aumento del $20\%$ en el conteo esperado, manteniendo fijas las demás variables.
+Esta interpretación es multiplicativa. Si $\exp(w_j)=1.20$, el modelo asocia un aumento unitario de $x_j$ con un aumento del 20% en el conteo esperado, manteniendo fijas las demás variables.
 
 **Ejemplo 4.4 – Conteo sintético de eventos operacionales por turno:** No tenemos en el repositorio un dataset real de conteos mineros suficientemente limpio para este punto, así que construiremos un ejemplo sintético controlado. Simularemos el número de detenciones menores de una correa alimentadora por turno en función de humedad, tonelaje, proporción de finos y antiguedad relativa de revestimientos o componentes:
 
 ```{python}
+#| label: no-lineales-4-rng
 # Definimos una semilla aleatoria fija.
 rng = np.random.default_rng(42)
 n_shifts = 1200
@@ -1053,6 +1086,7 @@ poisson_data.head()
 Entrenamos una regresión de Poisson sobre variables estandarizadas. Esto permite que el coeficiente de `tonelaje_turno`, por ejemplo, no sea artificialmente pequeño sólo porque el tonelaje se mide en miles de toneladas, mientras que `edad_componente` vive en un rango entre 0 y 1:
 
 ```{python}
+#| label: no-lineales-4-poisson-features
 # Definimos las variables predictoras y la variable de conteo.
 poisson_features = [
     "tonelaje_turno",
@@ -1098,6 +1132,7 @@ pd.DataFrame(
 La importancia se interpreta en escala logarítmica de la tasa. Como entrenamos sobre variables estandarizadas, $\exp(w_j)$ representa el factor multiplicativo asociado a aumentar una variable en una desviación estándar. Esta convención hace que dicho factor multiplicativo sea comparable entre tonelaje, humedad, proporción de finos y edad relativa del componente:
 
 ```{python}
+#| label: no-lineales-4-poisson-coef
 # Recuperamos los coeficientes y calculamos importancia.
 poisson_coef = pd.DataFrame(
     {
@@ -1139,14 +1174,12 @@ ax.barh(
 ax.axvline(0, color="black", lw=1)
 ax.set_xlabel(
     "Coeficiente estandarizado en escala logarítmica de tasa (log-eventos/turno)",
-    fontsize=10,
     labelpad=10,
 )
 
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Coeficientes de Poisson para eventos por turno",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1206,17 +1239,23 @@ I_{j}^{\mathrm{global}}
 $$
 :::
 
-La regla práctica es simple: Antes de interpretar coeficientes en un GLM, debemos declarar dos escalas. La primera es la **escala de entrada**: Variables originales o variables estandarizadas. La segunda es la **escala de salida**: Media, *log-odds*, *log-tasa*, puntaje de clase u otra cantidad inducida por el enlace. En regresión lineal, el coeficiente opera sobre la media directamente. En regresión logística, opera sobre *log-odds*. En Poisson, opera sobre *log-tasas*. En una regresión Gamma con enlace logarítmico, opera sobre *log-medias positivas*. Sin esta aclaración, la importancia por coeficientes suele prestarse para confusiones.
+La regla práctica es simple: Antes de interpretar coeficientes en un GLM, debemos declarar dos escalas. La primera es la **escala de entrada**: Variables originales o variables estandarizadas. La segunda es la **escala de salida**: Media, el logaritmo de la razón de probabilidades, logaritmo de la tasa, puntaje de clase u otra cantidad inducida por el enlace. En regresión lineal, el coeficiente opera sobre la media directamente. En regresión logística, opera sobre el logaritmo de la razón de probabilidades. En Poisson, opera sobre el logaritmo de las tasas. En una regresión Gamma con enlace logarítmico, opera sobre el logaritmo de las medias positivas. Sin esta aclaración, la importancia por coeficientes suele prestarse para confusiones.
 
-: Resumen de importancia de variables para modelos lineales generalizados {#tbl-dtypes}
+La @tbl-enlaces-glm reúne los enlaces y las escalas en que interpretamos cada coeficiente.
 
-| Modelo | Enlace usual | Escala directa del coeficiente | Efecto en escala natural |
+::: {.table-scroll}
+
+: Resumen de importancia de variables para modelos lineales generalizados {#tbl-enlaces-glm}
+
+| Modelo | Enlace | Escala | Efecto |
 |---|---|---|---|
 | Regresión lineal | Identidad | Media condicional | Cambio aditivo |
-| Logística binaria | Logit | Log-odds | Cambio no lineal en probabilidad |
+| Logística binaria | Logit | Logaritmo de las razones de probabilidades | Cambio no lineal en probabilidad |
 | Logística multinomial | Softmax | Puntaje relativo de clase | Cambio competitivo entre probabilidades |
-| Poisson | Log | Log-tasa | Cambio multiplicativo en tasa esperada |
-| Gamma | Log | Log-media positiva | Cambio multiplicativo en media |
+| Poisson | Log | Logaritmo de la tasa | Cambio multiplicativo en tasa esperada |
+| Gamma | Log | Logaritmo de la media | Cambio multiplicativo en media |
+
+:::
 
 ## El caso de las máquinas de soporte vectorial
 
@@ -1259,6 +1298,7 @@ La frontera se define en términos de similitudes locales respecto de los vector
 **Ejemplo 4.5 – SVM lineal y SVM radial para predicción de colapsos:** Volvamos al caso de colapsos en panel caving. Ajustaremos una SVM lineal y una SVM con kernel radial. Para la primera miraremos coeficientes. Para la segunda usaremos **importancia por permutación** (que definiremos formalmente más adelante). En ambos casos usamos escalamiento estándar dentro del `Pipeline`: En la SVM lineal, para comparar coeficientes; en la SVM radial, para que las distancias del kernel no queden "secuestradas" por variables con unidades más grandes:
 
 ```{python}
+#| label: no-lineales-4-svm-linear-model
 # Instanciamos la pipeline lineal.
 svm_linear_model = Pipeline(
     steps=[
@@ -1318,6 +1358,7 @@ pd.DataFrame(
 Para la SVM lineal, la importancia por coeficientes es directa en la escala de la función de decisión. Como el modelo recibió variables estandarizadas, cada coeficiente describe el desplazamiento de la función de decisión asociado a mover una variable en una desviación estándar:
 
 ```{python}
+#| label: no-lineales-4-svm-linear-coef
 # Recuperamos los coeficientes del modelo lineal y calculamos importancia.
 svm_linear_coef = pd.DataFrame(
     {
@@ -1359,11 +1400,10 @@ ax.barh(
 )
 
 ax.axvline(0, color="black", lw=1)
-ax.set_xlabel("Coeficiente en función de decisión", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Coeficiente en función de decisión", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Coeficientes de SVM lineal",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1375,6 +1415,7 @@ plt.close(fig)
 Para la SVM radial, no existe un vector de coeficientes directamente interpretable en el espacio original. Usaremos pues una técnica denominada **importancia por permutación**: Se mide cuánto cae el desempeño al *destruir* aleatoriamente la información de una variable. Si permutar una variable deteriora mucho el modelo, esa variable era importante para las predicciones. Para ello usaremos la función `permutation_importance()`, cuya dependencia es el módulo `sklearn.inspection`, que, en este caso, calcula la caída promedio de F1 al permutar cada variable 20 veces:
 
 ```{python}
+#| label: no-lineales-4-rbf-perm
 # Calculamos la importancia por permutación para la SVM radial.
 rbf_perm = permutation_importance(
     svm_rbf_model,
@@ -1418,14 +1459,12 @@ ax.barh(
 ax.axvline(0, color="black", lw=1)
 ax.set_xlabel(
     "Caída media de F1 al permutar la variable",
-    fontsize=10,
     labelpad=10,
 )
 
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia por permutación en SVM radial",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1530,7 +1569,7 @@ I_j^{\mathrm{MDI}}
 $$
 :::
 
-Luego se normaliza para que todas las importancias sumen $1$:
+Luego se normaliza para que todas las importancias sumen 1:
 
 ::: {.eq-scroll}
 $$
@@ -1547,7 +1586,7 @@ Esta medida es muy útil porque viene "gratis" después de entrenar el árbol. S
 Formalicemos esto en la siguiente proposición:
 
 ::: {.callout-warning}
-## Proposición 4.2 – Importancia por impureza no equivale a efecto causal
+## Proposición 4.2 – Alcance causal de la importancia por impureza
 
 La importancia por reducción de impureza mide cuánto contribuyó una variable a reducir la heterogeneidad de los nodos durante el entrenamiento del árbol. No mide el efecto causal de intervenir dicha variable ni garantiza estabilidad frente a variables redundantes.
 :::
@@ -1555,6 +1594,7 @@ La importancia por reducción de impureza mide cuánto contribuyó una variable 
 **Ejemplo 4.6 – Importancia de variables en un árbol de regresión para rendimiento SAG:** Reutilizaremos exactamente el mismo corte cronológico y el mismo tratamiento de calidad usado en el ejemplo lineal para molienda SAG. La diferencia es que, para un árbol, el escalamiento ya no es necesario: Las reglas de corte dependen del orden de los valores de cada variable, no de su escala absoluta. Sí mantenemos el filtro de calidad y la imputación, porque esos pasos afectan la confiabilidad de las variables que entran al modelo:
 
 ```{python}
+#| label: no-lineales-4-sag-tree-preprocessor
 # Preprocesamiento común para modelos basados en árboles.
 sag_tree_preprocessor = Pipeline(
     steps=[
@@ -1574,6 +1614,7 @@ sag_tree_features = sag_tree_preprocessor[
 ```
 
 ```{python}
+#| label: no-lineales-4-sag-tree-model
 # Entrenamos un árbol de regresión acotado en profundidad
 # para evitar sobreajuste.
 sag_tree_model = DecisionTreeRegressor(
@@ -1601,6 +1642,7 @@ pd.DataFrame(
 La importancia por criterio de impureza se obtiene directamente desde el atributo `feature_importances_`, el cual es válido para `DecisionTreeRegressor` y `DecisionTreeClassifier`. Este atributo devuelve un vector de importancia normalizado, que podemos combinar con los nombres de las variables para generar un ranking:
 
 ```{python}
+#| label: no-lineales-4-sag-tree-importance
 # Construimos un DataFrame con la importancia por reducción media
 # de impureza.
 sag_tree_importance = (
@@ -1629,11 +1671,10 @@ ax.barh(
     color="mediumslateblue",
     edgecolor="white",
 )
-ax.set_xlabel("Importancia por reducción media de impureza", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Importancia por reducción media de impureza", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia de variables en árbol de regresión",
-    fontsize=13,
     fontweight="bold",
 )
 plt.tight_layout()
@@ -1645,7 +1686,10 @@ Este gráfico no debe interpretarse igual que un gráfico de coeficientes. En un
 
 Por esta razón, conviene comparar la importancia por impureza con una importancia por permutación. La segunda responde otra pregunta: **¿Cuánto se deteriora el modelo si rompemos la información contenida en una variable?**
 
+Midamos ahora el aumento del error al permutar cada columna de la muestra de prueba:
+
 ```{python}
+#| label: no-lineales-4-sag-tree-perm
 # Generamos otro ranking, basado en importancia por permutación.
 # Usamos RMSE como métrica de desempeño, porque es la misma que
 # usamos para evaluar el modelo.
@@ -1673,6 +1717,8 @@ sag_tree_perm_importance = (
 )
 ```
 
+Comparemos las estimaciones en la misma escala:
+
 ```{python}
 #| label: fig-sag-tree-permutation-importance
 #| fig-cap: "Importancia por permutación en un árbol de regresión para rendimiento SAG."
@@ -1690,11 +1736,10 @@ ax.barh(
 )
 
 ax.axvline(0, color="black", lw=1)
-ax.set_xlabel("Aumento de RMSE al permutar la variable", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Aumento de RMSE al permutar la variable", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia por permutación en árbol de regresión",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1722,7 +1767,7 @@ I_j^{\mathrm{ens}}
 $$
 :::
 
-Pero esta fórmula es sólo el punto de partida. En un procedimiento de bagging, los árboles se entrenan de manera paralela sobre remuestreos del conjunto de entrenamiento. En un procedimiento de boosting, los árboles se entrenan secuencialmente para corregir errores o minimizar progresivamente una función de pérdida. En los algoritmos XGBoost, LightGBM y CatBoost, además, existen nociones adicionales como **ganancia**, **cobertura**, **frecuencia de splits**, cambio en pérdida y cambio en predicción.
+Pero esta fórmula es sólo el punto de partida. En un procedimiento de bagging, los árboles se entrenan de manera paralela sobre remuestreos del conjunto de entrenamiento. En un procedimiento de boosting, los árboles se entrenan secuencialmente para corregir errores o minimizar progresivamente una función de pérdida. En los algoritmos <strong><font color="darkmagenta">XGBoost</font></strong>, <strong><font color="darkmagenta">LightGBM</font></strong> y <strong><font color="darkmagenta">CatBoost</font></strong>, además, existen nociones adicionales como **ganancia**, **cobertura**, **frecuencia de splits**, cambio en pérdida y cambio en predicción.
 
 ### Modelos de bagging
 
@@ -1745,6 +1790,7 @@ En un procedimiento de bagging también aparece una lectura práctica basada en 
 **Ejemplo 4.7 – Bagging y random forest sobre rendimiento SAG:** Entrenaremos dos ensambles construidos mediante bagging: un `BaggingRegressor` con árboles base y un `RandomForestRegressor`. Ambos reutilizan el mismo preprocesamiento SAG definido previamente:
 
 ```{python}
+#| label: no-lineales-4-sag-bagging-model
 # Instanciamos nuestros modelos de bagging y random forest.
 sag_bagging_model = BaggingRegressor(
     estimator=DecisionTreeRegressor(
@@ -1794,6 +1840,7 @@ pd.DataFrame(
 `BaggingRegressor` no expone directamente una única importancia global, porque el estimador base podría ser cualquier regresor. Como en este caso usamos árboles, podemos promediar manualmente sus importancias. `RandomForestRegressor`, en cambio, ya expone esta cantidad:
 
 ```{python}
+#| label: no-lineales-4-bagging-tree-importances
 # Calculamos manualmente la importancia por impureza de
 # cada árbol en el modelo de bagging.
 bagging_tree_importances = np.vstack(
@@ -1858,11 +1905,10 @@ sns.barplot(
     ax=ax,
 )
 
-ax.set_xlabel("Importancia media por reducción de impureza", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Importancia media por reducción de impureza", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia en Bagging versus Random Forest",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -1874,7 +1920,7 @@ plt.close(fig)
 
 La comparación es útil porque ambos modelos pertenecen a la familia de ensambles constituidos por procedimientos de bagging, pero no son equivalentes. En un proceso de bagging clásico, cada árbol puede usar todas las variables en cada split. En cambio, en el modelo de random forest, cada split compite sólo con un subconjunto aleatorio de variables. Esa restricción suele reducir la dominancia de las variables más fuertes y entrega oportunidades a variables secundarias. Por eso, cuando los rankings difieren, no necesariamente estamos viendo contradicción: estamos viendo dos mecanismos de construcción de árboles distintos.
 
-Una vez un profesor mencionó algo con lo que, personalmente, estoy muy de acuerdo: El modelo de random forest es la *navaja suiza* de los algoritmos de aprendizaje supervisado. Es robusto, eficiente y relativamente fácil de interpretar.
+Una vez un profesor mencionó algo con lo que, personalmente, estoy muy de acuerdo: El modelo de random forest es la *navaja suiza* de los algoritmos de aprendizaje supervisado. Es robusto, eficiente y relativamente fácil de interpretar. ◼︎
 
 ### Modelos de boosting
 
@@ -1946,14 +1992,14 @@ donde $\alpha_m$ es el peso del estimador $m$.
 
 En el modelo de gradient boosting clásico, la importancia por impureza acumula las reducciones de error producidas por cada variable en todos los árboles secuenciales. A diferencia del procedimiento de bagging, los árboles no son simétricos ni independientes: Los primeros capturan estructura gruesa y los posteriores corrigen residuos. Por eso, una variable puede ser importante porque explica la señal principal o porque corrige patrones residuales específicos.
 
-#### XGBoost
+#### <strong><font color="darkmagenta">XGBoost</font></strong>
 
-XGBoost robustece el procedimiento de boosting con una expansión de segundo orden de la función objetivo. Para un nodo candidato, definimos
+<strong><font color="darkmagenta">XGBoost</font></strong> robustece el procedimiento de boosting con una expansión de segundo orden de la función objetivo. Para un nodo candidato, definimos
 
 ::: {.eq-scroll}
 $$
-G_t=\sum_{i\in \mathcal{D}_t}g_i,
-\qquad
+G_t=\sum_{i\in \mathcal{D}_t}g_i
+\quad; \quad
 H_t=\sum_{i\in \mathcal{D}_t}h_i
 \tag{4.43}
 $$
@@ -1979,11 +2025,11 @@ $$
 $$
 :::
 
-Aquí $\lambda$ regulariza los pesos de las hojas y $\gamma$ penaliza la creación de nuevas divisiones. En XGBoost, la importancia por **ganancia** acumula esta cantidad sobre todos los splits donde aparece una variable. La importancia por **ponderación** cuenta frecuencia de uso. La importancia por **cobertura** acumula, valga la redundancia, cobertura, que en este contexto se relaciona con $H_t$, es decir, con la *masa Hessiana* de las observaciones afectadas por el particionamiento.
+Aquí $\lambda$ regulariza los pesos de las hojas y $\gamma$ penaliza la creación de nuevas divisiones. En <strong><font color="darkmagenta">XGBoost</font></strong>, la importancia por **ganancia** acumula esta cantidad sobre todos los splits donde aparece una variable. La importancia por **ponderación** cuenta frecuencia de uso. La importancia por **cobertura** acumula, valga la redundancia, cobertura, que en este contexto se relaciona con $H_t$, es decir, con la *masa Hessiana* de las observaciones afectadas por el particionamiento.
 
-#### LightGBM
+#### <strong><font color="darkmagenta">LightGBM</font></strong>
 
-El algoritmo LightGBM también usa un procedimiento de boosting basado en árboles, pero con una implementación optimizada por medio de discretización de los subespacios de entrada usando histogramas y una estrategia de crecimiento **hoja a hoja**. En lugar de crecer todos los niveles del árbol de forma pareja, escogemos expandir la hoja que *"promete"* mayor reducción de pérdida. Esto puede mejorar eficiencia y precisión, pero también hace que el control de complejidad sea importante.
+El algoritmo <strong><font color="darkmagenta">LightGBM</font></strong> también usa un procedimiento de boosting basado en árboles, pero con una implementación optimizada por medio de discretización de los subespacios de entrada usando histogramas y una estrategia de crecimiento **hoja a hoja**. En lugar de crecer todos los niveles del árbol de forma pareja, escogemos expandir la hoja que *"promete"* mayor reducción de pérdida. Esto puede mejorar eficiencia y precisión, pero también hace que el control de complejidad sea importante.
 
 En este modelo, las estimaciones de importancia más comunes (provistas por la librería <strong><font color="darkmagenta">LightGBM</font></strong>) son:
 
@@ -1992,20 +2038,21 @@ En este modelo, las estimaciones de importancia más comunes (provistas por la l
 
 La diferencia entre ambas es crucial. Una variable puede aparecer muchas veces con poca ganancia, o pocas veces con ganancias muy grandes.
 
-#### CatBoost
+#### <strong><font color="darkmagenta">CatBoost</font></strong>
 
-El algoritmo CatBoost está especialmente diseñado para trabajar bien con variables categóricas. Su contribución más importante no es sólo "otro modelo de boosting", sino una forma cuidadosa de evitar la ocurrencia de *data leakage* al construir transformaciones de categorías mediante el uso de estadígrafos ordenados. En vez de calcular un promedio objetivo de una categoría usando todas las filas, el algoritmo CatBoost usa permutaciones y estimaciones acumuladas para que cada observación se codifique usando sólo información que estaría disponible antes de ella en un orden artificial.
+El algoritmo <strong><font color="darkmagenta">CatBoost</font></strong> está especialmente diseñado para trabajar bien con variables categóricas. Su contribución más importante no es sólo "otro modelo de boosting", sino una forma cuidadosa de evitar la ocurrencia de *data leakage* al construir transformaciones de categorías mediante el uso de estadígrafos ordenados. En vez de calcular un promedio objetivo de una categoría usando todas las filas, el algoritmo <strong><font color="darkmagenta">CatBoost</font></strong> usa permutaciones y estimaciones acumuladas para que cada observación se codifique usando sólo información que estaría disponible antes de ella en un orden artificial.
 
 En este modelo, dos medidas de importancia usuales son:
 
 - `PredictionValuesChange`: Mide cuánto cambian las predicciones al variar los splits asociados a una variable dentro de los árboles. Es una medida muy ligada al comportamiento del modelo.
 - `LossFunctionChange`: Estima cuánto empeora la función de pérdida si una variable se elimina o se perturba dentro del modelo.
 
-La gran diferencia respecto de los algoritmos XGBoost y LightGBM es que el algoritmo CatBoost puede asignar importancia no sólo a variables numéricas, sino también a variables categóricas y combinaciones categóricas procesadas internamente. Por esta razón, no ejemplificaremos la importancia de variables con CatBoost en el caso SAG: Ese conjunto de datos es esencialmente numérico y no explota la ventaja principal del algoritmo, por lo que dejaremos su uso como ejercicio al lector.
+La gran diferencia respecto de los algoritmos <strong><font color="darkmagenta">XGBoost</font></strong> y <strong><font color="darkmagenta">LightGBM</font></strong> es que el algoritmo <strong><font color="darkmagenta">CatBoost</font></strong> puede asignar importancia no sólo a variables numéricas, sino también a variables categóricas y combinaciones categóricas procesadas internamente. Por esta razón, no ejemplificaremos la importancia de variables con <strong><font color="darkmagenta">CatBoost</font></strong> en el caso SAG: Ese conjunto de datos es esencialmente numérico y no explota la ventaja principal del algoritmo, por lo que dejaremos su uso como ejercicio al lector.
 
-**Ejemplo 4.8 – Boosting sobre rendimiento SAG:** Entrenaremos modelos de AdaBoost, Gradient Boosting, XGBoost y LightGBM usando el mismo conjunto de datoos para la operación de un molino SAG, preservando el mismo pre-procesamiento basado en calidad. Para mantener un tiempo de ejecución razonable, usaremos configuraciones moderadas. La idea no es optimizar hiperparámetros, sino comparar cómo cada familia de modelos atribuye importancia a cada variable de entrada:
+**Ejemplo 4.8 – Boosting sobre rendimiento SAG:** Entrenaremos modelos de AdaBoost, Gradient Boosting, <strong><font color="darkmagenta">XGBoost</font></strong> y <strong><font color="darkmagenta">LightGBM</font></strong> usando el mismo conjunto de datoos para la operación de un molino SAG, preservando el mismo pre-procesamiento basado en calidad. Para mantener un tiempo de ejecución razonable, usaremos configuraciones moderadas. La idea no es optimizar hiperparámetros, sino comparar cómo cada familia de modelos atribuye importancia a cada variable de entrada:
 
 ```{python}
+#| label: no-lineales-4-sag-adaboost-model
 # Instanciamos el modelo AdaBoost.
 sag_adaboost_model = AdaBoostRegressor(
     estimator=DecisionTreeRegressor(
@@ -2078,9 +2125,10 @@ for model_name_i, model_i in boosting_models.items():
 pd.DataFrame(boosting_rows)
 ```
 
-Ahora recuperamos distintas medidas de importancia. Para AdaBoost, Gradient Boosting y LightGBM usaremos la importancia expuesta por cada implementación. Para XGBoost, usaremos explícitamente la importancia por ganancia (`gain`), que es más informativa que simplemente contar particiones:
+Ahora recuperamos distintas medidas de importancia. Para AdaBoost, Gradient Boosting y <strong><font color="darkmagenta">LightGBM</font></strong> usaremos la importancia expuesta por cada implementación. Para <strong><font color="darkmagenta">XGBoost</font></strong>, usaremos explícitamente la importancia por ganancia (`gain`), que es más informativa que simplemente contar particiones:
 
 ```{python}
+#| label: no-lineales-4-build-importance-frame
 # Función auxiliar para construir un DataFrame de
 # importancia de variables.
 def build_importance_frame(
@@ -2100,6 +2148,7 @@ def build_importance_frame(
 ```
 
 ```{python}
+#| label: no-lineales-4-boosting-importances
 # Construimos un DataFrame con la importancia de
 # variables para cada modelo de boosting.
 boosting_importances = []
@@ -2191,15 +2240,14 @@ sns.barplot(
     ax=ax,
 )
 
-ax.set_xlabel("Importancia normalizada", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Importancia normalizada", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia en modelos de boosting",
-    fontsize=13,
     fontweight="bold",
 )
 
-ax.legend(title="Modelo de boosting", fontsize=8, title_fontsize=9)
+ax.legend(title="Modelo de boosting")
 plt.tight_layout()
 plt.show()
 plt.close(fig)
@@ -2209,14 +2257,15 @@ Este gráfico debe leerse con más cuidado que los anteriores. Aunque todas las 
 
 - En AdaBoost, la importancia depende de árboles entrenados sobre instancias re-ponderadas. Una variable puede ganar importancia porque ayuda en casos que modelos anteriores estimaron mal.
 - En gradient boosting clásico, la importancia se acumula sobre árboles que ajustan pseudo-residuos. Una variable puede capturar señal principal o estructura residual.
-- En XGBoost, usamos ganancia regularizada. Por lo tanto, una variable aparece arriba si sus particiones reducen fuertemente el valor de la función de pérdida después de considerar penalizaciones.
-- En LightGBM, usamos ganancia acumulada bajo árboles construidos con histogramas y crecimiento hoja a hoja. Esto puede privilegiar variables capaces de producir grandes mejoras locales en hojas específicas.
+- En <strong><font color="darkmagenta">XGBoost</font></strong>, usamos ganancia regularizada. Por lo tanto, una variable aparece arriba si sus particiones reducen fuertemente el valor de la función de pérdida después de considerar penalizaciones.
+- En <strong><font color="darkmagenta">LightGBM</font></strong>, usamos ganancia acumulada bajo árboles construidos con histogramas y crecimiento hoja a hoja. Esto puede privilegiar variables capaces de producir grandes mejoras locales en hojas específicas.
 
 En un contexto operacional de molienda SAG, si variables como potencia, presión, carga, granulometría o indicadores geometalúrgicos aparecen de forma consistente en varios ensambles, eso es una señal predictiva interesante. No significa que todas tengan el mismo rol físico, ni que todas sean controlables. Significa que, para esta familia de modelos estructuralmente similares, esas variables contienen información útil para reconstruir el rendimiento futuro bajo el pre-procesamiento y el corte temporal definidos.
 
-Finalmente, revisemos una importancia por permutación para uno de los modelos más expresivos del grupo. Usaremos el algoritmo LightGBM porque suele ser competitivo en datos tabulares y porque su importancia por ganancia puede contrastarse con una medida agnóstica al modelo:
+Finalmente, revisemos una importancia por permutación para uno de los modelos más expresivos del grupo. Usaremos el algoritmo <strong><font color="darkmagenta">LightGBM</font></strong> porque suele ser competitivo en datos tabulares y porque su importancia por ganancia puede contrastarse con una medida agnóstica al modelo:
 
 ```{python}
+#| label: no-lineales-4-sag-lgbm-perm
 # Calculamos la importancia por permutación para LightGBM.
 sag_lgbm_perm = permutation_importance(
     sag_lgbm_model,
@@ -2259,11 +2308,10 @@ ax.barh(
 )
 
 ax.axvline(0, color="black", lw=1)
-ax.set_xlabel("Aumento de RMSE al permutar la variable", fontsize=10, labelpad=10)
-ax.set_ylabel("Variable", fontsize=10, labelpad=10)
+ax.set_xlabel("Aumento de RMSE al permutar la variable", labelpad=10)
+ax.set_ylabel("Variable", labelpad=10)
 ax.set_title(
     "Importancia por permutación en LightGBM",
-    fontsize=13,
     fontweight="bold",
 )
 
@@ -2274,13 +2322,13 @@ plt.close(fig)
 
 La comparación entre ganancia y permutación suele ser muy reveladora. La ganancia mira el historial interno de construcción del ensamble; la permutación mira el deterioro externo del modelo ya entrenado. Si una variable tiene alta ganancia pero baja importancia por permutación, podría estar compartiendo información con otras variables. Si ocurre lo contrario, podría estar participando en interacciones que no aparecen tan claramente en el conteo interno de splits.
 
-La conclusión práctica es directa: **En árboles y ensambles, la importancia depende del mecanismo de entrenamiento**. El procedimiento clásico de bagging estabiliza árboles; random forest introduce aleatoriedad por variables; el procedimiento de boosting corrige errores secuenciales; XGBoost y LightGBM optimizan ganancias regularizadas; CatBoost incorpora tratamiento especial de categorías. Por eso, antes de comparar importancias, siempre debemos preguntar qué definición exacta estamos mirando. ◼︎
+La conclusión práctica es directa: **En árboles y ensambles, la importancia depende del mecanismo de entrenamiento**. El procedimiento clásico de bagging estabiliza árboles; random forest introduce aleatoriedad por variables; el procedimiento de boosting corrige errores secuenciales; <strong><font color="darkmagenta">XGBoost</font></strong> y <strong><font color="darkmagenta">LightGBM</font></strong> optimizan ganancias regularizadas; <strong><font color="darkmagenta">CatBoost</font></strong> incorpora tratamiento especial de categorías. Por eso, antes de comparar importancias, siempre debemos preguntar qué definición exacta estamos mirando. ◼︎
 
 ## Modelo explicativo aditivo basado en valores de Shapley (o modelo SHAP)
 
 Los métodos previamente estudiados para cuantificar el impacto de cada una de las variables de entrada en las decisiones que toma un modelo dependen, salvo el caso de la permutación de variables, de la estructura inherente al modelo considerado. En el caso de los modelos lineales, revisamos que tales decisiones dependen de la escala de las variables consideradas y de la función de enlace que mapea las transformaciones de dichas variables para la consideración de casos que dependen de la distribución de probabilidad observada para la variable de salida. En el caso de los modelos de árbol de decisión y ensambles, vimos que estas decisiones dependen tanto del uso de cada variable para particionar el subconjunto de instancias de entrenamiento como de su uso en la definición de los nodos terminales que constituyen los modelos.
 
-A continuación, asumiremos que el algoritmo de aprendizaje utilizado para la construcción de nuestro modelo predictivo es irrelevante. De esta manera, consideraremos el problema de explicar las predicciones de dicho modelo conforme un enfoque, ojalá aditivo y **agnóstico respecto del modelo en cuestión**, sin importar si es lineal o no, o si su estructura es secuencial, distribuida o, incluso, completamente interconectada, como es el caso de las redes neuronales. 
+A continuación, asumiremos que el algoritmo de aprendizaje utilizado para la construcción de nuestro modelo predictivo es irrelevante. De esta manera, consideraremos el problema de explicar las predicciones de dicho modelo conforme un enfoque, ojalá aditivo y **agnóstico respecto del modelo en cuestión**, sin importar si es lineal o no, o si su estructura es secuencial, distribuida o, incluso, completamente interconectada, como es el caso de las redes neuronales.
 
 El punto de partida de este enfoque se basa en la formulación de la siguiente pregunta:
 
@@ -2433,24 +2481,24 @@ $$
 
 Estos axiomas son poderosos porque hacen explícita la idea de "reparto justo". La eficiencia dice que no inventamos ni perdemos beneficio. La simetría impide privilegiar jugadores indistinguibles. El jugador nulo impide asignar crédito a quien no aporta. La aditividad garantiza consistencia cuando sumamos juegos. Y la linealidad asegura que el reparto se comporta bien bajo combinaciones lineales de juegos.
 
-**Ejemplo 4.9: Reparto de beneficio en un juego de tres jugadores:** Consideremos un juego pequeño con tres jugadores $N=\{1,2,3\}$. Supongamos que el beneficio de cada coalición es el siguiente:
+**Ejemplo 4.9 – Reparto de beneficio en un juego de tres jugadores:** Consideremos un juego pequeño con tres jugadores $N=\{1,2,3\}$. Supongamos que el beneficio de cada coalición es el siguiente:
 
 : Beneficios asociados a cada posible coalición {#tbl-coalition-benefits}
 
 | Coalición $S$ | $v(S)$ |
 |---|---:|
-| $\varnothing$ | $0$ |
-| $\{1\}$ | $2$ |
-| $\{2\}$ | $1$ |
-| $\{3\}$ | $0$ |
-| $\{1,2\}$ | $5$ |
-| $\{1,3\}$ | $4$ |
-| $\{2,3\}$ | $3$ |
-| $\{1,2,3\}$ | $6$ |
+| $\varnothing$ | 0 |
+| $\{1\}$ | 2 |
+| $\{2\}$ | 1 |
+| $\{3\}$ | 0 |
+| $\{1,2\}$ | 5 |
+| $\{1,3\}$ | 4 |
+| $\{2,3\}$ | 3 |
+| $\{1,2,3\}$ | 6 |
 
-El jugador $1$ parece importante, porque por sí solo genera $2$ unidades. El jugador $2$ también aporta, pero menos. El jugador $3$ no produce nada de manera aislada, aunque sí mejora varias coaliciones cuando coopera con otros jugadores. Justamente por eso no basta con mirar $v(\{j\})$: la importancia de un jugador puede aparecer a través de interacciones con el resto de una coalición.
+El jugador 1 parece importante, porque por sí solo genera 2 unidades. El jugador 2 también aporta, pero menos. El jugador 3 no produce nada de manera aislada, aunque sí mejora varias coaliciones cuando coopera con otros jugadores. Justamente por eso no basta con mirar $v(\{j\})$: la importancia de un jugador puede aparecer a través de interacciones con el resto de una coalición.
 
-Calculemos, por ejemplo, el valor de Shapley del jugador $1$. Con $n=3$, las coaliciones que no contienen al jugador $1$ son $\varnothing$, $\{2\}$, $\{3\}$ y $\{2,3\}$. Los pesos de Shapley son $1/3$ para coaliciones de tamaño $0$, $1/6$ para coaliciones de tamaño $1$ y $1/3$ para coaliciones de tamaño $2$. Por lo tanto:
+Calculemos, por ejemplo, el valor de Shapley del jugador 1. Con $n=3$, las coaliciones que no contienen al jugador 1 son $\varnothing$, $\{2\}$, $\{3\}$ y $\{2,3\}$. Los pesos de Shapley son $1/3$ para coaliciones de tamaño 0, $1/6$ para coaliciones de tamaño 1 y $1/3$ para coaliciones de tamaño 2. Por lo tanto:
 
 ::: {.eq-scroll}
 $$
@@ -2534,7 +2582,7 @@ Esto motiva la siguiente definición formal.
 
 <strong><font color="blue">Definición 4.1 – Valor de SHAP:</font></strong> Sea $\hat{f}:\mathcal{X}\rightarrow\mathbb{R}$ un modelo predictivo ya entrenado y sea $\mathbf{x}_{i}\in \mathcal{X}$ una instancia que queremos explicar *localmente*. El **valor de SHAP** de la variable $j$ para la predicción $\hat{f}(\mathbf{x}_{i})$ se define como el valor de Shapley de la función de valor $v_{\mathbf{x}_i}$ asociada a la coalición de variables independientes, es decir,
 
-:::{.eq-scroll}
+::: {.eq-scroll}
 $$
 \phi_j(v_{\mathbf{x}_i})
 =
@@ -2746,7 +2794,7 @@ $$
 pero esta cantidad puede cancelarse si una variable aumenta la predicción en algunas regiones y la disminuye en otras. Por eso, para importancia global se prefiere usar $|\phi_j|$; para entender dirección e interacción, se inspeccionan diagramas de dispersión, dependence plots o análisis por segmentos.
 
 ::: {.callout-warning}
-## ¿Local y global?
+## Importancia local y global
 
 Quizás no esté del todo claro qué significa explicar *localmente* una predicción y, por supuesto, qué significa construir una medida de importancia *global*. La explicación local se refiere a la descomposición de una predicción puntual en contribuciones de variables. Esto quiere decir que los valores de SHAP son específicos de la instancia explicada, variando en toda la extensión del espacio de entrada. Por otro lado, la importancia global se refiere a un resumen estadístico de esas contribuciones sobre un conjunto de instancias. No debemos confundir ambos conceptos: Una variable puede ser muy influyente en ciertas instancias y casi irrelevante en otras, lo que se reflejará en su importancia global promedio.
 :::
@@ -2784,7 +2832,7 @@ De esta manera, el modelo SHAP no es magia ni una certificación causal de ning�
 
 ### Implementación en Python
 
-El modelo SHAP tiene su implementación en Python por medio de la libería <strong><font color="darkmagenta">SHAP</font></strong>. Esta libería ofrece una interfaz unificada para explicar modelos de machine learning de distintos tipos, incluyendo árboles, redes neuronales y modelos lineales. La libería también incluye métodos para calcular valores de SHAP exactos o aproximados, dependiendo del tipo de modelo y del tamaño del conjunto de datos. Su API de graficación es particularmente útil para visualizar la importancia de variables, las contribuciones locales y las interacciones entre variables, estando construida mayoritariamente sobre <strong><font color="darkmagenta">Matplotlib</font></strong>, con uso de <strong><font color="darkmagenta">Plotly</font></strong> para ciertos gráficos más interactivos.
+El modelo SHAP tiene su implementación en Python por medio de la librería <strong><font color="darkmagenta">SHAP</font></strong>. Esta librería ofrece una interfaz unificada para explicar modelos de machine learning de distintos tipos, incluyendo árboles, redes neuronales y modelos lineales. La librería también incluye métodos para calcular valores de SHAP exactos o aproximados, dependiendo del tipo de modelo y del tamaño del conjunto de datos. Su API de graficación es particularmente útil para visualizar la importancia de variables, las contribuciones locales y las interacciones entre variables, estando construida mayoritariamente sobre <strong><font color="darkmagenta">Matplotlib</font></strong>, con uso de <strong><font color="darkmagenta">Plotly</font></strong> para ciertos gráficos más interactivos.
 
 La instalación de esta librería se realiza desde el índice de paquetes de Python:
 
@@ -2794,17 +2842,19 @@ pip install shap
 
 En lo que resta de esta entrada nos abocaremos a explicar el uso de la librería <strong><font color="darkmagenta">SHAP</font></strong> para explicar las predicciones realizadas por algunos modelos de gran popularidad en el aprendizaje automático. Todos estos ejemplos están basados y/o inspirados en la [documentación oficial de <strong><font color="darkmagenta">SHAP</font></strong>](https://shap.readthedocs.io/en/latest/index.html).
 
-**Ejemplo 4.10 – Un recorrido rápido por <strong><font color="darkmagenta">SHAP</font></strong>:** En el siguiente ejercicio, realizaremos un análisis introductorio que nos permitirá desarrollar una idea general de cómo funciona la libería <strong><font color="darkmagenta">SHAP</font></strong> y de cómo podemos usarla para explicar modelos de machine learning.
+**Ejemplo 4.10 – Un recorrido rápido por <strong><font color="darkmagenta">SHAP</font></strong>:** En el siguiente ejercicio, realizaremos un análisis introductorio que nos permitirá desarrollar una idea general de cómo funciona la librería <strong><font color="darkmagenta">SHAP</font></strong> y de cómo podemos usarla para explicar modelos de machine learning.
 
-> Este ejemplo no es más que una traducción de [este ejercicio oficial](https://shap.readthedocs.io/en/latest/example_notebooks/overviews/An%20introduction%20to%20explainable%20AI%20with%20Shapley%20values.html) de la documentación de SHAP, con algunas modificaciones menores para adaptarlo a nuestro caso de estudio. Todos los créditos de la idea original y de la implementación son de los autores de la libería.
+> Este ejemplo no es más que una traducción de [este ejercicio oficial](https://shap.readthedocs.io/en/latest/example_notebooks/overviews/An%20introduction%20to%20explainable%20AI%20with%20Shapley%20values.html) de la documentación de SHAP, con algunas modificaciones menores para adaptarlo a nuestro caso de estudio. Todos los créditos de la idea original y de la implementación son de los autores de la librería.
 
-Lo primero que haremos será entender cómo usar la libería <strong><font color="darkmagenta">SHAP</font></strong> para explicar un modelo de regresión lineal. Para ello, haremos uso de un conjunto de datos famoso en el testeo de modelos de regresión, denominado <strong><font color="forestgreen">California Housing</font></strong>, y que representa información de precios de viviendas en California, junto con algunas características de las mismas. Este conjunto de datos está disponible en la libería <strong><font color="darkmagenta">Scikit-learn</font></strong> y puede ser cargado fácilmente mediante la función `fetch_california_housing()` como sigue:
+Lo primero que haremos será entender cómo usar la librería <strong><font color="darkmagenta">SHAP</font></strong> para explicar un modelo de regresión lineal. Para ello, haremos uso de un conjunto de datos famoso en el testeo de modelos de regresión, denominado <strong><font color="forestgreen">California Housing</font></strong>, y que representa información de precios de viviendas en California, junto con algunas características de las mismas. Este conjunto de datos está disponible en la librería <strong><font color="darkmagenta">Scikit-learn</font></strong> y puede ser cargado fácilmente mediante la función `fetch_california_housing()` como sigue:
 
 ```{python}
+#| label: no-lineales-4-importacion-sklearn-datasets
 from sklearn.datasets import fetch_california_housing
 ```
 
 ```{python}
+#| label: no-lineales-4-x-y
 # Cargamos el conjunto de datos `California Housing`.
 X, y = fetch_california_housing(return_X_y=True, as_frame=True)
 ```
@@ -2812,6 +2862,7 @@ X, y = fetch_california_housing(return_X_y=True, as_frame=True)
 La librería <strong><font color="darkmagenta">SHAP</font></strong>, por otro lado, suele importarse sin un alias específico, como sigue:
 
 ```{python}
+#| label: no-lineales-4-importacion-shap
 import shap
 ```
 
@@ -2820,14 +2871,15 @@ Esta librería también nos provee de varios conjuntos de datos por medio de un 
 A continuación revisamos la estructura de los datos cargados:
 
 ```{python}
+#| label: no-lineales-4-x-info
 # Chequeamos el dataset cargado.
 X.info()
 ```
 
 Las columnas que constituyen este dataset son las siguientes:
 
-- `MedInc`: Ingreso medio de los hogares en la zona.
-- `HouseAge`: Edad media de las casas en la zona.
+- `MedInc`: Ingreso mediano de los hogares en la zona, en decenas de miles de USD.
+- `HouseAge`: Mediana de la antigüedad de las viviendas en la zona.
 - `AveRooms`: Número medio de habitaciones por hogar.
 - `AveBedrms`: Número medio de dormitorios por hogar.
 - `Population`: Población de la zona.
@@ -2835,11 +2887,12 @@ Las columnas que constituyen este dataset son las siguientes:
 - `Latitude`: Latitud geográfica de la zona.
 - `Longitude`: Longitud geográfica de la zona.
 
-Podemos construir una visualización sencilla de este conjunto de datos mediante la graficación de las coordenadas de cada instancia, la cual corresponde a una propiedad en particular. En este caso usaremos <strong><font color="darkmagenta">Plotly</font></strong>, ya que nos permite disponer de un mapa geográfico de fondo sin complicar demasiado el código. Para evitar conflictos con el renderizado matemático del blog, insertaremos la figura sin cargar el motor de MathJax propio de <strong><font color="darkmagenta">Plotly</font></strong>; de esa manera, Quarto sigue encargándose de las ecuaciones en LaTeX del documento.
+Podemos construir una visualización sencilla de este conjunto de datos mediante la graficación de las coordenadas de cada instancia, que aquí representa un grupo de manzanas censales de California. La ubicación resume la zona y los datos económicos describen a sus hogares en conjunto. En este caso usaremos <strong><font color="darkmagenta">Plotly</font></strong>, ya que nos permite disponer de un mapa geográfico de fondo sin complicar demasiado el código. Para evitar conflictos con el renderizado matemático del blog, insertaremos la figura sin cargar el motor de MathJax propio de <strong><font color="darkmagenta">Plotly</font></strong>; de esa manera, Quarto sigue encargándose de las ecuaciones en LaTeX del documento.
 
-Construiremos un gráfico de dispersión de las coordenadas geográficas, coloreando cada punto según el valor de la variable objetivo `y`, que representa el precio medio de las viviendas en la zona, y ajustando el tamaño de cada punto según el ingreso medio de los hogares:
+Construiremos un gráfico de dispersión de las coordenadas geográficas, coloreando cada punto según el valor de la variable objetivo `y`, que representa el valor mediano de las viviendas en la zona, y ajustando el tamaño de cada punto según el ingreso mediano de los hogares:
 
 ```{python}
+#| label: no-lineales-4-importacion-plotly-graph-objects
 import plotly.graph_objects as go
 import plotly.io as pio
 
@@ -2847,12 +2900,14 @@ from IPython.display import HTML
 ```
 
 ```{python}
+#| label: no-lineales-4-plotly-font
 # Definimos un setting inicial para las figuras de Plotly.
 PLOTLY_FONT = "Calibri, Arial, sans-serif"
 pio.templates.default = "ggplot2"
 ```
 
 ```{python}
+#| label: no-lineales-4-show-plotly
 # Función auxiliar para mostrar figuras de Plotly sin cargar MathJax
 # desde Plotly.
 def show_plotly(fig):
@@ -2884,19 +2939,19 @@ fig = go.Figure()
 
 # Añadimos la traza de dispersión geográfica de las viviendas.
 # La embellecemos con un mapa de fondo y un color que representa
-# el precio medio de las viviendas.
+# el valor mediano de las viviendas.
 fig.add_trace(
     go.Scattergeo(
         lon=X["Longitude"],
         lat=X["Latitude"],
         mode="markers",
-        customdata=np.column_stack([X["MedInc"], y]),
+        customdata=np.column_stack([X["MedInc"] * 10000, y * 100000]),
         hovertemplate=(
             "<b>California Housing</b><br>"
             "Longitud: %{lon:.2f}<br>"
             "Latitud: %{lat:.2f}<br>"
-            "Ingreso medio: %{customdata[0]:.2f}<br>"
-            "Precio medio: %{customdata[1]:.2f} x 10^5 USD"
+            "Ingreso mediano (USD): %{customdata[0]:.0f}<br>"
+            "Valor mediano (USD): %{customdata[1]:.0f}"
             "<extra></extra>"
         ),
         marker=dict(
@@ -2907,7 +2962,7 @@ fig.add_trace(
             line=dict(width=0.25, color="white"),
             colorbar=dict(
                 title=dict(
-                    text="Precio medio<br>(x 10^5 USD)",
+                    text="Valor mediano<br>(cientos de miles de USD)",
                     side="right",
                 ),
                 thickness=18,
@@ -2944,10 +2999,10 @@ fig.update_geos(
 # Configuramos el diseño de la figura.
 fig.update_layout(
     title=dict(
-        text="<b>Distribución espacial de las viviendas</b>",
+        text="<b>Valor mediano de las viviendas por zona censal</b>",
         x=0.5,
         xanchor="center",
-        font=dict(size=18, family=PLOTLY_FONT),
+        font=dict(size=20, family=PLOTLY_FONT),
     ),
     height=650,
     margin=dict(l=10, r=95, t=70, b=10),
@@ -2957,11 +3012,12 @@ fig.update_layout(
 show_plotly(fig)
 ```
 
-Podemos observar que las viviendas más caras se concentran en la línea costera, mientras que las más baratas se encuentran en el interior del estado. Además, el tamaño de los puntos indica que las zonas con mayor ingreso medio de los hogares tienden a tener precios más altos, lo cual es consistente con la intuición económica: Más ingresos permiten comprar viviendas más exclusivas.
+En varias zonas de la costa coinciden los círculos grandes con los valores medianos de vivienda más altos. Ahora bien... ¿Podemos deducir de aquí cuánto vale la casa de una familia si conocemos sus ingresos? En el mapa ni siquiera sabemos si el hogar que ocupa la posición mediana en la distribución de ingresos habita la vivienda que ocupa esa misma posición en la distribución de valores. La asociación que estamos viendo se da entre zonas.
 
-Construiremos ahora un modelo de regresión lineal ordinaria para predecir el precio medio de las viviendas en función de las variables previamente descritas. No realizaremos una división de los datos en conjuntos de entrenamiento y prueba, ya que nuestro objetivo es únicamente ilustrar el uso de la libería <strong><font color="darkmagenta">SHAP</font></strong> para explicar las predicciones del modelo. En un escenario real, por supuesto, esto no es recomendable:
+Construiremos ahora un modelo de regresión lineal ordinaria para predecir el valor mediano de las viviendas en función de las variables previamente descritas. No realizaremos una división de los datos en conjuntos de entrenamiento y prueba, ya que nuestro objetivo es únicamente ilustrar el uso de la librería <strong><font color="darkmagenta">SHAP</font></strong> para explicar las predicciones del modelo. En un escenario real, por supuesto, esto no es recomendable:
 
 ```{python}
+#| label: no-lineales-4-model
 # Instanciamos el modelo y lo entrenamos.
 model = LinearRegression()
 model.fit(X, y)
@@ -2970,6 +3026,7 @@ model.fit(X, y)
 A continuación, usaremos la función `shap.sample()` para generar un **conjunto de datos de referencia** que nos servirá para calcular los valores de SHAP. Este subconjunto se utiliza para estimar la predicción base del modelo. Esto es, la predicción promedio cuando no se conoce ninguna variable:
 
 ```{python}
+#| label: no-lineales-4-x-ref
 # Generamos un conjunto de datos de referencia para SHAP.
 X_ref = shap.sample(X=X, nsamples=100, random_state=42)
 ```
@@ -2977,6 +3034,7 @@ X_ref = shap.sample(X=X, nsamples=100, random_state=42)
 Notemos que, al entrenar este modelo, no hemos realizado ninguna transformación de las variables. Por lo tanto, los parámetros estimados para la regresión estarán distorsionados por las diferentes escalas de las variables involucradas. Sin embargo, a modo de referencia, mostraremos los coeficientes del modelo de regresión lineal entrenado, a fin de disponer de una especie de intuición inicial sobre la importancia de las variables. Recordemos que, en un modelo lineal, los coeficientes representan la contribución de cada variable a la predicción, manteniendo constantes las demás variables:
 
 ```{python}
+#| label: no-lineales-4-print
 print("Coeficientes del modelo de regresión lineal:\n")
 for feature_i, coef_i in zip(X.columns, model.coef_):
     print(f"{feature_i}: {coef_i:.4f}")
@@ -2991,17 +3049,11 @@ Para entender la importancia de una variable en un modelo, es necesario igualmen
 - `model_expected_value`: Valor esperado de la predicción del modelo. Por defecto, se calcula automáticamente a partir del conjunto de datos de referencia y se señala por medio de una línea horizontal en el gráfico.
 - `feature_expected_value`: Valor esperado de la variable de interés. Por defecto, se calcula automáticamente a partir del conjunto de datos de referencia y se señala por medio de una línea vertical en el gráfico.
 
-La función `shap.partial_dependence_plot()` está construida sobre <strong><font color="darkmagenta">Matplotlib</font></strong>, por lo cual el gráfico resultante estará afecto al estilo de visualización seteado para ella:
-
-```{python}
-# Para darle más claridad a los gráficos de SHAP,
-# usaremos un estilo con fondo blanco.
-plt.style.use("seaborn-v0_8-whitegrid")
-```
+La función `shap.partial_dependence_plot()` utiliza <strong><font color="darkmagenta">Matplotlib</font></strong>. Para cada valor del ingreso mediano de los hogares, expresado en decenas de miles de dólares, reemplazamos la columna `MedInc` en todas las filas de `X_ref` y promediamos las predicciones:
 
 ```{python}
 #| label: fig-shap-partial-dependence-plot
-#| fig-cap: "Co-dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo."
+#| fig-cap: "Dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo."
 # Construimos nuestro gráfico de dependencia parcial`.
 FEATURE_TO_PLOT = "MedInc"
 plt.close("all")
@@ -3021,14 +3073,12 @@ shap.partial_dependence_plot(
 # Rotulamos ejes del gráfico (solapando los rótulos
 # que SHAP genera automáticamente).
 ax.set_xlabel(
-  "Ingreso medio de los hogares (miles de USD)",
-  fontsize=12,
+  "Ingreso mediano de los hogares (decenas de miles de USD)",
   labelpad=10,
 )
 
 ax.set_ylabel(
-  r"$\mathrm{E}[f(x)\ | \ \mathbf{x}_{j}=\text{MedInc}]$ (cientos de miles de USD)",
-  fontsize=12,
+  "Predicción media (cientos de miles de USD)",
   labelpad=10,
 )
 
@@ -3037,14 +3087,14 @@ plt.show()
 plt.close(fig)
 ```
 
-La línea horizontal gris en el gráfico anterior representa el valor esperado del modelo cuando se aplica al conjunto de datos <strong><font color="forestgreen">California Housing</font></strong>. La línea vertical gris representa el valor promedio de la variable `MedInc`. Notemos que la línea azul del gráfico de dependencia parcial (que es el valor promedio de la salida del modelo cuando fijamos la variable `MedInc` a un valor dado) siempre pasa por la intersección de las dos líneas grises de valor esperado. Podemos considerar este punto de intersección como el "centro" del gráfico de dependencia parcial con respecto a la distribución de los datos. El impacto de dicho *centro* se hará evidente cuando nos enfoquemos en los valores de Shapley a continuación.
+La horizontal gris representa el promedio de las predicciones en la muestra de referencia. La vertical indica el promedio de `MedInc` en esas mismas filas. En este modelo lineal la curva pasa por la intersección de ambas rectas. En efecto, sustituir una columna por su media conserva la suma de sus valores y, al multiplicarlos por un coeficiente fijo, también conserva la suma de sus aportes. Tendremos que revisar este argumento cuando usemos un árbol.
 
-Los valores de SHAP, como comentamos previamente, pueden ser difíciles de computar (de hecho, es posible demostrar que su cómputo es de tipo NP-hard). Sin embargo, los modelos lineales suelen ser lo suficientemente simples como para que podamos leer estos valores de forma directa a partir de un gráfico de codependencia parcial. Cuando explicamos una predicción $f(\mathbf{x}_{i})$, el valor de SHAP para una variable $x_{ij}$ no es más que la diferencia entre la respuesta esperada del modelo y el valor de la predicción del modelo cuando fijamos la variable $x_{ij}$ a su valor observado en la instancia $\mathbf{x}_{i}$, conforme la ecuación (4.58).
+Los valores de SHAP, como comentamos previamente, pueden ser difíciles de computar (de hecho, es posible demostrar que su cómputo es de tipo NP-hard). Sin embargo, los modelos lineales suelen ser lo suficientemente simples como para que podamos leer estos valores de forma directa a partir de un gráfico de dependencia parcial. En el caso lineal aditivo y con la misma distribución empírica de referencia para las sustituciones, la contribución de `MedInc` es la ordenada de la curva en el ingreso observado menos el promedio de las predicciones.
 
 Para calcular los valores de SHAP, usamos la clase `shap.Explainer`, la que acepta los siguientes argumentos:
 
 - `model`: Modelo predictivo entrenado. Dicho modelo se imputa conforme su método `predict` (sin el paréntesis).
-- `masker`: Función que define cómo se enmascaran las variables ausentes. Por defecto, se usa un subconjunto de datos de referencia para calcular la predicción base del modelo. Este enmascaramiento es del tipo `masked_args=masker(*model_args, mask=mask)`, donde `mask` es un vector binario que indica qué variables están presentes y cuáles ausentes.
+- `masker`: Función que define cómo se enmascaran las variables ausentes. Por defecto, se usa un subconjunto de datos de referencia para calcular la predicción base del modelo. Al llamar a `masker()` entregamos las entradas del modelo y el argumento `mask`, un vector binario que indica qué variables están presentes y cuáles quedan ocultas. La función devuelve las entradas enmascaradas.
 - `link`: Tipo de enlace que se aplica a la salida del modelo. Por defecto, se usa el enlace `shap.links.identity`, que no transforma la salida del modelo. Sin embargo, para modelos de clasificación binaria, es recomendable usar el enlace `shap.links.logit`, que transforma la salida del modelo a una escala logarítmica de probabilidades.
 - `algorithm`: Algoritmo que se usa para calcular los valores de SHAP. Por defecto, se usa el algoritmo `auto`, que selecciona automáticamente el algoritmo más adecuado según el tipo de modelo y el tamaño del conjunto de datos. Otros algoritmos disponibles son `exact`, `permutation`, `partition`, `tree` y `linear`, que se usan para modelos específicos y tienen diferentes niveles de precisión y eficiencia computacional.
 - `output_names`: Nombres de las salidas del modelo. Por defecto, se usan los nombres de las columnas del conjunto de datos de referencia. Esto es útil para modelos multiclase, donde cada clase tiene su propio conjunto de valores de SHAP.
@@ -3053,6 +3103,7 @@ Para calcular los valores de SHAP, usamos la clase `shap.Explainer`, la que acep
 Procedemos pues con el cómputo de los valores de SHAP para nuestro modelo de regresión lineal. Para ello, instanciamos un objeto `shap.Explainer` y luego lo evaluamos sobre la matriz de diseño `X`, tomando como referencia el subconjunto de datos `X_ref` que generamos previamente:
 
 ```{python}
+#| label: no-lineales-4-explainer
 # Instanciamos el objeto `shap.Explainer` para nuestro
 # modelo de regresión lineal.
 explainer = shap.Explainer(
@@ -3066,7 +3117,7 @@ explainer = shap.Explainer(
 shap_values = explainer(X)
 ```
 
-A continuación, construimos el gráfico de codependencia parcial, indicando la magnitud de un valor de SHAP asociado a una observación determinada por medio del argumento `shap_values`. En este caso, tomaremos la observación en la posición `30` del conjunto de datos:
+A continuación, construimos el gráfico de dependencia parcial, indicando la magnitud de un valor de SHAP asociado a una observación determinada por medio del argumento `shap_values`. En este caso, tomaremos la observación en la posición `30` del conjunto de datos:
 
 ```{python}
 #| label: fig-shap-dependence-plot
@@ -3091,14 +3142,12 @@ shap.partial_dependence_plot(
 # Rotulamos ejes del gráfico (solapando los rótulos
 # que SHAP genera automáticamente).
 ax.set_xlabel(
-  "Ingreso medio de los hogares (miles de USD)",
-  fontsize=12,
+  "Ingreso mediano de los hogares (decenas de miles de USD)",
   labelpad=10,
 )
 
 ax.set_ylabel(
-  r"$\mathrm{E}[f(x)\ | \ \mathbf{x}_{j}=\text{MedInc}]$ (cientos de miles de USD)",
-  fontsize=12,
+  "Predicción media (cientos de miles de USD)",
   labelpad=10,
 )
 
@@ -3108,7 +3157,7 @@ plt.show()
 plt.close(fig)
 ```
 
-La correspondencia estrecha entre el gráfico clásico de codependencia parcial y los valores de SHAP significa que si graficamos el valor de SHAP para una variable específica a lo largo de todo un conjunto de datos, trazaremos exactamente una versión centrada en la media del gráfico de codependencia parcial para esa variable. Para verificarlo, usaremos un gráfico de dispersión que muestre la relación entre los valores de SHAP y los valores de la variable `MedInc` para todas las instancias del conjunto de datos, por medio de la función `scatter()`, cuya dependencia es el módulo de graficación `shap.plots`:
+La correspondencia estrecha entre el gráfico clásico de dependencia parcial y los valores de SHAP significa que si graficamos el valor de SHAP para una variable específica a lo largo de todo un conjunto de datos, trazaremos exactamente una versión centrada en la media del gráfico de dependencia parcial para esa variable. Para verificarlo, usaremos un gráfico de dispersión que muestre la relación entre los valores de SHAP y los valores de la variable `MedInc` para todas las instancias del conjunto de datos, por medio de la función `scatter()`, cuya dependencia es el módulo de graficación `shap.plots`:
 
 ```{python}
 #| label: fig-shap-scatter-plot
@@ -3124,14 +3173,12 @@ shap.plots.scatter(
 )
 
 ax.set_xlabel(
-  "Ingreso medio de los hogares (miles de USD)",
-  fontsize=12,
+  "Ingreso mediano de los hogares (decenas de miles de USD)",
   labelpad=10,
 )
 
 ax.set_ylabel(
   "Valor de SHAP para la variable `MedInc`\n(impacto en cientos de miles de USD)",
-  fontsize=12,
   labelpad=10,
 )
 
@@ -3169,25 +3216,27 @@ plt.show()
 plt.close(fig)
 ```
 
-Este es uno de los gráficos más poderosos de la libería <strong><font color="darkmagenta">SHAP</font></strong>, ya que nos permite ver de manera clara cómo cada variable contribuye a la predicción final del modelo para una instancia específica. Notamos pues lo siguiente:
+Este es uno de los gráficos más poderosos de la librería <strong><font color="darkmagenta">SHAP</font></strong>, ya que nos permite ver de manera clara cómo cada variable contribuye a la predicción final del modelo para una instancia específica. Notamos pues lo siguiente:
 
 - Las variables de entrada se ordenan de mayor a menor magnitud de valor de SHAP, de manera que las variables más influyentes aparecen primero.
 - Los valores que toman las variables para la instancia explicada se muestran en el eje vertical del gráfico, junto con su nombre. Por ejemplo, las coordenadas de la instancia expliacada son las variables con los valores de SHAP de mayor magnitud, siendo sus valores `Longitude=-122.28` y `Latitude=37.84` (ambas en grados decimales).
-- Los valores de SHAP de las variables `AveRooms`, `Population` y `AceOccup` empujan muy poco la predicción del modelo. `HouseAge` empuja el valor del precio de este hogar en particular en `+0.18` cientos de miles de dólares. Luego, `MedInc` empuja la predicción en `-0.72` cientos de miles de dólares, y así hasta llegar a la parte superior del gráfico.
+- Los valores de SHAP de las variables `AveRooms`, `Population` y `AveOccup` empujan muy poco la predicción del modelo. `HouseAge` empuja el valor del precio de este hogar en particular en `+0.18` cientos de miles de dólares. Luego, `MedInc` empuja la predicción en `-0.72` cientos de miles de dólares, y así hasta llegar a la parte superior del gráfico.
 - Notemos que la predicción es $f(\mathbf{x}_{i})=1.759$ cientos de miles de dólares, contra un valor esperado $\mathrm{E}[f(\mathbf{X})]=1.98$ cientos de miles de dólares. La diferencia entre ambos es poca, pero el empuje del valor predicho por las variables top en el ranking es mucho más variable.
 - Por defecto, <strong><font color="darkmagenta">SHAP</font></strong> colorea las barras de los valores de SHAP según la dirección de la contribución de la variable a la predicción final del modelo. En este caso, las variables que empujan la predicción hacia arriba (valores positivos de SHAP) se muestran en color rojo, mientras que las variables que empujan la predicción hacia abajo (valores negativos de SHAP) se muestran en color azul. Esto nos permite ver rápidamente qué variables están aumentando o disminuyendo la predicción del modelo para esta instancia específica.
 
-Para el caso de modelos no lineales, la relación entre los valores de SHAP y los gráficos de codependencia parcial puede ser más compleja. Sin embargo, la libería <strong><font color="darkmagenta">SHAP</font></strong> es flexible al respecto. Por ejemplo, a continuación, ajustaremos un modelo de árbol de decisión para predecir el precio medio de las viviendas en función de las variables previamente descritas. Para ello, usaremos la clase `DecisionTreeRegressor` de <strong><font color="darkmagenta">Scikit-learn</font></strong>:
+Para el caso de modelos no lineales, la relación entre los valores de SHAP y los gráficos de dependencia parcial puede ser más compleja. Sin embargo, la librería <strong><font color="darkmagenta">SHAP</font></strong> es flexible al respecto. Por ejemplo, a continuación, ajustaremos un modelo de árbol de decisión para predecir el valor mediano de las viviendas en función de las variables previamente descritas. Para ello, usaremos la clase `DecisionTreeRegressor` de <strong><font color="darkmagenta">Scikit-learn</font></strong>:
 
 ```{python}
+#| label: no-lineales-4-model-tree
 # Instanciamos el modelo y lo entrenamos.
 model_tree = DecisionTreeRegressor(max_depth=3, random_state=42)
 model_tree.fit(X, y)
 ```
 
-A continuación, construiremos un objeto `shap.Explainer` para nuestro modelo de árbol de decisión, usando el mismo conjunto de datos de referencia `X_ref` que generamos previamente, y calcularemos los correspondientes valores de SHAP para todas las instancias de la matriz de diseño `X`. Notemos que, para este tipo de modelo, la libería <strong><font color="darkmagenta">SHAP</font></strong> usa un algoritmo específico para árboles de decisión, denominado *Tree SHAP*, que es más eficiente y preciso que el algoritmo general:
+A continuación, construiremos un objeto `shap.Explainer` para nuestro modelo de árbol de decisión, usando el mismo conjunto de datos de referencia `X_ref` que generamos previamente, y calcularemos los correspondientes valores de SHAP para todas las instancias de la matriz de diseño `X`. Notemos que, para este tipo de modelo, la librería <strong><font color="darkmagenta">SHAP</font></strong> usa un algoritmo específico para árboles de decisión, denominado *Tree SHAP*, que es más eficiente y preciso que el algoritmo general:
 
 ```{python}
+#| label: no-lineales-4-explainer-tree
 # Instanciamos el objeto `shap.Explainer` para nuestro
 # modelo de árbol de decisión.
 explainer_tree = shap.Explainer(
@@ -3201,11 +3250,11 @@ explainer_tree = shap.Explainer(
 shap_values_tree = explainer_tree(X)
 ```
 
-Al construir un gráfico de codependencia parcial para la variable `MedInc`, ahora la relación entre sus valores y el valor esperado de la predicción del modelo no será lineal:
+Al construir un gráfico de dependencia parcial para la variable `MedInc`, ahora la relación entre sus valores y el valor esperado de la predicción del modelo no será lineal:
 
 ```{python}
 #| label: fig-shap-partial-dependence-plot-tree
-#| fig-cap: "Co-dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo de árbol de decisión."
+#| fig-cap: "Dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo de árbol de decisión."
 # Construimos nuestro gráfico de dependencia parcial para
 # el modelo de árbol de decisión.
 plt.close("all")
@@ -3226,14 +3275,12 @@ shap.partial_dependence_plot(
 # Rotulamos ejes del gráfico (solapando los rótulos
 # que SHAP genera automáticamente).
 ax.set_xlabel(
-  "Ingreso medio de los hogares (miles de USD)",
-  fontsize=12,
+  "Ingreso mediano de los hogares (decenas de miles de USD)",
   labelpad=10,
 )
 
 ax.set_ylabel(
-  r"$\mathrm{E}[f(x)\ | \ \mathbf{x}_{j}=\text{MedInc}]$ (cientos de miles de USD)",
-  fontsize=12,
+  "Predicción media (cientos de miles de USD)",
   labelpad=10,
 )
 
@@ -3243,19 +3290,27 @@ plt.show()
 plt.close(fig)
 ```
 
-Hay un detalle importante en este gráfico que merece ser explicitado, porque es una fuente natural de confusión. El punto negro no tiene por qué caer sobre la curva azul. La curva azul representa una cantidad marginal:
+Fijémonos en el punto negro... ¿Tendría que caer sobre la curva azul? Denotemos por $m_{\mathrm{ref}}$ el número de filas de `X_ref` y por $\mathbf{x}_{r}^{(j\leftarrow z)}$ la fila $r$ después de sustituir el ingreso de la columna $j$ por $z$. La ordenada de la curva de dependencia parcial se calcula como
 
+::: {.eq-scroll}
 $$
-\mathrm{E}\left[f(\mathbf{X})\mid X_j=x_j\right],
+\widehat{f}_{j}(z)=\frac{1}{m_{\mathrm{ref}}}\sum_{r=1}^{m_{\mathrm{ref}}} f\!\left(\mathbf{x}_{r}^{(j\leftarrow z)}\right)
+\tag{4.75}
 $$
+:::
 
-es decir, la predicción promedio del modelo cuando fijamos la variable `MedInc` en un valor específico y promediamos sobre el conjunto de referencia. En cambio, el punto negro que dibuja <strong><font color="darkmagenta">SHAP</font></strong> corresponde a
+En cada evaluación conservamos la ubicación, la antigüedad y las demás características de **todas** las filas. Si nos restringiéramos a barrios con ingresos cercanos a $z$, cambiaría también la distribución de esas características. Cuando el ingreso y la ubicación están asociados, ambas operaciones pueden dar resultados bien distintos. Incluso podríamos consultar al árbol por combinaciones escasamente representadas en la muestra.
 
-$$
-\phi_0 + \phi_j(\mathbf{x}_i),
-$$
+En cambio, a la altura del ingreso de la observación $i$, el punto negro representa
 
-donde $\phi_0=\mathrm{E}[f(\mathbf{X})]$ es el valor base del modelo y $\phi_j(\mathbf{x}_i)$ es la contribución de Shapley de la variable `MedInc` para una instancia puntual $\mathbf{x}_i$. Por lo tanto, la curva azul resume un efecto promedio poblacional, mientras que el punto negro resume una contribución individual dentro de una explicación local. En un modelo lineal aditivo ambas lecturas pueden alinearse de manera muy natural, porque no hay interacciones ni cortes abruptos. En un árbol de decisión, en cambio, la predicción cambia por saltos y depende de rutas completas de decisión. Por eso la contribución local de `MedInc` puede quedar bajo o sobre la curva marginal: el resto de las variables de la instancia también condiciona la hoja terminal a la que llega la observación. Dicho de otra forma, la figura no está mal; está mostrando precisamente que, en modelos no lineales, las explicaciones locales y los efectos marginales globales no son la misma cosa.
+::: {.eq-scroll}
+$$
+\phi_{0}+\phi_{j}(\mathbf{x}_{i})
+\tag{4.76}
+$$
+:::
+
+Aquí $\phi_{0}$ es el valor base de la explicación y $\phi_{j}(\mathbf{x}_{i})$ es la contribución de `MedInc` a esa predicción. En un árbol, un mismo ingreso puede conducirnos a hojas distintas según la ubicación de la vivienda. Por eso, incluso al usar una referencia común, la contribución local sumada al valor base puede quedar por encima o por debajo de la curva. Para reconstruir la predicción individual todavía tendríamos que sumar las contribuciones de las demás características.
 
 Naturalmente, el gráfico de dispersión de los valores de SHAP para la variable `MedInc` también reflejará esta relación no lineal:
 
@@ -3273,14 +3328,12 @@ shap.plots.scatter(
 )
 
 ax.set_xlabel(
-  "Ingreso medio de los hogares (miles de USD)",
-  fontsize=12,
+  "Ingreso mediano de los hogares (decenas de miles de USD)",
   labelpad=10,
 )
 
 ax.set_ylabel(
   "Valor de SHAP para la variable `MedInc`\n(impacto en cientos de miles de USD)",
-  fontsize=12,
   labelpad=10,
 )
 
@@ -3328,7 +3381,6 @@ shap.plots.beeswarm(
 
 ax.set_xlabel(
     "Valor de SHAP (impacto en cientos de miles de USD)",
-    fontsize=12,
     labelpad=10,
 )
 
@@ -3338,19 +3390,21 @@ plt.show()
 plt.close(fig)
 ```
 
-Este gráfico resume la importancia global de las variables según el modelo SHAP y deja bastante claro que el modelo está dominado por la variable `MedInc`. Sus valores de SHAP cubren el rango más amplio: Ingresos bajos empujan la predicción hacia abajo, mientras que ingresos altos pueden aumentar fuertemente el valor estimado de la vivienda. Luego aparece `AveOccup`, cuya lectura es interesante: Valores altos de ocupación promedio tienden a producir contribuciones negativas, mientras que valores bajos o moderados pueden aportar positivamente, lo que sugiere que el modelo asocia hacinamiento relativo con menor valor habitacional. `AveRooms` tiene un efecto más acotado, pero todavía visible: Valores altos suelen aumentar la predicción, aunque con menor fuerza que `MedInc`. En contraste, `HouseAge`, `AveBedrms`, `Population`, `Latitude` y `Longitude` aparecen casi colapsadas alrededor de cero en esta muestra, por lo que el modelo les asigna un rol marginal en comparación con las tres primeras variables. Ojo con la lectura: Esto no dice que la ubicación o la edad “no importen” en términos reales; dice que, bajo este modelo y esta representación de datos, su contribución marginal aprendida quedó muy por debajo del efecto dominante del ingreso medio.
+Este gráfico resume la importancia global de las variables según el modelo SHAP y deja bastante claro que el modelo está dominado por la variable `MedInc`. Sus valores de SHAP cubren el rango más amplio: Ingresos bajos empujan la predicción hacia abajo, mientras que ingresos altos pueden aumentar fuertemente el valor estimado de la vivienda. Luego aparece `AveOccup`, cuya lectura es interesante: Valores altos de ocupación promedio tienden a producir contribuciones negativas, mientras que valores bajos o moderados pueden aportar positivamente, lo que sugiere que el modelo asocia hacinamiento relativo con menor valor habitacional. `AveRooms` tiene un efecto más acotado, pero todavía visible: Valores altos suelen aumentar la predicción, aunque con menor fuerza que `MedInc`. En contraste, `HouseAge`, `AveBedrms`, `Population`, `Latitude` y `Longitude` aparecen casi colapsadas alrededor de cero en esta muestra, por lo que el modelo les asigna un rol marginal en comparación con las tres primeras variables. Ojo con la lectura: Esto no dice que la ubicación o la edad “no importen” en términos reales; dice que, bajo este modelo y esta representación de datos, su contribución marginal aprendida quedó muy por debajo del efecto dominante del ingreso mediano.
 
-Vamos a finalizar este ejercicio mostrando los cambios en las explicaciones derivadas del modelo SHAP para un predictor no aditivo construido a partir del algoritmo XGBoost. Mantendremos la estructura del modelo en un nivel más bien simple, limitando al ensamble a constituirse únicamente de árboles de profundidad máxima igual a `2`:
+Vamos a finalizar este ejercicio mostrando los cambios en las explicaciones derivadas del modelo SHAP para un predictor no aditivo construido a partir del algoritmo <strong><font color="darkmagenta">XGBoost</font></strong>. Mantendremos la estructura del modelo en un nivel más bien simple, limitando al ensamble a constituirse únicamente de árboles de profundidad máxima igual a `2`:
 
 ```{python}
+#| label: no-lineales-4-model-xgb
 # Instanciamos el modelo y lo entrenamos.
 model_xgb = XGBRegressor(max_depth=2, random_state=42)
 model_xgb.fit(X, y)
 ```
 
-A continuación, construiremos un objeto `shap.Explainer` para nuestro modelo XGBoost, usando el mismo conjunto de datos de referencia `X_ref` que generamos previamente, y calcularemos los correspondientes valores de SHAP para todas las instancias de la matriz de diseño `X`:
+A continuación, construiremos un objeto `shap.Explainer` para nuestro modelo <strong><font color="darkmagenta">XGBoost</font></strong>, usando el mismo conjunto de datos de referencia `X_ref` que generamos previamente, y calcularemos los correspondientes valores de SHAP para todas las instancias de la matriz de diseño `X`:
 
 ```{python}
+#| label: no-lineales-4-explainer-xgb
 # Instanciamos el objeto `shap.Explainer` para nuestro
 # modelo XGBoost.
 explainer_xgb = shap.Explainer(
@@ -3364,11 +3418,11 @@ explainer_xgb = shap.Explainer(
 shap_values_xgb = explainer_xgb(X)
 ```
 
-Ahora construimos los mismos gráficos anteriores, a fin de chequear cómo cambian las explicaciones de los valores de SHAP para el modelo XGBoost. Comenzamos con el gráfico de codependencia parcial para la variable `MedInc`:
+Ahora construimos los mismos gráficos anteriores, a fin de chequear cómo cambian las explicaciones de los valores de SHAP para el modelo <strong><font color="darkmagenta">XGBoost</font></strong>. Comenzamos con el gráfico de dependencia parcial para la variable `MedInc`:
 
 ```{python}
 #| label: fig-shap-partial-dependence-plot-xgb
-#| fig-cap: "Co-dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo XGBoost."
+#| fig-cap: "Dependencia parcial de la variable `MedInc` con respecto al valor esperado de la predicción del modelo XGBoost."
 # Construimos nuestro gráfico de dependencia parcial para
 # el modelo XGBoost.
 plt.close("all")
@@ -3388,14 +3442,12 @@ shap.partial_dependence_plot(
 # Rotulamos ejes del gráfico (solapando los rótulos
 # que SHAP genera automáticamente).
 ax.set_xlabel(
-    "Ingreso medio de los hogares (miles de USD)",
-    fontsize=12,
+    "Ingreso mediano de los hogares (decenas de miles de USD)",
     labelpad=10,
 )
 
 ax.set_ylabel(
-    r"$\mathrm{E}[f(x)\ | \ \mathbf{x}_{j}=\text{MedInc}]$ (cientos de miles de USD)",
-    fontsize=12,
+    "Predicción media (cientos de miles de USD)",
     labelpad=10,
 )
 
@@ -3405,7 +3457,7 @@ plt.show()
 plt.close(fig)
 ```
 
-En este caso, la relación entre los valores de `MedInc` y el valor esperado de la predicción del modelo XGBoost es más compleja que en los modelos anteriores, debido a la naturaleza no lineal y no aditiva del modelo. La correlación sigue siendo positiva, con un cierto nivel de escalonamiento, pero con una mayor cantidad de valores de salida posibles para el predictor.
+En este caso, la relación entre los valores de `MedInc` y el valor esperado de la predicción del modelo <strong><font color="darkmagenta">XGBoost</font></strong> es más compleja que en los modelos anteriores, debido a la naturaleza no lineal y no aditiva del modelo. La correlación sigue siendo positiva, con un cierto nivel de escalonamiento, pero con una mayor cantidad de valores de salida posibles para el predictor.
 
 La dispersión entre los valores de `MedInc` y sus valores de SHAP asociados también refleja esta complejidad:
 
@@ -3422,14 +3474,12 @@ shap.plots.scatter(
 )
 
 ax.set_xlabel(
-    "Ingreso medio de los hogares (miles de USD)",
-    fontsize=12,
+    "Ingreso mediano de los hogares (decenas de miles de USD)",
     labelpad=10,
 )
 
 ax.set_ylabel(
     "Valor de SHAP para la variable `MedInc`\n(impacto en cientos de miles de USD)",
-    fontsize=12,
     labelpad=10,
 )
 
@@ -3439,7 +3489,7 @@ plt.show()
 plt.close(fig)
 ```
 
-Es posible colorear los puntos que constituyen el gráfico de dispersión anterior según el valor de otra variable, a fin de observar cómo la interacción entre variables afecta la predicción del modelo. Por ejemplo, podemos colorear los puntos según el valor de la variable `HouseAge`, lo que nos permitirá ver cómo la edad de las casas influye en la relación entre el ingreso medio y su valor de SHAP que, como recordaremos, representa el impacto de la variable `MedInc` en la predicción del modelo para cada instancia (en unidades de cientos de miles de dólares de costo de la vivienda):
+Es posible colorear los puntos que constituyen el gráfico de dispersión anterior según el valor de otra variable, a fin de observar cómo la interacción entre variables afecta la predicción del modelo. Por ejemplo, podemos colorear los puntos según el valor de la variable `HouseAge`, lo que nos permitirá ver cómo la antigüedad mediana de las casas influye en la relación entre el ingreso mediano y su valor de SHAP que, como recordaremos, representa el impacto de la variable `MedInc` en la predicción del modelo para cada instancia (en unidades de cientos de miles de dólares de costo de la vivienda):
 
 ```{python}
 #| label: fig-shap-scatter-plot-xgb-color
@@ -3456,14 +3506,12 @@ shap.plots.scatter(
 )
 
 ax.set_xlabel(
-    "Ingreso medio de los hogares (miles de USD)",
-    fontsize=12,
+    "Ingreso mediano de los hogares (decenas de miles de USD)",
     labelpad=10,
 )
 
 ax.set_ylabel(
     "Valor de SHAP para la variable `MedInc`\n(impacto en cientos de miles de USD)",
-    fontsize=12,
     labelpad=10,
 )
 
@@ -3473,9 +3521,9 @@ plt.show()
 plt.close(fig)
 ```
 
-Este gráfico muestra una relación muy interesante entre `MedInc` y sus correspondientes valores de SHAP: A medida que aumenta el ingreso medio del hogar, el modelo incrementa de forma casi monótona su predicción del valor de la vivienda. El patrón no es lineal: Para ingresos bajos, aproximadamente bajo 3000 USD, el efecto de `MedInc` es negativo; luego aparece una zona de transición entre 3000 y 8000 USD, donde la contribución crece con mucha fuerza; y finalmente, sobre 9000 USD, el efecto se satura en torno a valores de SHAP cercanos a `2.2`, sugiriendo que el modelo aprendió una especie de **techo marginal** para esta variable. La coloración por `HouseAge` no muestra una interacción dominante: viviendas más nuevas y más antiguas aparecen mezcladas en casi todo el rango, aunque en algunos tramos altos de ingreso se observan valores de edad mayores asociados a contribuciones levemente más dispersas. En términos interpretativos, `MedInc` actúa como una variable estructural del modelo, ya que no sólo es importante, sino que organiza buena parte de la predicción mediante umbrales y mesetas, algo consistente con la naturaleza escalonada de los árboles usados por el algoritmo XGBoost.
+Este gráfico muestra una relación muy interesante entre `MedInc` y sus correspondientes valores de SHAP: A medida que aumenta el ingreso mediano del hogar, el modelo incrementa de forma casi monótona su predicción del valor de la vivienda. El patrón no es lineal: Para ingresos bajos, por debajo de unos 30000 USD, el efecto de `MedInc` es negativo; luego aparece una zona de transición entre 30000 y 80000 USD, donde la contribución crece con mucha fuerza; y finalmente, sobre 90000 USD, el efecto se satura en torno a valores de SHAP cercanos a `2.2`, sugiriendo que el modelo aprendió una especie de meseta en la contribución estimada para esta variable. La coloración por `HouseAge` no muestra una interacción dominante: Viviendas más nuevas y más antiguas aparecen mezcladas en casi todo el rango, aunque en algunos tramos altos de ingreso se observan valores de edad mayores asociados a contribuciones levemente más dispersas. En términos interpretativos, `MedInc` actúa como una variable estructural del modelo, ya que no sólo es importante, sino que organiza buena parte de la predicción mediante umbrales y mesetas, algo consistente con la naturaleza escalonada de los árboles usados por el algoritmo <strong><font color="darkmagenta">XGBoost</font></strong>.
 
-Debido a la complejidad del modelo XGBoost, la nube de enjambre que ilustra la explicación a nivel global de este modelo será más heterogénea que la del modelo de árbol de decisión:
+Debido a la complejidad del modelo <strong><font color="darkmagenta">XGBoost</font></strong>, la nube de enjambre que ilustra la explicación a nivel global de este modelo será más heterogénea que la del modelo de árbol de decisión:
 
 ```{python}
 #| label: fig-shap-beeswarm-plot-xgb
@@ -3493,7 +3541,6 @@ shap.plots.beeswarm(
 
 ax.set_xlabel(
     "Valor de SHAP (impacto en cientos de miles de USD)",
-    fontsize=12,
     labelpad=10,
 )
 
@@ -3503,13 +3550,13 @@ plt.show()
 plt.close(fig)
 ```
 
-En el caso del modelo XGBoost, el gráfico de enjambre cambia bastante con respecto al modelo de árbol de decisión anterior: Ahora las variables espaciales (`Latitude` y `Longitude`) pasan a dominar la explicación global del modelo. Esto indica que el algoritmo XGBoost está usando con mucha fuerza la localización geográfica para capturar patrones regionales del precio de viviendas en California. La dirección también es clara: Valores altos de `Latitude` tienden a empujar la predicción hacia abajo, mientras que valores bajos la empujan hacia arriba; con `Longitude` ocurre un patrón similar, donde ciertos rangos geográficos se asocian con contribuciones negativas o positivas muy marcadas. En cambio, `MedInc`, que antes era abrumadoramente dominante, sigue siendo relevante, pero ahora aparece como la tercera variable en importancia: Ingresos altos aumentan la predicción y bajos la reducen, aunque su peso relativo queda por debajo del efecto espacial. Esta diferencia es bien instructiva: El modelo basado en árboles más simple parecía depender principalmente de una señal socioeconómica directa, mientras que el modelo XGBoost, al ser un ensamble más flexible y profundo, logra explotar interacciones y particiones geográficas más finas. `AveOccup`, `AveRooms`, `HouseAge`, `AveBedrms` y `Population` tienen efectos secundarios, aunque no despreciables; aportan ajustes locales, pero no organizan la predicción con la misma fuerza que ubicación e ingreso. En términos de interpretación, esto muestra una advertencia importante: La importancia de variables no es una propiedad universal del conjunto de datos, sino del modelo entrenado y de la forma en que éste decide usar la información disponible. ◼︎
+En el caso del modelo <strong><font color="darkmagenta">XGBoost</font></strong>, el gráfico de enjambre cambia bastante con respecto al modelo de árbol de decisión anterior: Ahora las variables espaciales (`Latitude` y `Longitude`) pasan a dominar la explicación global del modelo. Esto indica que el algoritmo <strong><font color="darkmagenta">XGBoost</font></strong> está usando con mucha fuerza la localización geográfica para capturar patrones regionales del precio de viviendas en California. La dirección también es clara: Valores altos de `Latitude` tienden a empujar la predicción hacia abajo, mientras que valores bajos la empujan hacia arriba; con `Longitude` ocurre un patrón similar, donde ciertos rangos geográficos se asocian con contribuciones negativas o positivas muy marcadas. En cambio, `MedInc`, que antes era abrumadoramente dominante, sigue siendo relevante, pero ahora aparece como la tercera variable en importancia: Ingresos altos aumentan la predicción y bajos la reducen, aunque su peso relativo queda por debajo del efecto espacial. Esta diferencia es bien instructiva: El modelo basado en árboles más simple parecía depender principalmente de una señal socioeconómica directa, mientras que el modelo <strong><font color="darkmagenta">XGBoost</font></strong>, al ser un ensamble más flexible y profundo, logra explotar interacciones y particiones geográficas más finas. `AveOccup`, `AveRooms`, `HouseAge`, `AveBedrms` y `Population` tienen efectos secundarios, aunque no despreciables; aportan ajustes locales, pero no organizan la predicción con la misma fuerza que ubicación e ingreso. En términos de interpretación, esto muestra una advertencia importante: La importancia de variables no es una propiedad universal del conjunto de datos, sino del modelo entrenado y de la forma en que éste decide usar la información disponible. ◼︎
 
-**Ejemplo 4.11 – Modelo de SHAP aplicado a un problema de clasificación litogeoquímica:** Volvamos al dataset `lithologies_dataset.csv`, usado en el ejemplo (4.3) para ilustrar la importancia de variables provista por los coeficientes de un modelo de regresión logística multinomial. Recordemos que, para este problema, el objetivo es predecir el tipo de roca volcánica representada por una serie de muestras geoquímicas asociadas a trazas de elementos de transición, tierras raras y otros compuestos. El modelo entrenado fue asignado a la variable `lith_model`, siendo `X_lith_test` el conjunto de datos de prueba para realizar predicciones. Los nombres de las variables utilizadas en el modelo fueron asignadas a la lista de Python `lith_features`.
+**Ejemplo 4.11 – Modelo de SHAP aplicado a un problema de clasificación litogeoquímica:** Volvamos al dataset <strong><font color="forestgreen">`lithologies_dataset.csv`</font></strong>, usado en el ejemplo (4.3) para ilustrar la importancia de variables provista por los coeficientes de un modelo de regresión logística multinomial. Recordemos que, para este problema, el objetivo es predecir el tipo de roca volcánica representada por una serie de muestras geoquímicas asociadas a trazas de elementos de transición, tierras raras y otros compuestos. El modelo entrenado fue asignado a la variable `lith_model`, siendo `X_lith_test` el conjunto de datos de prueba para realizar predicciones. Los nombres de las variables utilizadas en el modelo fueron asignadas a la lista de Python `lith_features`.
 
 En esta oportunidad, iremos por una aproximación completamente agnóstica respecto del predictor por medio del uso de un modelo explicativo de tipo kernel, usando la clase `KernelExplainer` de <strong><font color="darkmagenta">SHAP</font></strong>. Esta clase implementa un modelo de regresión lineal local para aproximar la función de predicción del modelo, usando un conjunto de datos de referencia para calcular la predicción base del modelo. La clase `KernelExplainer` acepta los siguientes argumentos:
 
-- `model`: Modelo predictivo entrenado. Dicho modelo se imputa conforme su método `predict` o `predict_proba`, según sea el caso (sin el paréntesis).
+- `model`: Modelo predictivo entrenado. Dicho modelo se imputa conforme su método `predict` o `predict_proba()`, según sea el caso (sin el paréntesis).
 - `data`: Conjunto de datos de referencia para calcular la predicción base del modelo. Este conjunto de datos debe ser representativo del dominio de entrada del modelo y puede ser un subconjunto del conjunto de datos de entrenamiento o un conjunto de datos sintético generado a partir de la distribución de los datos.
 - `feature_names`: Nombres de las variables de entrada del modelo. Por defecto, se usan los nombres de las columnas del conjunto de datos de referencia.
 - `link`: Tipo de enlace que se aplica a la salida del modelo. Por defecto, se usa el enlace `shap.links.identity`, que no transforma la salida del modelo. Sin embargo, para modelos de clasificación binaria, es recomendable usar el enlace `shap.links.logit`, que transforma la salida del modelo a una escala logarítmica de probabilidades.
@@ -3517,13 +3564,14 @@ En esta oportunidad, iremos por una aproximación completamente agnóstica respe
 Debido a que el modelo `lith_model` es en realidad una pipeline que incluye un proceso de escalamiento previo, será necesario construir una especie de envoltorio o *wrapper* que permita al objeto `KernelExplainer` recibir un arreglo de <strong><font color="darkmagenta">Numpy</font></strong> y devolver un arreglo de probabilidades de clase. Para ello, definimos la función `predict_lith_proba()` como sigue:
 
 ```{python}
+#| label: no-lineales-4-predict-lith-proba
 def predict_lith_proba(data):
     """
     Predice probabilidades de clase usando el pipeline litogeoquímico.
 
     SHAP puede entregar arreglos de Numpy al modelo. Como nuestro pipeline
     fue entrenado con nombres de columnas, reconstruimos el DataFrame antes
-    de llamar a `predict_proba`.
+    de llamar a `predict_proba()`.
     """
     if isinstance(data, pd.DataFrame):
         data_df = data[lith_features]
@@ -3536,6 +3584,7 @@ def predict_lith_proba(data):
 Definido nuestro *wrapper*, vamos pues con la construcción de nuestro modelo explicativo:
 
 ```{python}
+#| label: no-lineales-4-x-lith-background
 # Construimos una muestra de referencia y una muestra a explicar.
 X_lith_background = shap.sample(
     X_lith_train,
@@ -3583,13 +3632,11 @@ shap.summary_plot(
 
 plt.xlabel(
     "Valor medio de SHAP (impacto en la predicción de la clase)",
-    fontsize=12,
     labelpad=10,
 )
 
 plt.ylabel(
     "Compuesto y/o elemento presente\nen las muestras de roca",
-    fontsize=12,
     labelpad=10,
 )
 
@@ -3598,15 +3645,17 @@ plt.show()
 plt.close(fig)
 ```
 
-Este gráfico resume la importancia global de las variables geoquímicas para el modelo multinomial, separando además cuánto aporta cada variable a la explicación de cada clase litológica. Lo primero que destaca es que las trazas de zirconio (`ZR`), lantano (`LA`) y óxido de titanio (`TIO2`) son las variables con mayor impacto medio agregado: El modelo parece apoyarse fuertemente en elementos incompatibles y óxidos mayores para separar familias de rocas extrusivas, lo que es geológicamente razonable porque estos componentes suelen capturar diferencias de evolución magmática, diferenciación y afinidad composicional. Las trazas de zirconio presentan una contribución especialmente fuerte para identificar basaltos, y también relevante para las dacitas, mientras que las trazas de lantano reparten más su importancia entre andesitas, dacitas y riolitas, sugiriendo que ayuda a separar litologías menos ferromagnesianas. La fracción en peso de óxido de titanio aparece como una variable muy útil para distinguir las muestras de basalto, consistente con su rol como óxido mayor asociado a composiciones más máficas. En cambio, la fracción en peso de óxido de aluminio (`AL2O3`) muestra una contribución marcada para muestras de andesita, dacita y riolita, pero menor para muestras de basalto, lo que sugiere que el modelo utiliza esta variable más para ordenar diferencias dentro del tramo intermedio a félsico. Variables como las trazas de niobio (`NB`), itrio (`Y`) y samario (`SM`) siguen aportando, pero con menor peso relativo; parecen actuar más como ajustes finos que como separadores principales de rocas extrusivas. En conjunto, el gráfico muestra que el modelo no aprendió una frontera basada en un único elemento, sino una **firma multicomposicional** donde cada clase litológica recibe evidencia desde combinaciones distintas de elementos y óxidos.
+Para leer las barras sumemos las magnitudes medias de las contribuciones en las cuatro clases. El zirconio (`ZR`) encabeza la lista, seguido del dióxido de titanio (`TIO2`) y del óxido de aluminio (`AL2O3`). En el caso del zirconio, la contribución absoluta media a la probabilidad de basalto alcanza aproximadamente 0.19, frente a 0.05 para la riolita... ¿Significa esto que una concentración alta de zirconio favorece la clasificación de una muestra como basalto? Al tomar valores absolutos acabamos de perder, precisamente, el signo que necesitamos para contestar esa pregunta.
 
-Todo lo anterior suena muy bonito, pero inistimos: **No se trata de un análisis causal**.
+El contraste resulta interesante desde el punto de vista de la diferenciación magmática. Un elemento incompatible puede enriquecerse en el líquido residual a medida que cristalizan otras fases. Sin embargo, en esta muestra también intervienen la composición inicial y la mineralogía de las rocas. El modelo dispone de una **firma multicomposicional** y de las etiquetas que acompañan a los análisis. Carece de la historia de cristalización de cada muestra. Además, parte de esa firma proviene de la imputación. Para revisar un caso particular podemos consultar `clean_test` por su identificador y distinguir las mediciones originales de las concentraciones estimadas.
+
+Todo lo anterior suena muy bonito, pero insistimos: **No se trata de un análisis causal**.
 
 Es posible fragmentar el gráfico anterior por clase litológica, a fin de observar cómo se distribuyen los valores de SHAP para cada variable y cada clase en un esquema de tipo enjambre. Para ello, usaremos la función `shap.summary_plot()` con el argumento `plot_type="dot"`:
 
 ```{python}
 #| label: fig-lithology-shap-beeswarms
-#| fig-cap: "Distribución de las contribuciones SHAP de cada variable geoquímica, desagregada por litología predicha; la posición horizontal muestra el efecto sobre la salida de cada clase y el color identifica la magnitud observada del atributo."
+#| fig-cap: "Distribución de las contribuciones SHAP de cada variable geoquímica, desagregada por litología predicha; la posición horizontal muestra el efecto sobre la salida de cada clase y el color identifica la magnitud observada de la característica."
 #| fig-subcap:
 #|   - "Contribuciones locales a la predicción de andesita."
 #|   - "Contribuciones locales a la predicción de basalto."
@@ -3644,19 +3693,16 @@ for data_i, class_i in zip(
 
     plt.title(
         f"Modelo global de SHAP (referenciado en $m=100$ instancias de prueba)\nClase = '{class_i}'",
-        fontsize=14,
         pad=10,
     )
 
     plt.xlabel(
         "Valor de SHAP (impacto en la predicción de la clase)",
-        fontsize=12,
         labelpad=10,
     )
 
     plt.ylabel(
         "Compuesto y/o elemento presente\nen las muestras de roca",
-        fontsize=12,
         labelpad=10,
     )
 
@@ -3671,9 +3717,9 @@ A partir de los gráficos anteriores, observamos:
 
 - Para `y=BASALT`, la señal más clara aparece en las trazas de zirconio (`ZR`) y fracción en peso de óxido de titanio (`TIO2`). Trazas bajas de zirconio empujan positivamente la predicción hacia muestras de basalto, mientras que valores altos la reducen; en cambio, valores altos de óxido de titanio tienden a favorecer la clase basáltica. Esta lectura es coherente con una separación composicional donde el modelo asocia basaltos con firmas más máficas y menos enriquecidas en ciertos elementos incompatibles.
 
-- Para `y=DACITE`, la fracción en peso de óxido de titanio (`TIO2`) aparece como la variable dominante, pero con dirección negativa para valores altos: Altos contenidos de estos óxidos alejan la muestra de las muestras de dacita. Las trazas de  zirconio (`ZR`), samario (`SM`) y niobio (`NB`) aportan señales positivas cuando toman valores altos, sugiriendo que el modelo identifica dacitas a partir de una combinación de menor carácter máfico y mayor enriquecimiento relativo en trazas de estos elementos.
+- Para `y=DACITE`, el zirconio aporta la mayor contribución absoluta media, cercana a 0.15. Las concentraciones altas de zirconio suelen favorecer la clasificación como dacita. En cambio, las fracciones altas de dióxido de titanio y de óxido de aluminio tienden a reducir la probabilidad asignada a esta clase. Comparemos el signo del aporte del aluminio con el que observamos para las andesitas.
 
-- Para `y=RHYOLITE`, las fracciones en peso de óxido de aluminio (`AL2O3`) y óxido de titanio (`TIO2`) muestran patrones muy marcados: Valores bajos de estas variables tienden a favorecer la predicción de riolitas, mientras que valores altos la castigan. En cambio, valores altos de trazas de lantano (`LA`), zirconio (`ZR`) e itrio (`Y`) aportan positivamente, lo que calza con una interpretación de litologías más félsicas y enriquecidas en ciertos elementos incompatibles.
+- Para `y=RHYOLITE`, las fracciones en peso de óxido de aluminio (`AL2O3`) y óxido de titanio (`TIO2`) muestran patrones muy marcados: Valores bajos de estas variables tienden a favorecer la predicción de riolitas, mientras que valores altos la castigan. En cambio, valores altos de trazas de zirconio (`ZR`), itrio (`Y`) y lantano (`LA`) aportan positivamente, lo que calza con una interpretación de litologías más félsicas y enriquecidas en ciertos elementos incompatibles.
 
 - La secuencia completa muestra que el modelo no usa las mismas variables del mismo modo para todas las clases. Un compuesto puede ser evidencia positiva para una litología y negativa para otra. Esa es una ventaja de mirar los enjambres de puntos por clase, y que permiten pasar desde una importancia global agregada a una lectura direccional y específica para cada litología.
 
@@ -3683,13 +3729,14 @@ Nuevamente, **esto debe leerse como explicación del modelo, no como mecanismo c
 
 **Ejemplo 4.12 – Modelo de SHAP para explicar colapsos en pilares de panel caving:** Para cerrar esta sección, volveremos al problema de clasificación binaria de pilares dañados por colapsos. El objetivo será explicar las predicciones realizadas por el modelo de regresión logística binaria usado en el ejemplo (4.2), pero ahora con herramientas provistas por <strong><font color="darkmagenta">SHAP</font></strong>. Como hemos hecho en otras variantes de este mismo ejercicio, excluiremos las coordenadas espaciales (`coord_x`, `coord_y`, `coord_z`), porque nos interesa concentrar la lectura en variables geomecánicas, geométricas y operacionales. Las coordenadas pueden ayudar a capturar zonación espacial, pero no representan una variable de control físico-operacional sobre la cual podamos actuar directamente.
 
-El predictor sigue siendo una regresión logística binaria entrenada sobre variables estandarizadas. Por lo tanto, los valores de SHAP que construiremos viven naturalmente en escala logit. Es decir, en la escala del logaritmo de las razones de probabilidad de colapso. Esta distinción es importante: Cuando miremos curvas de probabilidad usaremos explícitamente `predict_proba`; cuando miremos valores SHAP, estaremos leyendo contribuciones aditivas sobre la escala lineal interna del clasificador, porque, recordemos, el modelo de regresión logística es un modelo lineal generalizado.
+El predictor sigue siendo una regresión logística binaria entrenada sobre variables estandarizadas. Por lo tanto, los valores de SHAP que construiremos viven naturalmente en escala logit. Es decir, en la escala del logaritmo de las razones de probabilidad de colapso. Esta distinción es importante: Cuando miremos curvas de probabilidad usaremos explícitamente `predict_proba()`; cuando miremos valores SHAP, estaremos leyendo contribuciones aditivas sobre la escala lineal interna del clasificador, porque, recordemos, el modelo de regresión logística es un modelo lineal generalizado.
 
 Recordemos que el modelo fue entrenado como un pipeline que incluye un proceso de estandarización previo, almacenado en la variable `pillar_logit_model`. Los rótulos de las variables de entrada fueron almacenadas en la lista `pillar_features`. El conjunto de prueba que usaremos para explicar las predicciones del modelo fue almacenado originalmente en la variable `X_pillars_test`.
 
 Partimos pues construyendo nuestra función predictora para garantizar la compatibilidad entre el modelo y la API de <strong><font color="darkmagenta">SHAP</font></strong>, que puede entregar arreglos de <strong><font color='darkmagenta'>Numpy</font></strong> en lugar de DataFrames:
 
 ```{python}
+#| label: no-lineales-4-predict-pillar-collapse-proba
 # Construimos una función que nos permita predecir probabilidades
 # de colapso a partir de un arreglo de Numpy, reconstruyendo un
 # DataFrame para conservar el orden correcto de las variables:
@@ -3717,6 +3764,7 @@ Construiremos ahora el modelo explicativo. Como el modelo fue ajustado sobre var
 Debido a que nuestro modelo fue entrenado originalmente sobre variables estandarizadas, `LinearExplainer` recibe los datos transformados por el objeto `StandardScaler`. Sin embargo, para graficar y rotular los resultados usaremos los valores originales de las variables, de modo que los ejes conserven unidades interpretables:
 
 ```{python}
+#| label: no-lineales-4-x-pillars-unscaled-train
 # Recuperamos la representación escalada usada internamente por el modelo.
 X_pillars_unscaled_train = pillar_logit_model["scaler"].transform(
     X_pillars_train
@@ -3769,19 +3817,16 @@ shap.partial_dependence_plot(
 
 ax.set_xlabel(
     "Carga vertical pre-minería (MPa)",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_ylabel(
     "Probabilidad media estimada de colapso",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_title(
     "Dependencia parcial entre carga vertical pre-minería\ny probabilidad estimada de colapso",
-    fontsize=13,
     fontweight="bold",
     pad=10,
 )
@@ -3811,19 +3856,16 @@ shap.plots.scatter(
 
 ax.set_xlabel(
     "Tiempo de exposición a estados de altos esfuerzos",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_ylabel(
     "Valor de SHAP para `tz_exposure`\n(contribución en escala logit)",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_title(
     "Exposición a altos esfuerzos y contribución SHAP",
-    fontsize=13,
     fontweight="bold",
     pad=10,
 )
@@ -3855,19 +3897,16 @@ shap.plots.scatter(
 
 ax.set_xlabel(
     "Frecuencia de fracturas o vetillas blandas",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_ylabel(
     "Valor de SHAP para `soft_veins_freq`\n(contribución en escala logit)",
-    fontsize=12,
     labelpad=10,
 )
 
 ax.set_title(
     "Fracturación, contribución SHAP e interacción con exposición",
-    fontsize=13,
     fontweight="bold",
     pad=10,
 )
@@ -3897,7 +3936,6 @@ shap.plots.heatmap(
 
 plt.title(
     "Mapa de calor de contribuciones SHAP para pilares",
-    fontsize=13,
     fontweight="bold",
     pad=10,
 )
@@ -3934,13 +3972,11 @@ shap.plots.bar(
 
 plt.xlabel(
     "Valor medio absoluto de SHAP\n(importancia global en escala logit)",
-    fontsize=12,
     labelpad=10,
 )
 
 plt.title(
     "Importancia global de variables con clustering de redundancia",
-    fontsize=13,
     fontweight="bold",
     pad=10,
 )
@@ -3964,7 +4000,7 @@ $$
 =
 \phi_0+
 \sum_{j=1}^{n}\phi_j(\mathbf{x}_i)
-\tag{4.53}
+\tag{4.77}
 $$
 :::
 
@@ -3975,22 +4011,35 @@ $$
 \widehat{p}_i
 =
 \frac{1}{1+\exp(-\eta_i)}
-\tag{4.54}
+\tag{4.78}
 $$
 :::
 
 La implementación nativa de <strong><font color="darkmagenta">SHAP</font></strong> ofrece `shap.plots.force()`. En este blog construiremos una versión equivalente usando <strong><font color="darkmagenta">Plotly</font></strong>, porque nos permite mantener un gráfico interactivo, inspeccionar valores con el cursor y, al mismo tiempo, controlar el renderizado para no interferir con las ecuaciones LaTeX de Quarto. Para que la figura sea legible, mostraremos las variables con mayor contribución absoluta y agruparemos el resto como una contribución residual:
 
 ```{python}
+#| label: no-lineales-4-sigmoid
 # Definimos una función utilitaria para transformar logit en
 # probabilidad, que nos servirá para rotular el eje vertical
 # del gráfico explicativo:
 def sigmoid(value):
-    """Transforma logit en probabilidad."""
+    """
+    Convierte el logaritmo de la razón de probabilidades en una probabilidad.
+
+    Parámetros:
+    -----------
+    value : Número real o arreglo con los puntajes del modelo logístico.
+
+    Retorna:
+    --------
+    Probabilidad de colapso para cada puntaje, con la geometría de la entrada.
+    """
     return 1 / (1 + np.exp(-value))
 ```
 
+Con `sigmoid()` podemos rotular la escala de probabilidades. Seleccionemos el pilar con la mayor probabilidad estimada de colapso:
 ```{python}
+#| label: no-lineales-4-force-idx
 # Seleccionamos un pilar con alta probabilidad estimada de colapso.
 force_idx = int(np.argmax(pillar_proba))
 
@@ -4067,8 +4116,6 @@ force_plot_data["Etiqueta"] = force_plot_data.apply(
     axis=1,
 )
 ```
-
-
 
 ```{python}
 #| label: fig-shap-pillars-force-plot
